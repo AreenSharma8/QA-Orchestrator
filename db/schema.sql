@@ -26,3 +26,18 @@ CREATE INDEX IF NOT EXISTS findings_project_fp ON findings(project, fingerprint)
 CREATE INDEX IF NOT EXISTS findings_embedding ON findings USING hnsw (embedding vector_cosine_ops);
 -- Defect status (open/resolved/regressed) and fix commits are derived from runs by computeDefects():
 -- resolved only when a LATER run executed the same test and it passed.
+
+-- Catalog runs: catalog version/hash, environment fingerprint, per-case outcomes and the deterministic score.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS extra jsonb;
+
+-- Approved / proposed test-case catalogs (mirror of targets/<site>/catalog/*.json).
+CREATE TABLE IF NOT EXISTS test_catalogs (
+  project        text NOT NULL,
+  version        integer NOT NULL,          -- 0 = proposed, N = approved version N
+  status         text NOT NULL,             -- proposed | approved
+  catalog_hash   text NOT NULL,
+  inventory_hash text NOT NULL,
+  created_at     timestamptz NOT NULL,
+  data           jsonb NOT NULL,
+  PRIMARY KEY (project, version)
+);

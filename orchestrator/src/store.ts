@@ -10,6 +10,8 @@ export interface Store {
   /** Exact fingerprint match first, then semantic candidates (never mixes projects). */
   similar(project: string, f: Finding, k: number, excludeRun?: string): Promise<Similar[]>;
   defects(project: string): Promise<Defect[]>;
+  /** Mirror an approved/proposed catalog (files under targets/<site>/catalog stay the source of truth). */
+  saveCatalog?(project: string, c: { version: number; status: string; catalogHash: string; inventoryHash: string; createdAt: string }, data: unknown): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -49,7 +51,7 @@ export class PgStore implements Store {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
-      await c.query("INSERT INTO runs(run_id, project, target, commit_sha, started, finished, environment, executed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [r.run_id, r.project, r.target, r.commit, r.started, r.finished, r.environment, JSON.stringify(r.executed)]);
+      await c.query("INSERT INTO runs(run_id, project, target, commit_sha, started, finished, environment, executed, extra) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [r.run_id, r.project, r.target, r.commit, r.started, r.finished, r.environment, JSON.stringify(r.executed), r.extra ? JSON.stringify(r.extra) : null]);
       for (const f of r.findings) await c.query("INSERT INTO findings(run_id, project, fingerprint, test_name, summary, data, embedding) VALUES ($1,$2,$3,$4,$5,$6,$7::vector)", [r.run_id, r.project, f.fingerprint, f.test_name, f.summary, JSON.stringify(f), `[${embed(findingText(f)).join(",")}]`]);
       await c.query("COMMIT");
     } catch (e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
@@ -59,7 +61,7 @@ export class PgStore implements Store {
     const out: RunRecord[] = [];
     for (const r of rs.rows) {
       const fs_ = await this.pool.query("SELECT data FROM findings WHERE run_id=$1 AND project=$2 ORDER BY id", [r.run_id, project]);
-      out.push({ run_id: r.run_id, project, target: r.target, commit: r.commit_sha, started: new Date(r.started).toISOString(), finished: new Date(r.finished).toISOString(), environment: r.environment, executed: r.executed, findings: fs_.rows.map((x) => x.data) });
+      out.push({ run_id: r.run_id, project, target: r.target, commit: r.commit_sha, started: new Date(r.started).toISOString(), finished: new Date(r.finished).toISOString(), environment: r.environment, executed: r.executed, findings: fs_.rows.map((x) => x.data), extra: r.extra ?? undefined });
     }
     return out;
   }
@@ -73,6 +75,9 @@ export class PgStore implements Store {
     const sem = await this.pool.query("SELECT DISTINCT ON (fingerprint) fingerprint, test_name, summary, 1 - (embedding <=> $2::vector) AS score FROM findings WHERE project=$1 AND run_id <> $3 ORDER BY fingerprint, embedding <=> $2::vector", [project, q, excludeRun ?? ""]);
     for (const r of sem.rows.filter((r) => !seen.has(r.fingerprint) && r.score >= 0.5).sort((a, b) => b.score - a.score).slice(0, k)) out.push(toSimilar(defects.get(r.fingerprint), r, Number(r.score), "semantic"));
     return out.slice(0, k);
+  }
+  async saveCatalog(project: string, c: { version: number; status: string; catalogHash: string; inventoryHash: string; createdAt: string }, data: unknown) {
+    await this.pool.query("INSERT INTO test_catalogs(project, version, status, catalog_hash, inventory_hash, created_at, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (project, version) DO UPDATE SET status=EXCLUDED.status, catalog_hash=EXCLUDED.catalog_hash, inventory_hash=EXCLUDED.inventory_hash, data=EXCLUDED.data", [project, c.version, c.status, c.catalogHash, c.inventoryHash, c.createdAt, JSON.stringify(data)]);
   }
   async close() { await this.pool.end(); }
 }

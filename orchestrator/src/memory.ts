@@ -22,6 +22,7 @@ export const findingText = (f: Pick<Finding, "test_name" | "summary" | "expected
 export interface RunRecord {
   run_id: string; project: string; target: string; commit: string; started: string; finished: string;
   environment: string; executed: ExecutedCheck[]; findings: Finding[];
+  extra?: Record<string, unknown>; // catalog runs: catalog version/hash, environment fingerprint, case outcomes, deterministic score
 }
 export type DefectStatus = "open" | "resolved" | "regressed";
 export interface Defect {
