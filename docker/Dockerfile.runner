@@ -1,0 +1,13 @@
+# Disposable, non-root runner image. Contains the orchestrator code + Playwright browsers.
+# Run with: --read-only --cap-drop ALL --memory --cpus --pids-limit (see orchestrator/src/executor.ts).
+FROM mcr.microsoft.com/playwright:v1.65.1-noble
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY orchestrator/package.json orchestrator/
+COPY demo-app/package.json demo-app/
+RUN npm ci --workspaces --include-workspace-root --ignore-scripts && chown -R pwuser:pwuser /app
+COPY --chown=pwuser:pwuser orchestrator orchestrator
+USER pwuser
+ENV NODE_ENV=production HOME=/tmp
+ENTRYPOINT []
+CMD ["node_modules/.bin/tsx", "orchestrator/src/runner-cli.ts"]

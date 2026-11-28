@@ -1,0 +1,16 @@
+# Backing services for the control plane. Runner containers are started on demand by the orchestrator (docker run), not by compose.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qa_local_only}
+      POSTGRES_DB: qa
+    ports: ["127.0.0.1:15432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d qa"], interval: 3s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+volumes:
+  pgdata: {}

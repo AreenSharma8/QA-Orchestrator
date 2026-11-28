@@ -1,0 +1,38 @@
+name: qa
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read   # no write scopes; no comments/merges/deployments
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # PR code is untrusted: checkout without persisting the token, and expose NO repository secrets to this job.
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm test
+      - name: QA run against seeded demo app (exact revision recorded)
+        run: >
+          node --import tsx orchestrator/src/cli.ts run
+          --config demo-app/qa.config.json --repo demo-app --start --allow-private
+          --authorized-by "CI: demo app started inside this job" --revision "${{ github.sha }}"
+          --out runs --data data
+      - name: Assert seeded bugs were caught with evidence
+        run: node --import tsx orchestrator/scripts/assert-demo.ts runs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-report-${{ github.sha }}
+          path: runs/
+          retention-days: 7
