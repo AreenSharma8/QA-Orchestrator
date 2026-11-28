@@ -1,0 +1,69 @@
+# Status: what is verified and what is not
+
+Verified = executed on this Windows machine (Docker Desktop 29.5.2) on 2026-11-28 and output inspected. Written = code exists but has **not** been executed.
+
+## Verified (executed)
+
+| Capability | Evidence |
+|---|---|
+| Typecheck | `npm run typecheck` clean |
+| Unit tests | `npm test`: 12 pass, 1 skipped (Redis test needs `REDIS_URL`). Covers scope blocking, fingerprint stability, defect lifecycle (resolve only after passing retest; skipped/error never resolve; regression), score rules and Not-assessed handling, plan/catalog validation, summary evidence validation, redaction, stack detection incl. unsupported stacks, queue retry/dead-letter (memory) |
+| Stack detection → plan → execute | Demo detected as javascript/express (confidence 0.9); plan `static_scan → project_scripts → security_baseline → api_checks → playwright_browser` |
+| Static, passive-security, API, Playwright runners | Buggy demo run: **18 findings**, all 11 seeded bug groups caught; `assert-demo.ts` confirmed every finding's evidence files (screenshots, traces, raw JSON, logs) exist on disk |
+| Retest semantics | Run buggy → run `--fixed`: header/cookie/API defects became *resolved* (fix revision recorded); static, `/about` 404, form handler, a11y, overflow correctly stayed *open* |
+| History match | Repeat run reports "Same fingerprint seen before" per finding |
+| Report | HTML + PDF generated and visually inspected (score, subscores, coverage, confidence, findings, evidence links, comparison, limitations) |
+| CI gate script | `assert-demo.ts` passes against a fresh run |
+
+## Verified after Docker became available
+
+| Capability | Evidence |
+|---|---|
+| Docker-isolated runners | `docker build -f docker/Dockerfile.runner` succeeded; `--isolation docker` run produced the same 18 findings as local mode; report states "docker container (non-root, read-only rootfs, cap-drop ALL, mem/cpu/pids limited)" |
+| OWASP ZAP baseline | `--zap`: ZAP (`ghcr.io/zaproxy/zaproxy:stable`) ran passively and its 14 alerts were recorded as *Needs Review* with `zap.json`/`zap.log` evidence. ZAP is launched from the host (it needs Docker) in its own container with `--cap-drop ALL` plus 3 re-added caps and runs as root inside that container (needed to write the bind-mounted report on Windows) |
+| PostgreSQL + pgvector | Two runs (buggy, then fixed) persisted via `PgStore`; rows present in `runs`/`findings`; resolved-after-retest and same-fingerprint matches worked from Postgres. Postgres is mapped to host port **15432** (5432/5433 are blocked by Windows port reservations on this machine) |
+| Redis queue | `npm test` with `REDIS_URL`: 13 pass, 0 skipped (retry then success; permanent failure visible) |
+| HTTP API | Started with Redis + Postgres: 401 without key; repo outside `QA_WORKSPACES` rejected; `POST /runs` -> queued -> done (run score 58, 18 findings) using Docker isolation |
+
+## Written but NOT executed
+
+- **Real LLM calls**: no real provider key has been used (neither OpenCode `deepseek-v4.1-flash-free` nor Anthropic). The provider-agnostic adapter (`ai/agent.py`, `orchestrator/src/llm.ts`) was verified end to end only against a local **mock** OpenAI-compatible server (`orchestrator/test/mock-llm.mjs`): the LLM plan was accepted after catalog validation, and a fabricated evidence citation was discarded in the report. The Anthropic path is syntax-checked only.
+- **GitHub Actions workflow**: never run on GitHub (no repo/remote; folder is not a git repo). Local equivalents of each step pass.
+
+## Guardrails (verified against a misbehaving mock model)
+
+Off-topic note, command/code note, fabricated-evidence note and an instruction-injection executive summary were all rejected and replaced with deterministic text, with each drop listed in the report; a valid on-topic note was kept. Unit-tested in `orchestrator/test/core.test.ts`. Whether DeepSeek reliably produces valid tool calls is untested; failures fall back to deterministic output.
+
+## Real LLM runs (local Ollama, qwen3.5:4b)
+
+- OpenCode `deepseek-v4.1-flash-free` was reached with a valid key but answered HTTP 429 *Free usage limit reached*, so it could not be tested.
+- `qwen3.8:27b` (17 GB) cannot load on this PC (7.9 GB RAM, 4 GB GPU). `qwen3.5:4b` loads (first load ~4 min; ~26-95 s per call afterwards).
+- Full pipeline with qwen3.5:4b: the planner returned valid tool calls (it omitted most steps; the new coverage floor restored them, so all 18 seeded findings were still produced and the CI assertion passed). Across two runs the summary step worked once (guardrails then dropped notes that were flagged) and failed once (no `submit_summary` call -> deterministic summary). Treat a 4B model as unreliable for summaries; failures are safe but the LLM adds little at this size.
+
+## Full-flow automation with test data (written, NOT executed)
+
+Test-data loader, `fillEnv`/`ifUrlContains`/`optional`/iframe steps, instant failure screenshots, in-flow API status capture, and the `kana-by-kavya` full-flow workflows are implemented and unit-tested (18 tests, config/test-data consistency checked). They have **not** been run: an earlier local Docker run of the login mechanism was interrupted, and nothing was run against the live site. The shop selectors (product, cart, checkout, Razorpay iframe) are unverified guesses.
+
+## Single-tab runner, test-case matrix, panel captures (verified on the local demo only)
+
+Verified locally (headless, demo app): one session recording (`session.webm`), tester-panel Network/Console screenshots, `negative` workflows recording a 401 as an expected rejection, per-case network log, observations, and no password in any run file. NOT verified: the real-Chrome `--watch` window (panel positioning with `viewport: null`), and everything against the live site. The 12 login/sign-up cases, home checks and shop journey in `targets/kana-by-kavya/` are written and unit-checked but not yet run; the toast selector (`.Toastify__toast`) and shop selectors are guesses.
+
+## Known gaps / honest limitations
+
+- Embeddings are a lexical feature-hashing stand-in, not a semantic model.
+- Static scan is regex-based (all hits *Potential*); no dependency/CVE scanning.
+- Accessibility is a DOM smoke check; layout is overflow-only; no visual-regression baselines.
+- Browser checks cover only configured routes/workflows (no crawling, no auth flows).
+- Score weights/penalties are a documented heuristic (`orchestrator/src/score.ts`); the demo "FIXED" mode simulates a fix via env flag, not a real commit.
+- Revision is the git SHA when the repo is a checkout; otherwise a `workspace-<hash>` content hash (not a commit SHA).
+- Defer-list items (Kubernetes, other languages, agent swarms, fine-tuning) intentionally absent.
+
+## Milestone view
+
+| # | Milestone | State |
+|---|---|---|
+| 1 | Foundation (repo, schemas, seeded demo, Docker runner, Actions) | Repo/schemas/demo/Docker runner verified; Actions unexecuted |
+| 2 | QA engine | Verified (local mode) |
+| 3 | Security + queue | Verified: passive baseline, ZAP baseline, scope enforcement, Redis queue + API |
+| 4 | AI + memory | Fingerprints/lifecycle/retrieval/validation verified on file store and Postgres; LLM tool calling unexecuted |
+| 5 | Report | Verified (HTML/PDF, score, coverage, confidence, run comparison) |
