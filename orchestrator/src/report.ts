@@ -6,6 +6,7 @@ import type { Defect, Similar } from "./memory.ts";
 import type { Score } from "./score.ts";
 import { embedAssets } from "./embed.ts";
 import type { TcOutcome } from "./testcases.ts";
+import type { CatalogRunResult } from "./pipeline.ts";
 import type { Summary } from "./summarize.ts";
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -14,10 +15,32 @@ export interface Comparison { previousRun?: string; newFps: string[]; persistent
 export interface ReportInput {
   run_id: string; project: string; target: string; commit: string; environment: string; isolation: string; started: string; finished: string;
   scopeText: string; plan: Plan; executed: ExecutedCheck[]; findings: Finding[]; score: Score; summary: Summary;
-  history: Record<string, Similar[]>; videos: string[]; testCases: TcOutcome[]; network: Record<string, { method: string; url: string; status: number; ms: number }[]>; captures: { tc: string; tab: string; title: string; file: string }[]; observations: { tc: string; unit: string; text: string }[]; comparison: Comparison; limitations: string[]; defects: Defect[];
+  history: Record<string, Similar[]>; videos: string[]; testCases: TcOutcome[]; catalogRun?: CatalogRunResult; network: Record<string, { method: string; url: string; status: number; ms: number }[]>; captures: { tc: string; tab: string; title: string; file: string }[]; observations: { tc: string; unit: string; text: string }[]; comparison: Comparison; limitations: string[]; defects: Defect[];
 }
 
 const sevOrder = ["critical", "high", "medium", "low", "info"];
+
+const ST_CLASS: Record<string, string> = { passed: "ok", failed: "bad", flaky: "warnc", blocked: "na", skipped: "na", inconclusive: "warnc" };
+function catalogSection(c: CatalogRunResult): string {
+  const sc = c.score;
+  const cats = sc.categories.map((x) => `<tr><td>${esc(x.category)}</td><td>${(x.weight * 100).toFixed(0)}%</td><td>${x.score === null ? '<span class="na">Not assessed</span>' : `<b>${x.score}</b>/100`}</td><td>${x.passedWeight} / ${x.evaluatedWeight}</td><td>${x.evaluated} of ${x.cases}</td></tr>`).join("");
+  const counts = Object.entries(sc.counts).map(([k, n]) => `<span class="${ST_CLASS[k]}">${k}: <b>${n}</b></span>`).join(" &middot; ");
+  const cmp = c.comparison;
+  const cmpHtml = cmp.previousRun ? `<p>Previous run with this catalog: <code>${esc(cmp.previousRun)}</code> (score ${cmp.previousScore ?? "n/a"}). <b>${cmp.comparable ? "Comparable" : "Not directly comparable"}</b>: ${esc(cmp.reason)}.</p>${cmp.changes.length ? `<table><tr><th>Case</th><th>Before</th><th>Now</th></tr>${cmp.changes.map((x) => `<tr><td>${esc(x.id)}</td><td>${esc(x.from)}</td><td class="${ST_CLASS[x.to] ?? ""}">${esc(x.to)}</td></tr>`).join("")}</table>` : "<p>No case changed its result.</p>"}` : "<p>No earlier run with this catalog.</p>";
+  const rows = c.outcomes.map((o) => `<tr><td><code>${esc(o.id)}</code> <small>v${o.version}</small></td><td>${esc(o.page)}</td><td>${esc(o.feature)}</td><td>${esc(o.severity)} (${o.weight})</td><td><small>${esc(o.expected)}</small></td><td><small>${esc(o.actual)}</small></td><td class="${ST_CLASS[o.status]}"><b>${esc(o.status)}</b></td><td><small>${o.evidence.slice(0, 4).map((e) => /\.(png|jpe?g)$/i.test(e) ? `<img class="shot" style="max-width:120px" src="${esc(e)}" alt="evidence"/>` : `<a href="${esc(e)}">${esc(e.split("/").pop())}</a>`).join(" ")}</small></td></tr>`).join("");
+  return `<h2>QA score (deterministic)</h2>
+<p>Catalog <b>v${c.catalog.version}</b> of <b>${esc(c.catalog.site)}</b> &middot; ${c.catalog.approved ? "approved baseline" : '<span class="bad">UNAPPROVED catalog (verification run)</span>'} &middot; hash <code>${esc(c.catalog.catalogHash.slice(0, 16))}</code> &middot; ${c.catalog.cases} cases &middot; mode: ${esc(c.catalog.caseMode)}</p>
+<div class="score">${sc.overall ?? "Not assessed"}${sc.provisional ? " (provisional)" : ""}</div>
+<p>${counts}. Coverage: <b>${sc.coverage.pct}%</b> of case weight evaluated (${sc.coverage.evaluatedWeight} / ${sc.coverage.totalWeight}).</p>
+<table><tr><th>Category</th><th>Weight</th><th>Score</th><th>Passed / evaluated weight</th><th>Cases evaluated</th></tr>${cats}</table>
+<p><small>Formula ${esc(sc.formulaVersion)}: category score = 100 &times; passed weight &divide; (passed + failed) weight, with case weights fixed in the catalog (critical 10, high 5, medium 3, low 1). Overall = 0.35 Functionality + 0.30 Bugs/Reliability + 0.25 Security + 0.10 UI/UX over the categories that have evaluated cases. Blocked, skipped, flaky and inconclusive cases are excluded from the score and lower coverage instead. Inputs hash <code>${esc(sc.inputsHash.slice(0, 16))}</code>: the same hash always gives the same score. Execution fingerprint <code>${esc(c.env.hash)}</code>.</small></p>
+${c.flaky.length ? `<p class="warn"><b>Flaky cases</b> (different results on two attempts; excluded from the score): ${c.flaky.map(esc).join(", ")}</p>` : ""}
+<h3>Comparison</h3>${cmpHtml}
+${c.pending ? `<h3>Pending catalog proposal (not used until approved)</h3><p>Changes against ${esc(c.pending.against)}:</p><pre>${esc(c.pending.text)}</pre><p><small>Review, then run <code>catalog approve</code> to make it the baseline.</small></p>` : ""}
+<h2>Test case results (${c.outcomes.length})</h2>
+<table><tr><th>ID (version)</th><th>Page</th><th>Feature</th><th>Severity (weight)</th><th>Expected</th><th>Actual</th><th>Status</th><th>Evidence</th></tr>${rows}</table>`;
+}
+
 export function renderHtml(r: ReportInput): string {
   const sc = r.score;
   const cats = sc.categories.map((c) => `<tr><td>${esc(c.label)}</td><td>${(c.weight * 100).toFixed(0)}%</td><td>${c.assessed ? `<b>${c.score}</b>/100` : '<span class="na">Not assessed</span>'}</td><td>${c.checks}</td><td>${c.failed}</td></tr>`).join("");
@@ -53,12 +76,13 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding
 .score{font-size:42px;font-weight:700}.na{color:#8c959f}.badge{padding:1px 7px;border-radius:10px;font-size:12px;background:#eaeef2}
 .badge.critical{background:#cf222e;color:#fff}.badge.high{background:#fa4549;color:#fff}.badge.medium{background:#bf8700;color:#fff}.badge.low{background:#0969da;color:#fff}
 .finding{border:1px solid #d0d7de;border-left:5px solid #8c959f;border-radius:6px;padding:8px 12px;margin:10px 0}.finding.sev-critical,.finding.sev-high{border-left-color:#cf222e}.finding.sev-medium{border-left-color:#bf8700}
-.shot{max-width:260px;border:1px solid #d0d7de;margin:4px}.warn{background:#fff8c5;border:1px solid #d4a72c;padding:8px 12px;border-radius:6px}.ok{color:#1a7f37}.bad{color:#cf222e}code{font-size:12px;word-break:break-all}.note{color:#424a53}
+.shot{max-width:260px;border:1px solid #d0d7de;margin:4px}.warn{background:#fff8c5;border:1px solid #d4a72c;padding:8px 12px;border-radius:6px}.ok{color:#1a7f37}.bad{color:#cf222e}.warnc{color:#9a6700}code{font-size:12px;word-break:break-all}.note{color:#424a53}
 </style></head><body>
 <h1>QA Report</h1><div>Run <code>${esc(r.run_id)}</code> &middot; project <b>${esc(r.project)}</b> &middot; ${esc(r.finished)}</div>
 <table class="kv"><tr><th>Target</th><td>${esc(r.target)}</td></tr><tr><th>Revision</th><td><code>${esc(r.commit)}</code></td></tr><tr><th>Environment</th><td>${esc(r.environment)}</td></tr><tr><th>Scope</th><td>${esc(r.scopeText)}</td></tr><tr><th>Planner</th><td>${esc(r.plan.planner)} &middot; ${esc(r.plan.notes.join(" "))}</td></tr><tr><th>Summary by</th><td>${r.summary.llm ? "LLM (validated against evidence refs)" : "deterministic template (no LLM)"}</td></tr></table>
 ${r.isolation !== "docker" ? '<p class="warn"><b>Not isolated:</b> checks ran as local processes, not in disposable containers. Do not use this mode on untrusted code.</p>' : ""}
-<h2>Quality score</h2><div class="score">${esc(overall)}</div><p>${rangeTxt} Confidence: <b>${sc.confidence.level}</b> (${esc(sc.confidence.reasons.join("; "))}). Coverage: ${sc.coverage.assessed}/${sc.coverage.total} categories, ${sc.coverage.checksExecuted} checks executed${sc.coverage.checksSkipped ? `, ${sc.coverage.checksSkipped} skipped` : ""}.</p>
+${r.catalogRun ? catalogSection(r.catalogRun) : ""}
+<h2>${r.catalogRun ? "Findings index (legacy, not used for the QA score)" : "Quality score"}</h2><div class="score">${esc(overall)}</div><p>${rangeTxt} Confidence: <b>${sc.confidence.level}</b> (${esc(sc.confidence.reasons.join("; "))}). Coverage: ${sc.coverage.assessed}/${sc.coverage.total} categories, ${sc.coverage.checksExecuted} checks executed${sc.coverage.checksSkipped ? `, ${sc.coverage.checksSkipped} skipped` : ""}.</p>
 <table><tr><th>Category</th><th>Weight</th><th>Score</th><th>Checks run</th><th>Failed</th></tr>${cats}</table>
 <p><small>Formula: 0.35×Functionality + 0.30×Bugs/Reliability + 0.25×Security + 0.10×UI/UX, renormalised over assessed categories. Penalties per product-defect finding: critical 40, high 20, medium 10, low 4, scaled ×1 Confirmed / ×0.5 Potential / ×0.25 Needs Review. Missing tests are not passes. ${esc(sc.disclaimer)}</small></p>
 ${sc.criticalSecurity.length ? `<p class="warn"><b>High/critical security findings (shown regardless of score):</b><ul>${sc.criticalSecurity.map((f) => `<li>${esc(f.summary)}</li>`).join("")}</ul></p>` : ""}

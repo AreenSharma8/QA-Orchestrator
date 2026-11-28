@@ -5,7 +5,9 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { ExecutedCheck, Finding, QaConfig, RawFinding, RunnerResult, Scope } from "./types.ts";
 import { assertInScope } from "./scope.ts";
 import { detectStack } from "./detect.ts";
-import { proposePlan, validateStep } from "./plan.ts";
+import { deterministicPlan, proposePlan, validateStep } from "./plan.ts";
+import type { Catalog, CaseOutcome } from "./catalog/types.ts";
+import { deterministicScore, envFingerprint, evaluateCatalog, type Capture, type DeterministicScore } from "./catalog/outcomes.ts";
 import { executeStep, type Isolation } from "./executor.ts";
 import { fingerprintOf } from "./fingerprint.ts";
 import { redact } from "./redact.ts";
@@ -19,8 +21,18 @@ import { evaluateTestCases, loadTestCases } from "./testcases.ts";
 export interface RunOptions {
   project: string; config: QaConfig; repoDir: string; scope: Scope; isolation: Isolation; store: Store; outDir: string;
   revision?: string; zap?: boolean; startApp?: { env?: Record<string, string> }; testCasesFile?: string; onProgress?: (m: string) => void;
+  /** Fixed-catalog regression mode: the approved catalog defines every test; the AI planner is not used. */
+  catalog?: { cat: Catalog; approved: boolean; caseMode: "all" | "public"; file: string; pending?: { against: string; text: string } };
 }
-export interface RunOutcome { run_id: string; runDir: string; findings: Finding[]; score: ReturnType<typeof computeScore>; reportHtml: string; reportPdf?: string; commit: string; }
+export interface CatalogRunResult {
+  catalog: { site: string; version: number; status: string; approved: boolean; catalogHash: string; file: string; caseMode: string; cases: number };
+  outcomes: (CaseOutcome & { version: number; page: string; feature: string; category: string; severity: string; weight: number; expected: string; mode: string })[];
+  score: DeterministicScore; env: { hash: string; parts: Record<string, unknown> };
+  comparison: { previousRun?: string; comparable: boolean; reason: string; changes: { id: string; from: string; to: string }[]; previousScore?: number | null };
+  flaky: string[];
+  pending?: { against: string; text: string };   // a proposed catalog waiting for approval
+}
+export interface RunOutcome { run_id: string; runDir: string; findings: Finding[]; score: ReturnType<typeof computeScore>; reportHtml: string; reportPdf?: string; commit: string; catalogRun?: CatalogRunResult; }
 
 export function resolveRevision(repoDir: string, declared?: string): string {
   if (declared) return declared;
@@ -55,7 +67,8 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
 
   // 2-3. detect stack, propose + validate plan
   const stack = detectStack(o.repoDir);
-  const plan = proposePlan(stack, o.config, { zap: o.zap });
+  const plan = o.catalog ? deterministicPlan(stack, o.config, { zap: o.zap }) : proposePlan(stack, o.config, { zap: o.zap });
+  if (o.catalog) plan.notes.push(`Catalog mode: ${o.catalog.approved ? "approved" : "UNAPPROVED"} catalog v${o.catalog.cat.version} (${o.catalog.cat.catalogHash.slice(0, 12)}); fixed tests, fixed time limits and a fixed retry policy; the AI planner is not used.`);
   for (const s of plan.steps) { const err = validateStep(s, o.config, stack); if (err) throw new Error(`invalid plan step ${s.id}: ${err}`); }
   fs.writeFileSync(path.join(runDir, "plan.json"), JSON.stringify(plan, null, 2));
   log(`plan (${plan.planner}): ${plan.steps.map((s) => s.tool).join(" -> ")}`);
@@ -109,11 +122,39 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     const prevRuns = await o.store.runs(o.project);
     const prevRun = prevRuns[prevRuns.length - 1];
 
+    // 7a. fixed-catalog mode: one status per approved case, then the deterministic score
+    let catalogRun: CatalogRunResult | undefined;
+    if (o.catalog) {
+      const cat = o.catalog.cat;
+      let captures: Capture[] = [];
+      try { captures = (JSON.parse(fs.readFileSync(path.join(runDir, "evidence", "playwright", "captures.json"), "utf8")) as { captures: Capture[] }).captures; } catch {}
+      const outcomes = evaluateCatalog(cat, executed, findings, captures);
+      const det = deterministicScore(cat, outcomes);
+      const browser = results.find((r) => r.tool === "playwright_browser")?.tool_version ?? "n/a";
+      const env = envFingerprint({ catalogHash: cat.catalogHash, isolation: o.isolation, headed: !!process.env.QA_HEADED, browser: browser.replace(/\.\d+(\.\d+)*\s/, " "), allowHosts: o.scope.allowedHosts, retries: o.config.retries ?? 0, caseMode: o.catalog.caseMode });
+      const prev = [...prevRuns].reverse().find((r) => (r.extra as { catalog_hash?: string } | undefined)?.catalog_hash === cat.catalogHash);
+      const px = prev?.extra as { env_fingerprint?: string; case_outcomes?: Record<string, string>; det_score?: number | null } | undefined;
+      const changes = px?.case_outcomes ? outcomes.filter((x) => px.case_outcomes![x.id] !== x.status).map((x) => ({ id: x.id, from: px.case_outcomes![x.id] ?? "absent", to: x.status })) : [];
+      const comparable = !!prev && px?.env_fingerprint === env.hash;
+      const byId = new Map(cat.cases.map((c) => [c.id, c]));
+      catalogRun = {
+        catalog: { site: cat.site, version: cat.version, status: cat.status, approved: o.catalog.approved, catalogHash: cat.catalogHash, file: o.catalog.file, caseMode: o.catalog.caseMode, cases: cat.cases.length },
+        outcomes: outcomes.map((x) => { const c = byId.get(x.id)!; return { ...x, version: c.version, page: c.page, feature: c.feature, category: c.category, severity: c.severity, weight: c.weight, expected: c.expected, mode: c.mode }; }),
+        score: det, env,
+        comparison: { previousRun: prev?.run_id, comparable, reason: !prev ? "no earlier run with this catalog" : comparable ? "same catalog, same execution environment" : "same catalog but a different execution environment (see fingerprint)", changes, previousScore: px?.det_score },
+        flaky: outcomes.filter((x) => x.status === "flaky").map((x) => x.id),
+        pending: o.catalog.pending,
+      };
+      fs.writeFileSync(path.join(runDir, "catalog.results.json"), JSON.stringify(catalogRun, null, 2));
+      log(`catalog v${cat.version}: ${Object.entries(det.counts).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ")}`);
+    }
+
     // 7. summarize with validation, persist, compare, score, report
     const summary = summarize(findings, history);
     const finished = new Date().toISOString();
     const environment = [...new Set(results.map((r) => r.environment))].join("; ");
-    await o.store.saveRun({ run_id, project: o.project, target: o.config.baseUrl, commit, started, finished, environment, executed, findings });
+    await o.store.saveRun({ run_id, project: o.project, target: o.config.baseUrl, commit, started, finished, environment, executed, findings,
+      extra: catalogRun ? { catalog_version: catalogRun.catalog.version, catalog_hash: catalogRun.catalog.catalogHash, catalog_approved: catalogRun.catalog.approved, env_fingerprint: catalogRun.env.hash, case_mode: catalogRun.catalog.caseMode, case_outcomes: Object.fromEntries(catalogRun.outcomes.map((x) => [x.id, x.status])), det_score: catalogRun.score.overall, inputs_hash: catalogRun.score.inputsHash } : undefined });
     const defects = computeDefects(await o.store.runs(o.project));
     const comparison: Comparison = {
       previousRun: prevRun?.run_id,
@@ -127,8 +168,8 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     const score = computeScore(executed, findings, envFailures);
     fs.writeFileSync(path.join(runDir, "findings.json"), JSON.stringify(findings, null, 2));
     fs.writeFileSync(path.join(runDir, "score.json"), JSON.stringify(score, null, 2));
-    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects });
+    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, catalogRun, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects });
     log(`report: ${rep.html}`);
-    return { run_id, runDir, findings, score, reportHtml: rep.html, reportPdf: rep.pdf, commit };
+    return { run_id, runDir, findings, score, reportHtml: rep.html, reportPdf: rep.pdf, commit, catalogRun };
   } finally { if (app?.pid) { if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(app.pid), "/T", "/F"]); else app.kill("SIGKILL"); } }
 }
