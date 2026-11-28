@@ -5,6 +5,12 @@ import { runPipeline } from "./pipeline.ts";
 import { openStore } from "./store.ts";
 import { dockerAvailable, type Isolation } from "./executor.ts";
 import { loadTestData } from "./testdata.ts";
+import { discover } from "./discovery/discover.ts";
+import { generateCatalog } from "./catalog/generate.ts";
+import { approve, diffCatalogs, formatDiff, loadApproved, loadCatalogFile, loadClarifications, loadLatestInventory, loadPointer, loadProposed, loadProposedDiff, propose, saveInventory } from "./catalog/store.ts";
+import { catalogToConfig } from "./catalog/outcomes.ts";
+import type { Catalog } from "./catalog/types.ts";
+import type { Step } from "./types.ts";
 
 function flags(argv: string[]) {
   const f: Record<string, string | boolean> = {};
@@ -34,17 +40,93 @@ async function main() {
     const scope: Scope = { allowedHosts: [host, ...extra], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"] ?? "") };
     const store = await openStore(path.resolve(String(f.data ?? "data")));
     const fixed = !!f.fixed;
-    const out = await runPipeline({ project: String(f.project ?? cfg.name), config: cfg, repoDir, scope, isolation, store, outDir: path.resolve(String(f.out ?? "runs")), testCasesFile: path.join(path.dirname(configPath), "testcases.json"), revision: f.revision ? String(f.revision) : fixed ? "demo-fixed" : undefined, zap: !!f.zap, startApp: f.start ? { env: fixed ? { FIXED: "1" } : {} } : undefined, onProgress: (m) => console.log(m) });
+    // --catalog: run the approved (or an explicitly named) test-case catalog instead of the hand-written config
+    let catalog: { cat: Catalog; approved: boolean; caseMode: "all" | "public"; file: string; pending?: { against: string; text: string } } | undefined;
+    let runCfg = cfg;
+    if (f.catalog) {
+      const siteDir = path.dirname(configPath);
+      const approvedCat = loadApproved(siteDir);
+      const file = f["catalog-file"] ? path.resolve(String(f["catalog-file"])) : path.join(siteDir, "catalog", `catalog.v${loadPointer(siteDir)?.version}.json`);
+      const cat = f["catalog-file"] ? loadCatalogFile(file) : approvedCat;
+      if (!cat) throw new Error(`no approved catalog in ${siteDir}/catalog (run: discover, catalog generate, catalog approve), or pass --catalog-file`);
+      const caseMode = String(f.cases ?? "all") as "all" | "public";
+      if (!["all", "public"].includes(caseMode)) throw new Error("--cases must be all or public");
+      runCfg = catalogToConfig(cat, cfg, caseMode);
+      const need = new Set<string>(); const walk = (l: Step[]) => l.forEach((x) => { if (x.action === "fillEnv") need.add(x.env); if (x.action === "ifUrlContains") walk(x.then); });
+      runCfg.workflows.forEach((w) => walk(w.steps));
+      const missing = [...need].filter((k) => process.env[k] === undefined);
+      if (missing.length) throw new Error(`--cases all needs test data for: ${missing.join(", ")} (add them to testdata.local.json, or run --cases public)`);
+      for (const h of cat.config.allowHosts) if (!scope.allowedHosts.includes(h)) scope.allowedHosts.push(h);
+      const pend = loadProposedDiff(siteDir);
+      catalog = { cat, approved: !!approvedCat && approvedCat.catalogHash === cat.catalogHash, caseMode, file: path.relative(process.cwd(), file), pending: pend && pend.proposedHash !== cat.catalogHash ? { against: pend.against, text: pend.text } : undefined };
+      console.log(`catalog: v${cat.version} ${catalog.approved ? "(approved)" : "(NOT approved: verification run)"} ${cat.cases.length} cases, mode ${caseMode}, hash ${cat.catalogHash.slice(0, 12)}`);
+    }
+    const out = await runPipeline({ project: String(f.project ?? cfg.name), config: runCfg, repoDir, scope, isolation, store, outDir: path.resolve(String(f.out ?? "runs")), testCasesFile: catalog ? undefined : path.join(path.dirname(configPath), "testcases.json"), revision: f.revision ? String(f.revision) : fixed ? "demo-fixed" : undefined, zap: !!f.zap, startApp: f.start ? { env: fixed ? { FIXED: "1" } : {} } : undefined, catalog, onProgress: (m) => console.log(m) });
     await store.close();
     const s = out.score;
     console.log(`\nrun ${out.run_id} @ ${out.commit}\nscore: ${s.overall ?? "n/a"}${s.provisional ? " (provisional)" : ""} confidence=${s.confidence.level}`);
     for (const c of s.categories) console.log(`  ${c.label}: ${c.assessed ? c.score : "Not assessed"}`);
+    if (out.catalogRun) { const d = out.catalogRun.score; console.log(`deterministic QA score: ${d.overall ?? "n/a"}${d.provisional ? " (provisional)" : ""}  coverage ${d.coverage.pct}%  inputs ${d.inputsHash.slice(0, 12)}  env ${out.catalogRun.env.hash}\n  ${Object.entries(d.counts).map(([k, n]) => `${k} ${n}`).join(", ")}${out.catalogRun.flaky.length ? `\n  flaky: ${out.catalogRun.flaky.join(", ")}` : ""}`); }
     console.log(`findings: ${out.findings.length}\nreport: ${out.reportHtml}${out.reportPdf ? "\npdf: " + out.reportPdf : ""}`);
+  } else if (cmd === "discover") {
+    const configPath = path.resolve(String(f.config ?? "qa.config.json"));
+    const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as QaConfig;
+    const siteDir = path.dirname(configPath);
+    const tdFile = path.resolve(String(f.testdata ?? path.join(siteDir, "testdata.local.json")));
+    const loaded = loadTestData(tdFile);
+    if (loaded.length) console.log(`test data: loaded ${loaded.length} value(s) (values not shown)`);
+    if (!String(f["authorized-by"] ?? "").trim()) throw new Error("--authorized-by is required: state who authorized testing this site");
+    const host = new URL(cfg.baseUrl).hostname;
+    const extra = String(f["allow-hosts"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+    const scope: Scope = { allowedHosts: [host, ...extra], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"]) };
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const outDir = path.resolve(String(f.out ?? "runs"), `discovery-${stamp}`);
+    let app: import("node:child_process").ChildProcess | undefined;
+    if (f.start) { const { spawn } = await import("node:child_process"); app = spawn(cfg.startCommand!, { cwd: path.resolve(String(f.repo ?? siteDir)), shell: true, env: { ...process.env, PORT: new URL(cfg.baseUrl).port || "80" }, stdio: "ignore", windowsHide: true }); await new Promise((r) => setTimeout(r, 2500)); }
+    try {
+      const cl = loadClarifications(siteDir);
+      if (cl.extraSeeds?.length || cl.ignorePaths?.length) console.log(`clarifications: +${cl.extraSeeds?.length ?? 0} page(s), ignoring ${cl.ignorePaths?.length ?? 0}`);
+      const inv = await discover({ ignore: cl.ignorePaths, site: String(f.project ?? cfg.name), baseUrl: cfg.baseUrl, seeds: [...cfg.routes, ...(cl.extraSeeds ?? [])], scope, outDir, maxPages: Number(f["max-pages"] ?? 50), maxDepth: Number(f["max-depth"] ?? 4), account: f.account ? String(f.account) : undefined, explore: !f["no-explore"], headed: !!f.watch, allowHosts: extra, log: (m) => console.log(m) });
+      const file = saveInventory(siteDir, inv);
+      const by = (st: string) => inv.pages.filter((p) => p.state === st);
+      console.log(`\ninventory: ${path.relative(process.cwd(), file)}  (evidence: ${path.relative(process.cwd(), outDir)})`);
+      for (const st of ["logged-out", "logged-in"]) if (by(st).length) { console.log(`  ${st}: ${by(st).length} page(s)`); for (const p of by(st)) console.log(`    ${p.path.padEnd(28)} ${String(p.status).padEnd(4)} ${p.purpose}${p.forms.length ? `  forms: ${p.forms.map((x) => x.kind).join(",")}` : ""}${p.dynamic.detected ? "  [dynamic]" : ""}`); }
+      if (inv.shop) console.log(`  shop: product ${inv.shop.productPath ?? "-"}, variants ${inv.shop.variants?.options.map((o) => o.text).join("/") ?? "-"}, cart ${inv.shop.cartPath ?? "-"}, checkout ${inv.shop.checkoutPath ?? "-"}, payment ${(inv.shop.paymentOptions ?? []).map((p) => p.text).join(", ") || "-"}`);
+      console.log(`  structure hash: ${inv.structureHash.slice(0, 16)}`);
+      const ap = loadApproved(siteDir);
+      if (ap) console.log(ap.inventoryHash === inv.structureHash ? `  no structural change since approved catalog v${ap.version}: run \`catalog generate\`; if the generated catalog is identical, v${ap.version} is reused` : `  STRUCTURE CHANGED since approved catalog v${ap.version}: run \`catalog generate\` to see the proposed test-case changes`);
+      if (inv.states.length) { console.log("  states seen:"); for (const s of inv.states) console.log(`    ${s.state.padEnd(16)} ${s.page}  ${s.note.slice(0, 90)}`); }
+      if (inv.questions.length) { console.log("\nquestions for you:"); inv.questions.forEach((q, i) => console.log(`  ${i + 1}. ${q}`)); console.log(`answer them in ${path.relative(process.cwd(), path.join(siteDir, "catalog", "clarifications.json"))} ({ \"extraSeeds\": [\"/page\"], \"ignorePaths\": [\"/page\"] }) or with --account, then run discover again`); }
+    } finally { if (app?.pid) { const { spawnSync } = await import("node:child_process"); if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(app.pid), "/T", "/F"]); else app.kill("SIGKILL"); } }
+  } else if (cmd === "catalog") {
+    const sub = rest[0];
+    const siteDir = path.resolve(String(f.site ?? "."));
+    if (sub === "generate") {
+      const inv = loadLatestInventory(siteDir); if (!inv) throw new Error(`no inventory in ${siteDir}/catalog (run discover first)`);
+      const stamp = inv.discoveredAt.replace(/[-:T.Z]/g, "").slice(0, 14);
+      const cat = generateCatalog(inv, { prev: loadApproved(siteDir), version: (loadPointer(siteDir)?.version ?? 0) + 1, createdAt: new Date().toISOString(), inventoryFile: `inventory-${stamp}.json`, account: f.account ? String(f.account) : undefined, includeTestPayment: !!f["include-test-payment"], allowPlaceOrder: !!f["allow-place-order"] });
+      const r = propose(siteDir, cat);
+      const modes = (m: string) => cat.cases.filter((c) => c.mode === m).length;
+      if (r.status === "unchanged") console.log(`catalog unchanged (hash ${cat.catalogHash.slice(0, 12)}): approved v${loadPointer(siteDir)!.version} is reused; nothing to approve`);
+      else { console.log(`proposed catalog: ${cat.cases.length} cases (${modes("public")} public, ${modes("credentialed")} credentialed), hash ${cat.catalogHash.slice(0, 12)}\n  file: ${path.relative(process.cwd(), path.join(siteDir, "catalog", "catalog.proposed.json"))}`); if (r.diff) console.log(`changes vs approved:\n${formatDiff(r.diff)}`); console.log(`approve with: qa catalog approve --site ${path.relative(process.cwd(), siteDir)} --approved-by "<name>"`); }
+    } else if (sub === "diff") {
+      const a = loadApproved(siteDir), p = loadProposed(siteDir);
+      if (!p) console.log("no proposed catalog"); else if (!a) console.log(`no approved catalog yet; the proposal has ${p.cases.length} cases`); else console.log(formatDiff(diffCatalogs(a, p)));
+    } else if (sub === "approve") {
+      if (!String(f["approved-by"] ?? "").trim()) throw new Error("--approved-by is required");
+      const c = approve(siteDir, String(f["approved-by"]));
+      if (process.env.DATABASE_URL) { const st = await openStore(path.resolve("data")); await st.saveCatalog?.(c.site, c, c); await st.close(); }
+      console.log(`approved catalog v${c.version} (${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)})`);
+    } else if (sub === "show") {
+      const a = loadApproved(siteDir), p = loadProposed(siteDir);
+      for (const [label, c] of [["approved", a], ["proposed", p]] as const) if (c) { console.log(`${label}: v${c.version} ${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)}, inventory ${c.inventoryHash.slice(0, 12)}`); for (const x of c.cases) console.log(`  ${x.id.padEnd(30)} ${x.mode.padEnd(12)} ${x.severity.padEnd(8)} ${x.feature}`); }
+      if (!a && !p) console.log("no catalog yet");
+    } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
   } else if (cmd === "serve") {
     const { serve } = await import("./server.ts");
     await serve(Number(f.port ?? process.env.PORT ?? 8080));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|approve|show --site <targets/site> [--approved-by <name>]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }
