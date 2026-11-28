@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Shop - Checkout</title></head>
+<body>
+<h1>Delivery Information</h1>
+<form id="address" onsubmit="return false">
+  <input placeholder="First name" aria-label="First name" required/>
+  <input placeholder="Last name" aria-label="Last name" required/>
+  <input placeholder="Email address" aria-label="Email address" type="email" required/>
+  <input placeholder="Street" aria-label="Street" required/>
+  <input placeholder="City" aria-label="City" required/>
+  <input placeholder="State" aria-label="State"/>
+  <input placeholder="Zipcode" aria-label="Zipcode" required/>
+  <input placeholder="Country" aria-label="Country" required/>
+  <input placeholder="Phone" aria-label="Phone" type="tel" required/>
+</form>
+<h2>Payment Method</h2>
+<div id="pay">
+  <label><input type="radio" name="pay" value="razorpay"/>Razorpay</label>
+  <label><input type="radio" name="pay" value="cod"/>CASH ON DELIVERY</label>
+</div>
+<button id="place" type="button">PLACE ORDER</button>
+<p id="msg" role="alert"></p>
+<script src="/shop-common.js"></script>
+<script>
+demoShop.header();
+document.getElementById("place").addEventListener("click", async function () {
+  var sel = document.querySelector('input[name="pay"]:checked');
+  var msg = document.getElementById("msg");
+  if (!sel) { msg.textContent = "Select a payment method"; return; }
+  if (sel.value !== "cod") { msg.textContent = "Online payment is not available in the demo"; return; }
+  var r = await fetch("/api/orders", { method: "POST", headers: { "content-type": "application/json", "x-user": localStorage.getItem("demo_user") || "" }, body: JSON.stringify({ items: demoShop.cart(), payment: "COD" }) });
+  if (r.ok) { demoShop.save([]); location.href = "/orders"; } else msg.textContent = "Could not place the order";
+});
+</script>
+</body></html>

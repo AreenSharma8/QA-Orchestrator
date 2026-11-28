@@ -1,0 +1,1452 @@
+{
+ "site": "demo-shop-login",
+ "baseUrl": "http://localhost:4010",
+ "version": 1,
+ "status": "approved",
+ "generator": "rules-1",
+ "formulaVersion": "det-1",
+ "createdAt": "2026-11-28T20:20:40.280Z",
+ "inventoryHash": "c631c1cbecacb8db8749f13f21ae366cb49aa33dddd0732cb2597f3a8d126c6c",
+ "inventoryFile": "inventory-20261128202007.json",
+ "account": "admin",
+ "weights": {
+  "critical": 10,
+  "high": 5,
+  "medium": 3,
+  "low": 1,
+  "info": 0
+ },
+ "config": {
+  "routes": [
+   "/",
+   "/about",
+   "/login.html"
+  ],
+  "api": [],
+  "workflows": [
+   {
+    "name": "F-LOGIN-BADEMAIL",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fill",
+      "selector": "#email",
+      "value": "not-an-email",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectValidation",
+      "tc": "F-LOGIN-BADEMAIL"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-EMPTY",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectValidation",
+      "tc": "F-LOGIN-EMPTY"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L01",
+    "mode": "credentialed",
+    "negative": false,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L01"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L02",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L02"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L03",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L03"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L04",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L04"
+     }
+    ]
+   },
+   {
+    "name": "LP-about",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/about"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/about",
+      "tc": "LP-about-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-home",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/",
+      "tc": "LP-home-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-home-html",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/home.html"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/home.html",
+      "tc": "LP-home-html-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   }
+  ],
+  "retries": 1,
+  "allowHosts": []
+ },
+ "cases": [
+  {
+   "id": "F-LOGIN-BADEMAIL",
+   "page": "/login.html",
+   "feature": "login form: malformed email",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-BADEMAIL",
+   "steps": [
+    "Type 'not-an-email' as the email",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login.html with validation feedback",
+   "automatedBy": [
+    "tc:F-LOGIN-BADEMAIL"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-EMPTY",
+   "page": "/login.html",
+   "feature": "login form: empty submit",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-EMPTY",
+   "steps": [
+    "Open the login page",
+    "Leave every field empty",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login.html with validation feedback",
+   "automatedBy": [
+    "tc:F-LOGIN-EMPTY"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-L01",
+   "page": "/login.html",
+   "feature": "login: valid email + valid password",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L01",
+   "steps": [
+    "Enter valid email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Leaves /login.html (logged in)",
+   "automatedBy": [
+    "tc:F-LOGIN-L01"
+   ],
+   "version": 1,
+   "weight": 10
+  },
+  {
+   "id": "F-LOGIN-L02",
+   "page": "/login.html",
+   "feature": "login: wrong email + valid password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L02",
+   "steps": [
+    "Enter wrong email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L02"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L03",
+   "page": "/login.html",
+   "feature": "login: valid email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L03",
+   "steps": [
+    "Enter valid email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L03"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L04",
+   "page": "/login.html",
+   "feature": "login: wrong email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L04",
+   "steps": [
+    "Enter wrong email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L04"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /about"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /about at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/about (logged in)",
+    "responsive-overflow-tablet:/about (logged in)",
+    "responsive-overflow:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-LOAD",
+   "feature": "About: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /about"
+   ],
+   "expected": "Stays on /about (not redirected)",
+   "automatedBy": [
+    "tc:LP-about-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /about"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open / at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/ (logged in)",
+    "responsive-overflow-tablet:/ (logged in)",
+    "responsive-overflow:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /home.html"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/home.html (logged in)",
+    "responsive-overflow-tablet:/home.html (logged in)",
+    "responsive-overflow:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-LOAD",
+   "feature": "Page: Welcome home: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /home.html"
+   ],
+   "expected": "Stays on /home.html (not redirected)",
+   "automatedBy": [
+    "tc:LP-home-html-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /home.html"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-LOAD",
+   "feature": "Home page: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /"
+   ],
+   "expected": "Stays on / (not redirected)",
+   "automatedBy": [
+    "tc:LP-home-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /about"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/about"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /about at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/about",
+    "responsive-overflow-tablet:/about",
+    "responsive-overflow:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-LOAD",
+   "feature": "About: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /about"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/about"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /about on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/about"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open / at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/",
+    "responsive-overflow-tablet:/",
+    "responsive-overflow:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-LOAD",
+   "feature": "Home page: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open / on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /login.html"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/login.html"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/login.html",
+    "responsive-overflow-tablet:/login.html",
+    "responsive-overflow:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-LOAD",
+   "feature": "Login / account access: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /login.html"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/login.html"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /login.html on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/login.html"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-COOKIES",
+   "page": "/",
+   "feature": "cookie flags",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read Set-Cookie"
+   ],
+   "expected": "Cookies set HttpOnly and SameSite (and Secure on HTTPS); skipped if no cookie is set",
+   "automatedBy": [
+    "cookie-flags:"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-CONTENT-SECURITY-POLICY",
+   "page": "/",
+   "feature": "security header Content-Security-Policy",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Content-Security-Policy present",
+   "automatedBy": [
+    "security-header:content-security-policy"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-REFERRER-POLICY",
+   "page": "/",
+   "feature": "security header Referrer-Policy",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Referrer-Policy present",
+   "automatedBy": [
+    "security-header:referrer-policy"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-CONTENT-TYPE-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Content-Type-Options: nosniff",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Content-Type-Options: nosniff present",
+   "automatedBy": [
+    "security-header:x-content-type-options"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-FRAME-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Frame-Options or CSP frame-ancestors",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Frame-Options or CSP frame-ancestors present",
+   "automatedBy": [
+    "security-header:x-frame-options"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-POWERED-BY",
+   "page": "/",
+   "feature": "technology disclosure",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read X-Powered-By"
+   ],
+   "expected": "No X-Powered-By header",
+   "automatedBy": [
+    "security-header:x-powered-by"
+   ],
+   "version": 1,
+   "weight": 1
+  }
+ ],
+ "catalogHash": "cf585e00ffd810d710d65e99424e7603989e51e36ce63377e98adf8b057d399f"
+}

@@ -1,0 +1,1599 @@
+{
+ "site": "demo-shop-login",
+ "baseUrl": "http://localhost:4010",
+ "discoveredAt": "2026-11-28T21:21:29.436Z",
+ "tool": "discovery-1",
+ "account": "admin",
+ "limits": {
+  "maxPages": 50,
+  "maxDepth": 4
+ },
+ "allowHosts": [],
+ "pages": [
+  {
+   "state": "logged-in",
+   "path": "/",
+   "pattern": "/",
+   "landedPath": "/",
+   "status": 200,
+   "title": "Demo Shop",
+   "h1": "Demo Shop",
+   "purpose": "Home page",
+   "requiresAuth": false,
+   "forms": [
+    {
+     "kind": "other",
+     "selector": "#f",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "email",
+       "placeholder": "email",
+       "label": "",
+       "required": false,
+       "selector": "#email"
+      }
+     ],
+     "submit": {
+      "text": "Send",
+      "selector": "#send"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "Send",
+     "selector": "#send"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [],
+   "linkedFrom": [],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-home.png",
+    "dom": "logged-in-home.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/about",
+   "pattern": "/about",
+   "landedPath": "/about",
+   "status": 404,
+   "title": "Error",
+   "h1": "",
+   "purpose": "About",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [],
+   "linkedFrom": [
+    "/"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-about.png",
+    "dom": "logged-in-about.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/cart",
+   "pattern": "/cart",
+   "landedPath": "/cart",
+   "status": 200,
+   "title": "Demo Shop - Cart",
+   "h1": "Your Cart",
+   "purpose": "Shopping cart",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [
+    {
+     "text": "PROCEED TO CHECKOUT",
+     "selector": "#checkout"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/config",
+     "status": 200,
+     "ms": 3,
+     "jsonKeys": [
+      "shipping",
+      "fixed"
+     ]
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/config",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "shipping",
+      "fixed"
+     ]
+    }
+   ],
+   "linkedFrom": [
+    "/shop",
+    "/orders"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-cart.png",
+    "dom": "logged-in-cart.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/home.html",
+   "pattern": "/home.html",
+   "landedPath": "/home.html",
+   "status": 200,
+   "title": "Home",
+   "h1": "Welcome home",
+   "purpose": "Page: Welcome home",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders/1",
+     "status": 200,
+     "ms": 7,
+     "jsonKeys": [
+      "id",
+      "items",
+      "total"
+     ]
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders/1",
+     "status": 200,
+     "ms": 6,
+     "jsonKeys": [
+      "id",
+      "items",
+      "total"
+     ]
+    }
+   ],
+   "linkedFrom": [],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-home-html.png",
+    "dom": "logged-in-home-html.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/orders",
+   "pattern": "/orders",
+   "landedPath": "/orders",
+   "status": 200,
+   "title": "Demo Shop - My Orders",
+   "h1": "My Orders",
+   "purpose": "Order history",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "ok",
+      "orders"
+     ]
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders",
+     "status": 200,
+     "ms": 3,
+     "jsonKeys": [
+      "ok",
+      "orders"
+     ]
+    }
+   ],
+   "linkedFrom": [
+    "/shop"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-orders.png",
+    "dom": "logged-in-orders.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "pattern": "/product/:id",
+   "landedPath": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "status": 200,
+   "title": "Demo Shop - Product",
+   "h1": "Cotton Kurta",
+   "purpose": "Product detail",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [
+    {
+     "text": "S",
+     "selector": "button:text-is(\"S\")"
+    },
+    {
+     "text": "M",
+     "selector": "button:text-is(\"M\")"
+    },
+    {
+     "text": "L",
+     "selector": "button:text-is(\"L\")"
+    },
+    {
+     "text": "ADD TO CART",
+     "selector": "#add"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products/64b7f0c2a1b2c3d4e5f60001",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "success",
+      "product"
+     ],
+     "success": true
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products/64b7f0c2a1b2c3d4e5f60001",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "success",
+      "product"
+     ],
+     "success": true
+    }
+   ],
+   "linkedFrom": [
+    "/shop"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-product-64b7f0c2a1b2c3d4e5f60001.png",
+    "dom": "logged-in-product-64b7f0c2a1b2c3d4e5f60001.dom.json"
+   }
+  },
+  {
+   "state": "logged-in",
+   "path": "/shop",
+   "pattern": "/shop",
+   "landedPath": "/shop",
+   "status": 200,
+   "title": "Demo Shop - Collection",
+   "h1": "Collection",
+   "purpose": "Product listing",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    },
+    {
+     "text": "Cotton Kurta ₹ 799.00",
+     "selector": "a:text-is(\"Cotton Kurta ₹ 799.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60001"
+    },
+    {
+     "text": "Silk Dupatta ₹ 1299.00",
+     "selector": "a:text-is(\"Silk Dupatta ₹ 1299.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60002"
+    },
+    {
+     "text": "Linen Saree ₹ 2499.00",
+     "selector": "a:text-is(\"Linen Saree ₹ 2499.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60003"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [
+    "/product/64b7f0c2a1b2c3d4e5f60001",
+    "/product/64b7f0c2a1b2c3d4e5f60002",
+    "/product/64b7f0c2a1b2c3d4e5f60003"
+   ],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "success",
+      "products"
+     ],
+     "success": true
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products",
+     "status": 200,
+     "ms": 10,
+     "jsonKeys": [
+      "success",
+      "products"
+     ],
+     "success": true
+    }
+   ],
+   "linkedFrom": [
+    "/"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-in-shop.png",
+    "dom": "logged-in-shop.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/",
+   "pattern": "/",
+   "landedPath": "/",
+   "status": 200,
+   "title": "Demo Shop",
+   "h1": "Demo Shop",
+   "purpose": "Home page",
+   "requiresAuth": false,
+   "forms": [
+    {
+     "kind": "other",
+     "selector": "#f",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "email",
+       "placeholder": "email",
+       "label": "",
+       "required": false,
+       "selector": "#email"
+      }
+     ],
+     "submit": {
+      "text": "Send",
+      "selector": "#send"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "Send",
+     "selector": "#send"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [],
+   "linkedFrom": [],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-home.png",
+    "dom": "logged-out-home.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/about",
+   "pattern": "/about",
+   "landedPath": "/about",
+   "status": 404,
+   "title": "Error",
+   "h1": "",
+   "purpose": "About",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [],
+   "linkedFrom": [
+    "/"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-about.png",
+    "dom": "logged-out-about.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/cart",
+   "pattern": "/cart",
+   "landedPath": "/cart",
+   "status": 200,
+   "title": "Demo Shop - Cart",
+   "h1": "Your Cart",
+   "purpose": "Shopping cart",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [
+    {
+     "text": "PROCEED TO CHECKOUT",
+     "selector": "#checkout"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/config",
+     "status": 200,
+     "ms": 3,
+     "jsonKeys": [
+      "shipping",
+      "fixed"
+     ]
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/config",
+     "status": 200,
+     "ms": 3,
+     "jsonKeys": [
+      "shipping",
+      "fixed"
+     ]
+    }
+   ],
+   "linkedFrom": [
+    "/shop",
+    "/orders"
+   ],
+   "depth": 2,
+   "evidence": {
+    "screenshot": "logged-out-cart.png",
+    "dom": "logged-out-cart.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/login.html",
+   "pattern": "/login.html",
+   "landedPath": "/login.html",
+   "status": 200,
+   "title": "Demo Login",
+   "h1": "Login",
+   "purpose": "Login / account access",
+   "requiresAuth": false,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "#f",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "email",
+       "placeholder": "Email",
+       "label": "Email",
+       "required": false,
+       "selector": "#email"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "pw",
+       "placeholder": "Password",
+       "label": "Password",
+       "required": false,
+       "selector": "#pw"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "#go"
+     }
+    },
+    {
+     "kind": "signup",
+     "selector": "#f",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "name",
+       "placeholder": "Name",
+       "label": "Name",
+       "required": false,
+       "selector": "#name"
+      },
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "email",
+       "placeholder": "Email",
+       "label": "Email",
+       "required": false,
+       "selector": "#email"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "pw",
+       "placeholder": "Password",
+       "label": "Password",
+       "required": false,
+       "selector": "#pw"
+      }
+     ],
+     "submit": {
+      "text": "Sign Up",
+      "selector": "#go"
+     },
+     "revealedBy": "#toggle"
+    }
+   ],
+   "buttons": [
+    {
+     "text": "Sign In",
+     "selector": "#go"
+    }
+   ],
+   "links": [],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [],
+   "linkedFrom": [],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-login-html.png",
+    "dom": "logged-out-login-html.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/orders",
+   "pattern": "/orders",
+   "landedPath": "/orders",
+   "status": 200,
+   "title": "Demo Shop - My Orders",
+   "h1": "My Orders",
+   "purpose": "Order history",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders",
+     "status": 200,
+     "ms": 6,
+     "jsonKeys": [
+      "ok",
+      "orders"
+     ]
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/orders",
+     "status": 200,
+     "ms": 4,
+     "jsonKeys": [
+      "ok",
+      "orders"
+     ]
+    }
+   ],
+   "linkedFrom": [
+    "/shop"
+   ],
+   "depth": 2,
+   "evidence": {
+    "screenshot": "logged-out-orders.png",
+    "dom": "logged-out-orders.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "pattern": "/product/:id",
+   "landedPath": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "status": 200,
+   "title": "Demo Shop - Product",
+   "h1": "Cotton Kurta",
+   "purpose": "Product detail",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [
+    {
+     "text": "S",
+     "selector": "button:text-is(\"S\")"
+    },
+    {
+     "text": "M",
+     "selector": "button:text-is(\"M\")"
+    },
+    {
+     "text": "L",
+     "selector": "button:text-is(\"L\")"
+    },
+    {
+     "text": "ADD TO CART",
+     "selector": "#add"
+    }
+   ],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products/64b7f0c2a1b2c3d4e5f60001",
+     "status": 200,
+     "ms": 5,
+     "jsonKeys": [
+      "success",
+      "product"
+     ],
+     "success": true
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products/64b7f0c2a1b2c3d4e5f60001",
+     "status": 200,
+     "ms": 5,
+     "jsonKeys": [
+      "success",
+      "product"
+     ],
+     "success": true
+    }
+   ],
+   "linkedFrom": [
+    "/shop"
+   ],
+   "depth": 2,
+   "evidence": {
+    "screenshot": "logged-out-product-64b7f0c2a1b2c3d4e5f60001.png",
+    "dom": "logged-out-product-64b7f0c2a1b2c3d4e5f60001.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/shop",
+   "pattern": "/shop",
+   "landedPath": "/shop",
+   "status": 200,
+   "title": "Demo Shop - Collection",
+   "h1": "Collection",
+   "purpose": "Product listing",
+   "requiresAuth": false,
+   "forms": [],
+   "buttons": [],
+   "links": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    },
+    {
+     "text": "Cotton Kurta ₹ 799.00",
+     "selector": "a:text-is(\"Cotton Kurta ₹ 799.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60001"
+    },
+    {
+     "text": "Silk Dupatta ₹ 1299.00",
+     "selector": "a:text-is(\"Silk Dupatta ₹ 1299.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60002"
+    },
+    {
+     "text": "Linen Saree ₹ 2499.00",
+     "selector": "a:text-is(\"Linen Saree ₹ 2499.00\")",
+     "href": "/product/64b7f0c2a1b2c3d4e5f60003"
+    }
+   ],
+   "navLinks": [
+    {
+     "text": "Home",
+     "selector": "a:text-is(\"Home\")",
+     "href": "/"
+    },
+    {
+     "text": "Shop",
+     "selector": "a:text-is(\"Shop\")",
+     "href": "/shop"
+    },
+    {
+     "text": "Orders",
+     "selector": "a:text-is(\"Orders\")",
+     "href": "/orders"
+    },
+    {
+     "text": "Cart 0",
+     "selector": "a[aria-label=\"cart\"]",
+     "href": "/cart"
+    }
+   ],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [
+    "/product/64b7f0c2a1b2c3d4e5f60001",
+    "/product/64b7f0c2a1b2c3d4e5f60002",
+    "/product/64b7f0c2a1b2c3d4e5f60003"
+   ],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products",
+     "status": 200,
+     "ms": 11,
+     "jsonKeys": [
+      "success",
+      "products"
+     ],
+     "success": true
+    },
+    {
+     "method": "GET",
+     "url": "http://localhost:4010/api/products",
+     "status": 200,
+     "ms": 11,
+     "jsonKeys": [
+      "success",
+      "products"
+     ],
+     "success": true
+    }
+   ],
+   "linkedFrom": [
+    "/"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-shop.png",
+    "dom": "logged-out-shop.dom.json"
+   }
+  }
+ ],
+ "auth": {
+  "loginPath": "/login.html",
+  "login": {
+   "kind": "login",
+   "selector": "#f",
+   "fields": [
+    {
+     "tag": "input",
+     "type": "text",
+     "name": "",
+     "id": "email",
+     "placeholder": "Email",
+     "label": "Email",
+     "required": false,
+     "selector": "#email"
+    },
+    {
+     "tag": "input",
+     "type": "password",
+     "name": "",
+     "id": "pw",
+     "placeholder": "Password",
+     "label": "Password",
+     "required": false,
+     "selector": "#pw"
+    }
+   ],
+   "submit": {
+    "text": "Sign In",
+    "selector": "#go"
+   }
+  },
+  "emptyLogin": {
+   "posts": [
+    {
+     "method": "POST",
+     "url": "/api/login",
+     "status": 401,
+     "ms": 28
+    }
+   ],
+   "validation": {
+    "invalid": [],
+    "alerts": []
+   },
+   "landedPath": "/login.html",
+   "newText": [
+    "Invalid credentials"
+   ],
+   "evidence": "state-login-empty-submit.png"
+  },
+  "loginApi": "/api/login",
+  "badEmailLogin": {
+   "posts": [
+    {
+     "method": "POST",
+     "url": "/api/login",
+     "status": 401,
+     "ms": 9
+    }
+   ],
+   "validation": {
+    "invalid": [],
+    "alerts": []
+   },
+   "landedPath": "/login.html",
+   "newText": [
+    "Invalid credentials"
+   ],
+   "evidence": "state-login-bad-email.png"
+  },
+  "signup": {
+   "kind": "signup",
+   "selector": "#f",
+   "fields": [
+    {
+     "tag": "input",
+     "type": "text",
+     "name": "",
+     "id": "name",
+     "placeholder": "Name",
+     "label": "Name",
+     "required": false,
+     "selector": "#name"
+    },
+    {
+     "tag": "input",
+     "type": "text",
+     "name": "",
+     "id": "email",
+     "placeholder": "Email",
+     "label": "Email",
+     "required": false,
+     "selector": "#email"
+    },
+    {
+     "tag": "input",
+     "type": "password",
+     "name": "",
+     "id": "pw",
+     "placeholder": "Password",
+     "label": "Password",
+     "required": false,
+     "selector": "#pw"
+    }
+   ],
+   "submit": {
+    "text": "Sign Up",
+    "selector": "#go"
+   },
+   "revealedBy": "#toggle"
+  },
+  "emptySignup": {
+   "posts": [
+    {
+     "method": "POST",
+     "url": "/api/register",
+     "status": 400,
+     "ms": 13
+    }
+   ],
+   "validation": {
+    "invalid": [],
+    "alerts": []
+   },
+   "landedPath": "/login.html",
+   "newText": [
+    "Name is required"
+   ],
+   "evidence": "state-signup-empty-submit.png"
+  },
+  "signupApi": "/api/register",
+  "loggedIn": {
+   "ok": true,
+   "landedPath": "/home.html",
+   "note": "login succeeded, landed on /home.html"
+  }
+ },
+ "shop": {
+  "statePath": "/shop",
+  "state": "logged-in",
+  "notes": [
+   "discovery added one item to the cart of the test account (approved by the user); the regression run removes it again if a remove control exists",
+   "checkout was inspected only: no order was placed and no payment was attempted",
+   "no \"Track Order\" button on /orders (the account may have no orders yet)"
+  ],
+  "productPath": "/product/64b7f0c2a1b2c3d4e5f60001",
+  "productLinkPrefix": "/product/",
+  "productName": "Cotton Kurta",
+  "variants": {
+   "label": "Select Size",
+   "options": [
+    {
+     "text": "S",
+     "selector": "button:text-is(\"S\")"
+    },
+    {
+     "text": "M",
+     "selector": "button:text-is(\"M\")"
+    },
+    {
+     "text": "L",
+     "selector": "button:text-is(\"L\")"
+    }
+   ]
+  },
+  "addToCart": {
+   "text": "ADD TO CART",
+   "selector": "#add"
+  },
+  "cartPath": "/cart",
+  "cartCount": {
+   "selector": "#cart-count",
+   "before": 0,
+   "afterNoVariant": 0,
+   "after": 1
+  },
+  "noVariantBlocked": true,
+  "noVariantMessage": "Select product size",
+  "cartHasProduct": true,
+  "totals": {
+   "subtotal": 899,
+   "shipping": 899,
+   "total": 899
+  },
+  "cartRemove": {
+   "text": "delete",
+   "selector": "#items > div > img"
+  },
+  "checkout": {
+   "text": "PROCEED TO CHECKOUT",
+   "selector": "#checkout"
+  },
+  "checkoutPath": "/place-order",
+  "addressFields": [
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "First name",
+    "label": "First name",
+    "required": true,
+    "selector": "input[placeholder=\"First name\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "Last name",
+    "label": "Last name",
+    "required": true,
+    "selector": "input[placeholder=\"Last name\"]"
+   },
+   {
+    "tag": "input",
+    "type": "email",
+    "name": "",
+    "id": "",
+    "placeholder": "Email address",
+    "label": "Email address",
+    "required": true,
+    "selector": "input[placeholder=\"Email address\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "Street",
+    "label": "Street",
+    "required": true,
+    "selector": "input[placeholder=\"Street\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "City",
+    "label": "City",
+    "required": true,
+    "selector": "input[placeholder=\"City\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "State",
+    "label": "State",
+    "required": false,
+    "selector": "input[placeholder=\"State\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "Zipcode",
+    "label": "Zipcode",
+    "required": true,
+    "selector": "input[placeholder=\"Zipcode\"]"
+   },
+   {
+    "tag": "input",
+    "type": "text",
+    "name": "",
+    "id": "",
+    "placeholder": "Country",
+    "label": "Country",
+    "required": true,
+    "selector": "input[placeholder=\"Country\"]"
+   },
+   {
+    "tag": "input",
+    "type": "tel",
+    "name": "",
+    "id": "",
+    "placeholder": "Phone",
+    "label": "Phone",
+    "required": true,
+    "selector": "input[placeholder=\"Phone\"]"
+   }
+  ],
+  "paymentOptions": [
+   {
+    "text": "Razorpay",
+    "selector": "label:text-is(\"Razorpay\")"
+   },
+   {
+    "text": "CASH ON DELIVERY",
+    "selector": "label:text-is(\"CASH ON DELIVERY\")"
+   }
+  ],
+  "placeOrder": {
+   "text": "PLACE ORDER",
+   "selector": "#place"
+  },
+  "ordersPath": "/orders"
+ },
+ "blockedHosts": [],
+ "states": [
+  {
+   "page": "/login.html",
+   "state": "validation-error",
+   "note": "login submitted empty: no message",
+   "evidence": "state-login-empty-submit.png"
+  },
+  {
+   "page": "/login.html",
+   "state": "validation-error",
+   "note": "malformed email: no message",
+   "evidence": "state-login-bad-email.png"
+  },
+  {
+   "page": "/login.html",
+   "state": "validation-error",
+   "note": "sign-up submitted empty: no message",
+   "evidence": "state-signup-empty-submit.png"
+  },
+  {
+   "page": "/home.html",
+   "state": "logged-in",
+   "note": "login succeeded, landed on /home.html",
+   "evidence": "state-logged-in-landing.png"
+  },
+  {
+   "page": "/cart",
+   "state": "empty",
+   "note": "cart before adding (count 0): Home | Shop | Orders | Cart 0 Your Cart Your cart is empty PROCEED TO CHECKOUT",
+   "evidence": "state-cart-before.png"
+  },
+  {
+   "page": "/cart",
+   "state": "populated",
+   "note": "cart after adding one item (count 1), shows \"Cotton Kurta\"",
+   "evidence": "state-cart-after.png"
+  }
+ ],
+ "ignored": [],
+ "questions": [
+  "Page /about returned HTTP 404. Is this page expected to exist?"
+ ],
+ "structureHash": "d54475e5340c971686c5b1b08fc6ab3b8155d1fd05b93d325c97b108dc6c82fe",
+ "evidenceDir": "runs-disc/discovery-20261128212012"
+}

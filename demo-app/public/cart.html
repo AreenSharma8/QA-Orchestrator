@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Shop - Cart</title></head>
+<body>
+<h1>Your Cart</h1>
+<div id="items"></div>
+<div id="totals"></div>
+<button id="checkout" type="button">PROCEED TO CHECKOUT</button>
+<script src="/shop-common.js"></script>
+<script>
+demoShop.header();
+function render(cfg) {
+  var c = demoShop.cart();
+  if (!c.length) { document.getElementById("items").innerHTML = "<p>Your cart is empty</p>"; document.getElementById("totals").innerHTML = ""; return; }
+  document.getElementById("items").innerHTML = c.map(function (i, k) { return '<div class="row"><p>' + i.name + '</p><p>Size: ' + i.size + '</p><p>Qty ' + i.qty + '</p><p>' + demoShop.money(i.price) + '</p><img alt="delete" data-k="' + k + '" class="del" width="16" height="16" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22/%3E"/></div>'; }).join("");
+  var sub = c.reduce(function (s, i) { return s + i.price * i.qty; }, 0);
+  var total = sub + cfg.shipping + (cfg.fixed ? 0 : cfg.shipping); // SEEDED BUG: shipping added twice unless FIXED=1
+  document.getElementById("totals").innerHTML = "<p>Subtotal " + demoShop.money(sub) + "</p><p>Shipping Fee " + demoShop.money(cfg.shipping) + "</p><p>Total " + demoShop.money(total) + "</p>";
+  Array.prototype.forEach.call(document.querySelectorAll(".del"), function (d) { d.addEventListener("click", function () { var x = demoShop.cart(); x.splice(Number(d.getAttribute("data-k")), 1); demoShop.save(x); render(cfg); }); });
+}
+fetch("/api/config").then(function (r) { return r.json(); }).then(render);
+document.getElementById("checkout").addEventListener("click", function () { location.href = "/place-order"; });
+</script>
+</body></html>

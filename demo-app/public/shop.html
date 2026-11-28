@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Shop - Collection</title></head>
+<body>
+<h1>Collection</h1>
+<div id="grid"></div>
+<script src="/shop-common.js"></script>
+<script>
+demoShop.header();
+fetch("/api/products").then(function (r) { return r.json(); }).then(function (j) {
+  document.getElementById("grid").innerHTML = j.products.map(function (p) {
+    return '<a href="/product/' + p._id + '"><img alt="' + p.name + '" width="80" height="80" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2280%22 height=%2280%22%3E%3Crect width=%2280%22 height=%2280%22 fill=%22%23ddd%22/%3E%3C/svg%3E"/><p>' + p.name + '</p><p>' + demoShop.money(p.price) + '</p></a>';
+  }).join("");
+});
+</script>
+</body></html>

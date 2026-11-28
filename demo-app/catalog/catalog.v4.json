@@ -1,0 +1,4674 @@
+{
+ "site": "demo-shop-login",
+ "baseUrl": "http://localhost:4010",
+ "version": 4,
+ "status": "approved",
+ "generator": "rules-1",
+ "formulaVersion": "det-1",
+ "createdAt": "2026-11-28T21:27:29.720Z",
+ "inventoryHash": "d54475e5340c971686c5b1b08fc6ab3b8155d1fd05b93d325c97b108dc6c82fe",
+ "inventoryFile": "inventory-20261128212129.json",
+ "account": "admin",
+ "weights": {
+  "critical": 10,
+  "high": 5,
+  "medium": 3,
+  "low": 1,
+  "info": 0
+ },
+ "config": {
+  "routes": [
+   "/",
+   "/about",
+   "/cart",
+   "/login.html",
+   "/orders",
+   "/product/64b7f0c2a1b2c3d4e5f60001",
+   "/shop"
+  ],
+  "api": [
+   {
+    "name": "api-config",
+    "method": "GET",
+    "path": "http://localhost:4010/api/config",
+    "expectStatus": 200
+   },
+   {
+    "name": "api-orders",
+    "method": "GET",
+    "path": "http://localhost:4010/api/orders",
+    "expectStatus": 200
+   },
+   {
+    "name": "api-products",
+    "method": "GET",
+    "path": "http://localhost:4010/api/products",
+    "expectStatus": 200,
+    "expectJson": {
+     "success": true
+    }
+   }
+  ],
+  "workflows": [
+   {
+    "name": "F-LOGIN-BADEMAIL",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fill",
+      "selector": "#email",
+      "value": "not-an-email",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectValidation",
+      "text": "Invalid credentials",
+      "tc": "F-LOGIN-BADEMAIL"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-EMPTY",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectValidation",
+      "text": "Invalid credentials",
+      "tc": "F-LOGIN-EMPTY"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L01",
+    "mode": "credentialed",
+    "negative": false,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L01"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L02",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L02"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L03",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L03"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L04",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-LOGIN-L04"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-EMPTY",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-EMPTY"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-EMPTY"
+     },
+     {
+      "action": "expectValidation",
+      "text": "Name is required",
+      "tc": "F-SIGNUP-EMPTY"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S01",
+    "mode": "credentialed",
+    "negative": false,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S01"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S02",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S02"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S03",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S03"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S04",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S04"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S05",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S05"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S06",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S06"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S07",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S07"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S08",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login.html",
+      "tc": "F-SIGNUP-S08"
+     }
+    ]
+   },
+   {
+    "name": "J-SHOP",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/shop"
+     },
+     {
+      "action": "wait",
+      "ms": 2500
+     },
+     {
+      "action": "expectCount",
+      "selector": "a[href*=\"/product/\"]",
+      "min": 1,
+      "tc": "SHOP-PRODUCTS-LISTED"
+     },
+     {
+      "action": "checkImages",
+      "tc": "SHOP-IMAGES",
+      "soft": true
+     },
+     {
+      "action": "goto",
+      "url": "/product/64b7f0c2a1b2c3d4e5f60001"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/product/64b7f0c2a1b2c3d4e5f60001",
+      "tc": "SHOP-PDP-OPENS"
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "Cotton Kurta",
+      "tc": "SHOP-PDP-OPENS"
+     },
+     {
+      "action": "expectCount",
+      "selector": "button:text-is(\"S\")",
+      "min": 1,
+      "tc": "SHOP-VARIANT-OPTIONS"
+     },
+     {
+      "action": "rememberNumber",
+      "selector": "#cart-count",
+      "key": "cart"
+     },
+     {
+      "action": "click",
+      "selector": "#add",
+      "tc": "SHOP-VARIANT-REQUIRED"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectNumber",
+      "selector": "#cart-count",
+      "key": "cart",
+      "delta": 0,
+      "tc": "SHOP-VARIANT-REQUIRED"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"S\")",
+      "tc": "SHOP-ADD-TO-CART"
+     },
+     {
+      "action": "rememberNumber",
+      "selector": "#cart-count",
+      "key": "cart"
+     },
+     {
+      "action": "click",
+      "selector": "#add",
+      "tc": "SHOP-ADD-TO-CART"
+     },
+     {
+      "action": "wait",
+      "ms": 2500
+     },
+     {
+      "action": "expectNumber",
+      "selector": "#cart-count",
+      "key": "cart",
+      "delta": 1,
+      "tc": "SHOP-ADD-TO-CART"
+     },
+     {
+      "action": "goto",
+      "url": "/cart"
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "Cotton Kurta",
+      "tc": "SHOP-CART-CONTAINS",
+      "soft": true
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "S",
+      "tc": "SHOP-CART-CONTAINS",
+      "soft": true
+     },
+     {
+      "action": "checkCartMath",
+      "tc": "SHOP-CART-MATH",
+      "soft": true
+     },
+     {
+      "action": "click",
+      "selector": "#checkout",
+      "tc": "SHOP-CHECKOUT-OPENS"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/place-order",
+      "tc": "SHOP-CHECKOUT-OPENS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"First name\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Last name\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Email address\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Street\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"City\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"State\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Zipcode\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Country\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "expectVisible",
+      "selector": "input[placeholder=\"Phone\"]",
+      "tc": "SHOP-ADDRESS-FIELDS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"First name\"]",
+      "env": "QA_SECRET_ADDRESS_FIRST_NAME",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Last name\"]",
+      "env": "QA_SECRET_ADDRESS_LAST_NAME",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email address\"]",
+      "env": "QA_SECRET_ADDRESS_EMAIL",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Street\"]",
+      "env": "QA_SECRET_ADDRESS_STREET",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"City\"]",
+      "env": "QA_SECRET_ADDRESS_CITY",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"State\"]",
+      "env": "QA_SECRET_ADDRESS_STATE",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Zipcode\"]",
+      "env": "QA_SECRET_ADDRESS_ZIPCODE",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Country\"]",
+      "env": "QA_SECRET_ADDRESS_COUNTRY",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Phone\"]",
+      "env": "QA_SECRET_ADDRESS_PHONE",
+      "tc": "SHOP-ADDRESS-ACCEPTS"
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "Razorpay",
+      "tc": "SHOP-PAYMENT-OPTIONS"
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "CASH ON DELIVERY",
+      "tc": "SHOP-PAYMENT-OPTIONS"
+     },
+     {
+      "action": "goto",
+      "url": "/cart"
+     },
+     {
+      "action": "click",
+      "selector": "#items > div > img",
+      "optional": true
+     }
+    ]
+   },
+   {
+    "name": "J-USER-JOURNEY",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "click",
+      "selector": "#toggle"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#name",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "J01-SIGNUP"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "J01-SIGNUP"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "J01-SIGNUP"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/register",
+       "timeoutMs": 30000
+      },
+      "tc": "J01-SIGNUP"
+     },
+     {
+      "action": "wait",
+      "ms": 2000
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "J01-SIGNUP"
+     },
+     {
+      "action": "clearSession"
+     },
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "J02-LOGIN"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "J02-LOGIN"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      },
+      "tc": "J02-LOGIN"
+     },
+     {
+      "action": "wait",
+      "ms": 2000
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "J02-LOGIN"
+     },
+     {
+      "action": "goto",
+      "url": "/",
+      "tc": "J03-HOME"
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html",
+      "tc": "J03-HOME"
+     },
+     {
+      "action": "scrollPage",
+      "tc": "J03-HOME"
+     },
+     {
+      "action": "checkImages",
+      "tc": "J03-HOME",
+      "soft": true
+     },
+     {
+      "action": "capturePanel",
+      "tab": "network",
+      "tc": "J03-HOME"
+     },
+     {
+      "action": "capturePanel",
+      "tab": "console",
+      "tc": "J03-HOME"
+     },
+     {
+      "action": "goto",
+      "url": "/shop"
+     },
+     {
+      "action": "expectCount",
+      "selector": "a[href*=\"/product/\"]",
+      "min": 1,
+      "tc": "J04-PRODUCT"
+     },
+     {
+      "action": "click",
+      "selector": "a[href*=\"/product/64b7f0c2a1b2c3d4e5f60001\"]",
+      "tc": "J04-PRODUCT"
+     },
+     {
+      "action": "wait",
+      "ms": 2000
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/product/64b7f0c2a1b2c3d4e5f60001",
+      "tc": "J04-PRODUCT"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"S\")",
+      "tc": "J05-SIZE"
+     },
+     {
+      "action": "rememberNumber",
+      "selector": "#cart-count",
+      "key": "cart"
+     },
+     {
+      "action": "click",
+      "selector": "#add",
+      "tc": "J06-ADD-TO-CART"
+     },
+     {
+      "action": "wait",
+      "ms": 2500
+     },
+     {
+      "action": "expectNumber",
+      "selector": "#cart-count",
+      "key": "cart",
+      "delta": 1,
+      "tc": "J06-ADD-TO-CART"
+     },
+     {
+      "action": "goto",
+      "url": "/cart",
+      "tc": "J07-CART"
+     },
+     {
+      "action": "expectText",
+      "selector": "body",
+      "text": "Cotton Kurta",
+      "tc": "J07-CART",
+      "soft": true
+     },
+     {
+      "action": "checkCartMath",
+      "tc": "J07-CART",
+      "soft": true
+     },
+     {
+      "action": "click",
+      "selector": "#checkout",
+      "tc": "J08-CHECKOUT"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/place-order",
+      "tc": "J08-CHECKOUT"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"First name\"]",
+      "env": "QA_SECRET_ADDRESS_FIRST_NAME",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Last name\"]",
+      "env": "QA_SECRET_ADDRESS_LAST_NAME",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email address\"]",
+      "env": "QA_SECRET_ADDRESS_EMAIL",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Street\"]",
+      "env": "QA_SECRET_ADDRESS_STREET",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"City\"]",
+      "env": "QA_SECRET_ADDRESS_CITY",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"State\"]",
+      "env": "QA_SECRET_ADDRESS_STATE",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Zipcode\"]",
+      "env": "QA_SECRET_ADDRESS_ZIPCODE",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Country\"]",
+      "env": "QA_SECRET_ADDRESS_COUNTRY",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Phone\"]",
+      "env": "QA_SECRET_ADDRESS_PHONE",
+      "tc": "J09-ADDRESS"
+     },
+     {
+      "action": "click",
+      "selector": "label:text-is(\"CASH ON DELIVERY\")",
+      "tc": "J10-PAYMENT"
+     },
+     {
+      "action": "click",
+      "selector": "#place",
+      "allowIrreversible": true,
+      "tc": "J11-PLACE-ORDER"
+     },
+     {
+      "action": "wait",
+      "ms": 4000
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/place-order",
+      "tc": "J11-PLACE-ORDER"
+     },
+     {
+      "action": "goto",
+      "url": "/orders",
+      "tc": "J12-TRACK-ORDER"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Track Order\")",
+      "tc": "J12-TRACK-ORDER"
+     },
+     {
+      "action": "wait",
+      "ms": 2500
+     },
+     {
+      "action": "capturePanel",
+      "tab": "network",
+      "tc": "J12-TRACK-ORDER"
+     }
+    ]
+   },
+   {
+    "name": "LP-about",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/about"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/about",
+      "tc": "LP-about-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-cart",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/cart"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/cart",
+      "tc": "LP-cart-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-home",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/",
+      "tc": "LP-home-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-home-html",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/home.html"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/home.html",
+      "tc": "LP-home-html-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-orders",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/orders"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/orders",
+      "tc": "LP-orders-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/product/64b7f0c2a1b2c3d4e5f60001"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/product/64b7f0c2a1b2c3d4e5f60001",
+      "tc": "LP-product-64b7f0c2a1b2c3d4e5f60001-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "LP-shop",
+    "mode": "credentialed",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login.html"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#email",
+      "env": "QA_SECRET_ADMIN_EMAIL"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "#pw",
+      "env": "QA_SECRET_ADMIN_PASSWORD"
+     },
+     {
+      "action": "click",
+      "selector": "#go",
+      "waitFor": {
+       "contains": "/api/login",
+       "timeoutMs": 30000
+      }
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login.html"
+     },
+     {
+      "action": "goto",
+      "url": "/shop"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/shop",
+      "tc": "LP-shop-LOAD"
+     },
+     {
+      "action": "pageChecks"
+     }
+    ]
+   },
+   {
+    "name": "NAV-OUT-about",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/"
+     },
+     {
+      "action": "click",
+      "selector": "a:text-is(\"About\")",
+      "tc": "NAV-OUT-about"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/about",
+      "tc": "NAV-OUT-about"
+     }
+    ]
+   },
+   {
+    "name": "NAV-OUT-shop",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/"
+     },
+     {
+      "action": "click",
+      "selector": "a:text-is(\"Shop\")",
+      "tc": "NAV-OUT-shop"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/shop",
+      "tc": "NAV-OUT-shop"
+     }
+    ]
+   }
+  ],
+  "retries": 1,
+  "allowHosts": []
+ },
+ "cases": [
+  {
+   "id": "API-api-config-LATENCY",
+   "page": "http://localhost:4010/api/config",
+   "feature": "API latency",
+   "category": "reliability",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/config",
+    "Measure response time"
+   ],
+   "expected": "Responds within 3 s",
+   "automatedBy": [
+    "api-latency:api-config"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "API-api-config-STATUS",
+   "page": "http://localhost:4010/api/config",
+   "feature": "API response",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/config"
+   ],
+   "expected": "HTTP 200",
+   "automatedBy": [
+    "api:api-config"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "API-api-orders-LATENCY",
+   "page": "http://localhost:4010/api/orders",
+   "feature": "API latency",
+   "category": "reliability",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/orders",
+    "Measure response time"
+   ],
+   "expected": "Responds within 3 s",
+   "automatedBy": [
+    "api-latency:api-orders"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "API-api-orders-STATUS",
+   "page": "http://localhost:4010/api/orders",
+   "feature": "API response",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/orders"
+   ],
+   "expected": "HTTP 200",
+   "automatedBy": [
+    "api:api-orders"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "API-api-products-LATENCY",
+   "page": "http://localhost:4010/api/products",
+   "feature": "API latency",
+   "category": "reliability",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/products",
+    "Measure response time"
+   ],
+   "expected": "Responds within 3 s",
+   "automatedBy": [
+    "api-latency:api-products"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "API-api-products-STATUS",
+   "page": "http://localhost:4010/api/products",
+   "feature": "API response",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET http://localhost:4010/api/products"
+   ],
+   "expected": "HTTP 200 with success:true",
+   "automatedBy": [
+    "api:api-products"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-BADEMAIL",
+   "page": "/login.html",
+   "feature": "login form: malformed email",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-BADEMAIL",
+   "steps": [
+    "Type 'not-an-email' as the email",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login.html and shows \"Invalid credentials\"",
+   "automatedBy": [
+    "tc:F-LOGIN-BADEMAIL"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-EMPTY",
+   "page": "/login.html",
+   "feature": "login form: empty submit",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-EMPTY",
+   "steps": [
+    "Open the login page",
+    "Leave every field empty",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login.html and shows \"Invalid credentials\"",
+   "automatedBy": [
+    "tc:F-LOGIN-EMPTY"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-L01",
+   "page": "/login.html",
+   "feature": "login: valid email + valid password",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L01",
+   "steps": [
+    "Enter valid email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Leaves /login.html (logged in)",
+   "automatedBy": [
+    "tc:F-LOGIN-L01"
+   ],
+   "version": 1,
+   "weight": 10
+  },
+  {
+   "id": "F-LOGIN-L02",
+   "page": "/login.html",
+   "feature": "login: wrong email + valid password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L02",
+   "steps": [
+    "Enter wrong email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L02"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L03",
+   "page": "/login.html",
+   "feature": "login: valid email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L03",
+   "steps": [
+    "Enter valid email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L03"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L04",
+   "page": "/login.html",
+   "feature": "login: wrong email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L04",
+   "steps": [
+    "Enter wrong email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login.html",
+   "automatedBy": [
+    "tc:F-LOGIN-L04"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-EMPTY",
+   "page": "/login.html",
+   "feature": "sign-up form: empty submit",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-SIGNUP-EMPTY",
+   "steps": [
+    "Open the sign-up form",
+    "Leave every field empty",
+    "Click \"Sign Up\""
+   ],
+   "expected": "No account created; stays on /login.html and shows \"Name is required\"",
+   "automatedBy": [
+    "tc:F-SIGNUP-EMPTY"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-SIGNUP-S01",
+   "page": "/login.html",
+   "feature": "sign-up: all fields valid",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S01",
+   "steps": [
+    "Fill name/email/password as VVV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Account created; leaves /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S01"
+   ],
+   "version": 1,
+   "weight": 10
+  },
+  {
+   "id": "F-SIGNUP-S02",
+   "page": "/login.html",
+   "feature": "sign-up: invalid name",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S02",
+   "steps": [
+    "Fill name/email/password as XVV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S02"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S03",
+   "page": "/login.html",
+   "feature": "sign-up: invalid email",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S03",
+   "steps": [
+    "Fill name/email/password as VXV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S03"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S04",
+   "page": "/login.html",
+   "feature": "sign-up: invalid password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S04",
+   "steps": [
+    "Fill name/email/password as VVX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S04"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S05",
+   "page": "/login.html",
+   "feature": "sign-up: invalid name + email",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S05",
+   "steps": [
+    "Fill name/email/password as XXV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S05"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S06",
+   "page": "/login.html",
+   "feature": "sign-up: invalid name + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S06",
+   "steps": [
+    "Fill name/email/password as XVX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S06"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S07",
+   "page": "/login.html",
+   "feature": "sign-up: invalid email + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S07",
+   "steps": [
+    "Fill name/email/password as VXX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S07"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S08",
+   "page": "/login.html",
+   "feature": "sign-up: invalid name + email + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S08",
+   "steps": [
+    "Fill name/email/password as XXX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login.html",
+   "automatedBy": [
+    "tc:F-SIGNUP-S08"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "J01-SIGNUP",
+   "page": "/login.html",
+   "feature": "journey: sign up",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Open the sign-up form",
+    "Fill name, a unique email and a valid password",
+    "Click \"Sign Up\""
+   ],
+   "expected": "A new account is created and the user leaves /login.html",
+   "automatedBy": [
+    "tc:J01-SIGNUP"
+   ],
+   "version": 2,
+   "weight": 10
+  },
+  {
+   "id": "J02-LOGIN",
+   "page": "/login.html",
+   "feature": "journey: log in with the new account",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Log out (clear the session)",
+    "Log in with the details used to sign up"
+   ],
+   "expected": "Logging in with the same email and password leaves /login.html",
+   "automatedBy": [
+    "tc:J02-LOGIN"
+   ],
+   "version": 2,
+   "weight": 10
+  },
+  {
+   "id": "J03-HOME",
+   "page": "/login.html",
+   "feature": "journey: home page loads fully",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Open /",
+    "Scroll to the bottom",
+    "Check images, network and console"
+   ],
+   "expected": "Home stays logged in, the whole page scrolls, every image loads; network and console are captured",
+   "automatedBy": [
+    "tc:J03-HOME"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "J04-PRODUCT",
+   "page": "/login.html",
+   "feature": "journey: open a product",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Open /shop",
+    "Click the product"
+   ],
+   "expected": "Products are listed and clicking \"Cotton Kurta\" opens /product/64b7f0c2a1b2c3d4e5f60001",
+   "automatedBy": [
+    "tc:J04-PRODUCT"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "J05-SIZE",
+   "page": "/login.html",
+   "feature": "journey: choose Select Size",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Click \"S\""
+   ],
+   "expected": "Option \"S\" can be selected",
+   "automatedBy": [
+    "tc:J05-SIZE"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "J06-ADD-TO-CART",
+   "page": "/login.html",
+   "feature": "journey: add to cart",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Click \"ADD TO CART\""
+   ],
+   "expected": "\"ADD TO CART\" adds the item (cart count +1)",
+   "automatedBy": [
+    "tc:J06-ADD-TO-CART"
+   ],
+   "version": 2,
+   "weight": 10
+  },
+  {
+   "id": "J07-CART",
+   "page": "/login.html",
+   "feature": "journey: cart",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Open /cart"
+   ],
+   "expected": "The cart lists \"Cotton Kurta\" and total = subtotal + shipping",
+   "automatedBy": [
+    "tc:J07-CART"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "J08-CHECKOUT",
+   "page": "/login.html",
+   "feature": "journey: continue to checkout",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Click \"PROCEED TO CHECKOUT\""
+   ],
+   "expected": "\"PROCEED TO CHECKOUT\" opens /place-order",
+   "automatedBy": [
+    "tc:J08-CHECKOUT"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "J09-ADDRESS",
+   "page": "/login.html",
+   "feature": "journey: delivery address",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Fill the delivery address from the test data"
+   ],
+   "expected": "All 9 address field(s) accept the test address",
+   "automatedBy": [
+    "tc:J09-ADDRESS"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "J10-PAYMENT",
+   "page": "/login.html",
+   "feature": "journey: select payment type",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Click \"CASH ON DELIVERY\""
+   ],
+   "expected": "Payment type \"CASH ON DELIVERY\" can be selected (no payment is made)",
+   "automatedBy": [
+    "tc:J10-PAYMENT"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "J11-PLACE-ORDER",
+   "page": "/login.html",
+   "feature": "journey: place order (Cash on Delivery, opt-in)",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Select \"CASH ON DELIVERY\"",
+    "Click \"PLACE ORDER\""
+   ],
+   "expected": "The order is placed with Cash on Delivery and the user leaves the checkout page (enabled with --allow-place-order)",
+   "automatedBy": [
+    "tc:J11-PLACE-ORDER"
+   ],
+   "version": 2,
+   "weight": 10
+  },
+  {
+   "id": "J12-TRACK-ORDER",
+   "page": "/login.html",
+   "feature": "journey: track the order",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "test data loaded",
+    "each step needs the previous one"
+   ],
+   "group": "J-USER-JOURNEY",
+   "steps": [
+    "Open /orders",
+    "Click \"Track Order\""
+   ],
+   "expected": "On /orders, \"Track Order\" works for the new order (button text from your instructions; it was not visible during discovery because the account had no orders)",
+   "automatedBy": [
+    "tc:J12-TRACK-ORDER"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /about"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /about at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/about (logged in)",
+    "responsive-overflow-tablet:/about (logged in)",
+    "responsive-overflow:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-LOAD",
+   "feature": "About: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /about"
+   ],
+   "expected": "Stays on /about (not redirected)",
+   "automatedBy": [
+    "tc:LP-about-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-about",
+   "id": "LP-about-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /about"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/about (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /cart"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/cart (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /cart",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/cart (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /cart at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/cart (logged in)",
+    "responsive-overflow-tablet:/cart (logged in)",
+    "responsive-overflow:/cart (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-LOAD",
+   "feature": "Shopping cart: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /cart"
+   ],
+   "expected": "Stays on /cart (not redirected)",
+   "automatedBy": [
+    "tc:LP-cart-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /cart",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/cart (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-cart",
+   "id": "LP-cart-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /cart"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/cart (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open / at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/ (logged in)",
+    "responsive-overflow-tablet:/ (logged in)",
+    "responsive-overflow:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /home.html"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/home.html (logged in)",
+    "responsive-overflow-tablet:/home.html (logged in)",
+    "responsive-overflow:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-LOAD",
+   "feature": "Page: Welcome home: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /home.html"
+   ],
+   "expected": "Stays on /home.html (not redirected)",
+   "automatedBy": [
+    "tc:LP-home-html-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /home.html",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/home.html",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home-html",
+   "id": "LP-home-html-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /home.html"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/home.html (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-LOAD",
+   "feature": "Home page: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /"
+   ],
+   "expected": "Stays on / (not redirected)",
+   "automatedBy": [
+    "tc:LP-home-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-home",
+   "id": "LP-home-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/ (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /orders"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/orders (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /orders",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/orders (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /orders at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/orders (logged in)",
+    "responsive-overflow-tablet:/orders (logged in)",
+    "responsive-overflow:/orders (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-LOAD",
+   "feature": "Order history: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /orders"
+   ],
+   "expected": "Stays on /orders (not redirected)",
+   "automatedBy": [
+    "tc:LP-orders-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /orders",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/orders (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-orders",
+   "id": "LP-orders-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /orders"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/orders (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001 at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)",
+    "responsive-overflow-tablet:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)",
+    "responsive-overflow:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-LOAD",
+   "feature": "Product detail: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "Stays on /product/64b7f0c2a1b2c3d4e5f60001 (not redirected)",
+   "automatedBy": [
+    "tc:LP-product-64b7f0c2a1b2c3d4e5f60001-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-product-64b7f0c2a1b2c3d4e5f60001",
+   "id": "LP-product-64b7f0c2a1b2c3d4e5f60001-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/product/64b7f0c2a1b2c3d4e5f60001 (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-A11Y",
+   "feature": "accessibility smoke (logged in)",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /shop"
+   ],
+   "expected": "Basic accessibility attributes present",
+   "automatedBy": [
+    "a11y-smoke:/shop (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-CONSOLE",
+   "feature": "console errors (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /shop",
+    "Read the console"
+   ],
+   "expected": "No console errors",
+   "automatedBy": [
+    "console-clean:/shop (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-FIT",
+   "feature": "responsive fit (logged in)",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /shop at three sizes"
+   ],
+   "expected": "No horizontal scrolling",
+   "automatedBy": [
+    "responsive-overflow-desktop:/shop (logged in)",
+    "responsive-overflow-tablet:/shop (logged in)",
+    "responsive-overflow:/shop (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-LOAD",
+   "feature": "Product listing: page load (logged in)",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Log in",
+    "Open /shop"
+   ],
+   "expected": "Stays on /shop (not redirected)",
+   "automatedBy": [
+    "tc:LP-shop-LOAD"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-NETWORK",
+   "feature": "network calls (logged in)",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /shop",
+    "Record network calls"
+   ],
+   "expected": "Every call returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/shop (logged in)"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "LP-shop",
+   "id": "LP-shop-SPEED",
+   "feature": "page speed (logged in)",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /shop"
+   ],
+   "expected": "Load under 3 s and 3 MB",
+   "automatedBy": [
+    "perf-load:/shop (logged in)"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "NAV-OUT-about",
+   "page": "/",
+   "feature": "navigation: \"About\" link",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "NAV-OUT-about",
+   "steps": [
+    "Open /",
+    "Click \"About\" in the navigation"
+   ],
+   "expected": "Opens /about",
+   "automatedBy": [
+    "tc:NAV-OUT-about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "NAV-OUT-shop",
+   "page": "/",
+   "feature": "navigation: \"Shop\" link",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "NAV-OUT-shop",
+   "steps": [
+    "Open /",
+    "Click \"Shop\" in the navigation"
+   ],
+   "expected": "Opens /shop",
+   "automatedBy": [
+    "tc:NAV-OUT-shop"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /about"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/about"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /about at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/about",
+    "responsive-overflow-tablet:/about",
+    "responsive-overflow:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-LOAD",
+   "feature": "About: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /about"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/about"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /about",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/about"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/about",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/about",
+   "id": "P-about-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /about on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/about"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /cart"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/cart"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /cart",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/cart"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /cart at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/cart",
+    "responsive-overflow-tablet:/cart",
+    "responsive-overflow:/cart"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-LOAD",
+   "feature": "Shopping cart: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /cart"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/cart"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /cart",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/cart"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/cart",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/cart",
+   "id": "P-cart-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /cart on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/cart"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open / at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/",
+    "responsive-overflow-tablet:/",
+    "responsive-overflow:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-LOAD",
+   "feature": "Home page: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/",
+   "id": "P-home-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open / on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /login.html"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/login.html"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/login.html",
+    "responsive-overflow-tablet:/login.html",
+    "responsive-overflow:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-LOAD",
+   "feature": "Login / account access: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /login.html"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/login.html"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login.html",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/login.html"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login.html",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login.html",
+   "id": "P-login-html-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /login.html on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/login.html"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /orders"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/orders"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /orders",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/orders"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /orders at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/orders",
+    "responsive-overflow-tablet:/orders",
+    "responsive-overflow:/orders"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-LOAD",
+   "feature": "Order history: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /orders"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/orders"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /orders",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/orders"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/orders",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/orders",
+   "id": "P-orders-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /orders on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/orders"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001 at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/product/64b7f0c2a1b2c3d4e5f60001",
+    "responsive-overflow-tablet:/product/64b7f0c2a1b2c3d4e5f60001",
+    "responsive-overflow:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-LOAD",
+   "feature": "Product detail: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/product/64b7f0c2a1b2c3d4e5f60001",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/product/64b7f0c2a1b2c3d4e5f60001",
+   "id": "P-product-64b7f0c2a1b2c3d4e5f60001-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001 on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /shop"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/shop"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /shop",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/shop"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /shop at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/shop",
+    "responsive-overflow-tablet:/shop",
+    "responsive-overflow:/shop"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-LOAD",
+   "feature": "Product listing: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /shop"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/shop"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /shop",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/shop"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/shop",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/shop",
+   "id": "P-shop-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /shop on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/shop"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-COOKIES",
+   "page": "/",
+   "feature": "cookie flags",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read Set-Cookie"
+   ],
+   "expected": "Cookies set HttpOnly and SameSite (and Secure on HTTPS); skipped if no cookie is set",
+   "automatedBy": [
+    "cookie-flags:"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-CONTENT-SECURITY-POLICY",
+   "page": "/",
+   "feature": "security header Content-Security-Policy",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Content-Security-Policy present",
+   "automatedBy": [
+    "security-header:content-security-policy"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-REFERRER-POLICY",
+   "page": "/",
+   "feature": "security header Referrer-Policy",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Referrer-Policy present",
+   "automatedBy": [
+    "security-header:referrer-policy"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-CONTENT-TYPE-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Content-Type-Options: nosniff",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Content-Type-Options: nosniff present",
+   "automatedBy": [
+    "security-header:x-content-type-options"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-FRAME-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Frame-Options or CSP frame-ancestors",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Frame-Options or CSP frame-ancestors present",
+   "automatedBy": [
+    "security-header:x-frame-options"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-POWERED-BY",
+   "page": "/",
+   "feature": "technology disclosure",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read X-Powered-By"
+   ],
+   "expected": "No X-Powered-By header",
+   "automatedBy": [
+    "security-header:x-powered-by"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SHOP-ADD-TO-CART",
+   "page": "/shop",
+   "feature": "add to cart",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Choose \"S\"",
+    "Click \"ADD TO CART\""
+   ],
+   "expected": "Choosing \"S\" and clicking \"ADD TO CART\" increases the cart count by 1",
+   "automatedBy": [
+    "tc:SHOP-ADD-TO-CART"
+   ],
+   "version": 2,
+   "weight": 10
+  },
+  {
+   "id": "SHOP-ADDRESS-ACCEPTS",
+   "page": "/shop",
+   "feature": "delivery address entry",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Fill the address from the test data (no order is placed)"
+   ],
+   "expected": "9 address field(s) accept the test address",
+   "automatedBy": [
+    "tc:SHOP-ADDRESS-ACCEPTS"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "SHOP-ADDRESS-FIELDS",
+   "page": "/shop",
+   "feature": "delivery address form",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Inspect /place-order"
+   ],
+   "expected": "The address form shows 9 field(s): First name, Last name, Email address, Street, City, State, Zipcode, Country, Phone; required: First name, Last name, Email address, Street, City, Zipcode, Country, Phone",
+   "automatedBy": [
+    "tc:SHOP-ADDRESS-FIELDS"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "SHOP-CART-CONTAINS",
+   "page": "/shop",
+   "feature": "cart contents",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Open /cart"
+   ],
+   "expected": "The cart lists \"Cotton Kurta\" with option \"S\"",
+   "automatedBy": [
+    "tc:SHOP-CART-CONTAINS"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "SHOP-CART-MATH",
+   "page": "/shop",
+   "feature": "cart totals",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Open /cart",
+    "Read subtotal, shipping and total"
+   ],
+   "expected": "Total equals subtotal plus shipping/delivery",
+   "automatedBy": [
+    "tc:SHOP-CART-MATH"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "SHOP-CHECKOUT-OPENS",
+   "page": "/shop",
+   "feature": "checkout navigation",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Click \"PROCEED TO CHECKOUT\""
+   ],
+   "expected": "\"PROCEED TO CHECKOUT\" opens /place-order",
+   "automatedBy": [
+    "tc:SHOP-CHECKOUT-OPENS"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "SHOP-IMAGES",
+   "page": "/shop",
+   "feature": "product images",
+   "category": "uiux",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [],
+   "group": "J-SHOP",
+   "steps": [
+    "Open /shop",
+    "Check every image loaded"
+   ],
+   "expected": "No broken images",
+   "automatedBy": [
+    "tc:SHOP-IMAGES"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "SHOP-PAYMENT-OPTIONS",
+   "page": "/shop",
+   "feature": "payment options",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Inspect the payment section"
+   ],
+   "expected": "Payment options shown: Razorpay, CASH ON DELIVERY (inspected only; nothing is paid)",
+   "automatedBy": [
+    "tc:SHOP-PAYMENT-OPTIONS"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "SHOP-PDP-OPENS",
+   "page": "/shop",
+   "feature": "product detail page",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Open /product/64b7f0c2a1b2c3d4e5f60001"
+   ],
+   "expected": "/product/64b7f0c2a1b2c3d4e5f60001 opens and shows \"Cotton Kurta\"",
+   "automatedBy": [
+    "tc:SHOP-PDP-OPENS"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "SHOP-PRODUCTS-LISTED",
+   "page": "/shop",
+   "feature": "product listing",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Open /shop",
+    "Count product links"
+   ],
+   "expected": "At least one product is listed on /shop",
+   "automatedBy": [
+    "tc:SHOP-PRODUCTS-LISTED"
+   ],
+   "version": 2,
+   "weight": 5
+  },
+  {
+   "id": "SHOP-VARIANT-OPTIONS",
+   "page": "/shop",
+   "feature": "Select Size options",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Inspect the product options"
+   ],
+   "expected": "Select Size options are shown (S, M, L)",
+   "automatedBy": [
+    "tc:SHOP-VARIANT-OPTIONS"
+   ],
+   "version": 2,
+   "weight": 3
+  },
+  {
+   "id": "SHOP-VARIANT-REQUIRED",
+   "page": "/shop",
+   "feature": "variant must be chosen",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged in with the test account"
+   ],
+   "group": "J-SHOP",
+   "steps": [
+    "Click \"ADD TO CART\" without choosing an option"
+   ],
+   "expected": "Add to cart without a Select Size is refused (\"Select product size\"); cart count unchanged",
+   "automatedBy": [
+    "tc:SHOP-VARIANT-REQUIRED"
+   ],
+   "version": 2,
+   "weight": 3
+  }
+ ],
+ "catalogHash": "1e6d24dd379639c758e92a3fcf7564ea1197bce0f4dd6f39d41077aef360f1df"
+}

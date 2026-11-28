@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Shop - My Orders</title></head>
+<body>
+<h1>My Orders</h1>
+<div id="orders"></div>
+<script src="/shop-common.js"></script>
+<script>
+demoShop.header();
+function load() {
+  fetch("/api/orders", { headers: { "x-user": localStorage.getItem("demo_user") || "" } }).then(function (r) { return r.json(); }).then(function (j) {
+    var el = document.getElementById("orders");
+    if (!j.orders.length) { el.innerHTML = "<p>No orders yet</p>"; return; }
+    el.innerHTML = j.orders.map(function (o) { return '<div class="order"><p>' + o.items.map(function (i) { return i.name + " (" + i.size + ") x" + i.qty; }).join(", ") + '</p><p>Payment: ' + o.payment + '</p><p class="status">Status: ' + o.status + '</p><button type="button" class="track">Track Order</button></div>'; }).join("");
+    Array.prototype.forEach.call(document.querySelectorAll(".track"), function (b) { b.addEventListener("click", load); });
+  });
+}
+load();
+</script>
+</body></html>

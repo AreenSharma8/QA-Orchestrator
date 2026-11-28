@@ -1,10 +1,26 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Login</title></head>
-<body><h1>Login</h1>
-<form id="f"><input aria-label="Email" placeholder="Email" id="email" type="text"/><input aria-label="Password" placeholder="Password" id="pw" type="password"/>
-<button id="go" type="button">Sign In</button></form><p id="msg"></p>
+<body><h1 id="title">Login</h1>
+<form id="f" onsubmit="return false">
+  <input aria-label="Name" placeholder="Name" id="name" type="text" style="display:none"/>
+  <input aria-label="Email" placeholder="Email" id="email" type="text"/>
+  <input aria-label="Password" placeholder="Password" id="pw" type="password"/>
+  <p id="toggle">Create Account</p>
+  <button id="go" type="button">Sign In</button>
+</form><p id="msg"></p>
 <script>
+var mode = "login";
+document.getElementById("toggle").addEventListener("click", function () {
+  mode = mode === "login" ? "signup" : "login";
+  document.getElementById("name").style.display = mode === "signup" ? "" : "none";
+  document.getElementById("go").textContent = mode === "signup" ? "Sign Up" : "Sign In";
+  document.getElementById("toggle").textContent = mode === "signup" ? "Login Here" : "Create Account";
+  document.getElementById("title").textContent = mode === "signup" ? "Sign Up" : "Login";
+});
 document.getElementById("go").addEventListener("click", async function () {
-  var r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: document.getElementById("email").value, password: document.getElementById("pw").value }) });
-  if (r.ok) { location.href = "/home.html"; } else { document.getElementById("msg").textContent = "Invalid credentials"; }
+  var body = { name: document.getElementById("name").value, email: document.getElementById("email").value, password: document.getElementById("pw").value };
+  var r = await fetch(mode === "signup" ? "/api/register" : "/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  var j = await r.json().catch(function () { return {}; });
+  if (r.ok) { localStorage.setItem("demo_user", body.email); location.href = "/home.html"; }
+  else document.getElementById("msg").textContent = j.message || "Invalid credentials";
 });
 </script></body></html>

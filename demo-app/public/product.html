@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Shop - Product</title></head>
+<body>
+<main>
+  <h1 id="name">Loading</h1>
+  <p id="price"></p>
+  <div class="sizes"><p>Select Size</p><div id="size-buttons"></div></div>
+  <button id="add" type="button">ADD TO CART</button>
+  <div id="toast" role="alert"></div>
+</main>
+<script src="/shop-common.js"></script>
+<script>
+demoShop.header();
+var id = location.pathname.split("/").pop(), product = null, size = "";
+fetch("/api/products/" + id).then(function (r) { return r.json(); }).then(function (j) {
+  product = j.product;
+  document.getElementById("name").textContent = product.name;
+  document.getElementById("price").textContent = demoShop.money(product.price);
+  document.getElementById("size-buttons").innerHTML = product.sizes.map(function (s) { return '<button type="button" class="size">' + s + "</button>"; }).join(" ");
+  Array.prototype.forEach.call(document.querySelectorAll(".size"), function (b) { b.addEventListener("click", function () { size = b.textContent; document.querySelectorAll(".size").forEach(function (x) { x.style.border = ""; }); b.style.border = "2px solid #f60"; }); });
+});
+document.getElementById("add").addEventListener("click", function () {
+  var t = document.getElementById("toast");
+  if (!size) { t.textContent = "Select product size"; return; }
+  var c = demoShop.cart(), ex = c.find(function (i) { return i.id === product._id && i.size === size; });
+  if (ex) ex.qty++; else c.push({ id: product._id, name: product.name, price: product.price, size: size, qty: 1 });
+  demoShop.save(c); t.textContent = "Added to cart";
+});
+</script>
+</body></html>

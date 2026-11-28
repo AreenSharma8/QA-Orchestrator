@@ -28,6 +28,22 @@ app.use(express.static(fileURLToPath(new URL("./public", import.meta.url)), { in
 
 app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 
+// ---- demo shop (public) ----
+const products = [
+  { _id: "64b7f0c2a1b2c3d4e5f60001", name: "Cotton Kurta", price: 799, sizes: ["S", "M", "L"] },
+  { _id: "64b7f0c2a1b2c3d4e5f60002", name: "Silk Dupatta", price: 1299, sizes: ["Free"] },
+  { _id: "64b7f0c2a1b2c3d4e5f60003", name: "Linen Saree", price: 2499, sizes: ["M", "L"] },
+];
+app.get("/api/products", (req, res) => res.json({ success: true, products }));
+app.get("/api/products/:id", (req, res) => { const p = products.find((x) => x._id === req.params.id); p ? res.json({ success: true, product: p }) : res.status(404).json({ success: false }); });
+app.get("/api/config", (req, res) => res.json({ shipping: 50, fixed: FIXED }));
+const page = (f) => (req, res) => res.sendFile(fileURLToPath(new URL(`./public/${f}`, import.meta.url)));
+app.get("/shop", page("shop.html"));
+app.get("/product/:id", page("product.html"));
+app.get("/cart", page("cart.html"));
+app.get("/place-order", page("place-order.html"));
+app.get("/orders", page("orders.html"));
+
 const users = [{ id: 1, name: "Ada" }, { id: 2, name: "Linus" }, { id: 3, name: "Grace" }];
 app.get("/api/users", (req, res) => res.json(users));
 app.get("/api/users/:id", (req, res) => {
@@ -47,10 +63,24 @@ app.get("/api/orders/1", (req, res) => {
 });
 
 // Local test login: accepts the QA test account supplied via env (never hardcoded here).
-app.post("/api/login", (req, res) => {
-  const ok = process.env.DEMO_LOGIN_EMAIL && req.body?.email === process.env.DEMO_LOGIN_EMAIL && req.body?.password === process.env.DEMO_LOGIN_PASSWORD;
-  ok ? res.json({ ok: true }) : res.status(401).json({ ok: false });
+const accounts = new Map(); // email -> { name, password }  (in memory; demo only)
+app.post("/api/register", (req, res) => {
+  const { name, email, password } = req.body ?? {};
+  if (!name || !String(name).trim()) return res.status(400).json({ ok: false, message: "Name is required" });
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email ?? "")) return res.status(400).json({ ok: false, message: "Enter a valid email" });
+  if (!password || String(password).length < 8) return res.status(400).json({ ok: false, message: "Password must be at least 8 characters" });
+  if (accounts.has(email)) return res.status(409).json({ ok: false, message: "User already exists" });
+  accounts.set(email, { name, password }); res.json({ ok: true });
 });
+app.post("/api/login", (req, res) => {
+  const { email, password } = req.body ?? {};
+  const env = process.env.DEMO_LOGIN_EMAIL && email === process.env.DEMO_LOGIN_EMAIL && password === process.env.DEMO_LOGIN_PASSWORD;
+  const reg = accounts.get(email)?.password === password;
+  env || reg ? res.json({ ok: true }) : res.status(401).json({ ok: false, message: "Invalid credentials" });
+});
+const orders = new Map(); // email -> orders
+app.post("/api/orders", (req, res) => { const u = req.get("x-user"); if (!u) return res.status(401).json({ ok: false }); const list = orders.get(u) ?? []; list.unshift({ items: req.body?.items ?? [], payment: req.body?.payment, status: "Order Placed" }); orders.set(u, list); res.json({ ok: true }); });
+app.get("/api/orders", (req, res) => res.json({ ok: true, orders: orders.get(req.get("x-user") ?? "") ?? [] }));
 app.post("/api/contact", (req, res) => res.json({ ok: true }));
 
 app.listen(Number(process.env.PORT || 4010), () => console.log("demo-app listening", process.env.PORT || 4010));
