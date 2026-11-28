@@ -11,9 +11,10 @@ An agentic QA tool for **authorized** websites and repositories. It detects the 
 - **Bounded plan.** Tools come from a fixed catalog with typed arguments, timeouts and allow-listed scripts. An optional LLM may only *choose and order* catalog tools; it can never add a tool or run a command.
 - **Runners:** Playwright (one window, one tab; desktop/tablet/mobile fit, console, network with status codes, accessibility smoke, page speed, form and login flows), API expected-vs-actual checks with latency, static pattern scan with file and line, passive security baseline (+ optional OWASP ZAP baseline), allow-listed project scripts.
 - **Evidence.** Screenshots (taken at the moment of failure), Network and Console panel captures, traces, a session recording, raw tool output. Findings link to real files; the LLM can not invent evidence.
-- **Test cases before testing.** Cases live in `testcases.json`; the report shows each as Passed / Failed / Inconclusive / Not run. "Not run" is never counted as a pass.
+- **Discovery first.** `discover` explores the real site (pages, forms, buttons, links, API calls, login-protected pages, page states, the shop flow) and records evidence; nothing is assumed.
+- **Fixed test-case catalog.** Test cases are generated from that inventory by fixed rules, reviewed, approved and then reused unchanged on every regression run. A changed site produces a proposal with a diff; the baseline only changes when you approve it.
 - **Defect memory.** Stable fingerprints plus similarity search (PostgreSQL + pgvector, or a local file store). A defect is *resolved* only when a later run executes the same check and it passes.
-- **Quality score** (0-100) with category sub-scores, coverage and confidence; categories with no coverage are *Not assessed*. It is a quality signal, not a security certification.
+- **Deterministic quality score** (0-100) computed only from the outcomes of the approved test cases with fixed weights; the same outcomes always give the same score (shown with an inputs hash). Flaky, blocked and skipped cases are reported and never move the score. It is a quality signal, not a security certification.
 - **Reports:** one self-contained HTML file (screenshots embedded) and a PDF.
 
 ## Quick start
@@ -49,6 +50,8 @@ Fixed defects become *resolved*; the ones that were not fixed stay open.
 |---|---|
 | `orchestrator/src/` | TypeScript control plane: scope guard, detection, planner, executor, runners, memory, score, report, API, queue |
 | `orchestrator/src/runners/` | Playwright, API, static, security, project-script runners and the tester panel |
+| `orchestrator/src/discovery/` | Website discovery: crawl, page inventory, form/validation states, shop flow, safety guard |
+| `orchestrator/src/catalog/` | Test-case catalog: structure hash, deterministic generator, store/diff/approve, outcomes and the deterministic score |
 | `ai/agent.py` | Optional LLM tool-calling agent (plan selection and evidence-bound summary) |
 | `db/schema.sql` | PostgreSQL + pgvector schema |
 | `docker/`, `docker-compose.yml` | Non-root runner image; Postgres (pgvector) and Redis |
@@ -56,6 +59,40 @@ Fixed defects become *resolved*; the ones that were not fixed stay open.
 | `demo-app/` | Seeded-bug demo target |
 | `targets/` | Example target: configs, written test cases, test-data template |
 | `orchestrator/test/` | Unit tests (scope, fingerprints, lifecycle, score, guardrails, queue, test data) |
+
+## Discovery, fixed test-case catalog and deterministic score
+
+Regression runs use a **fixed, approved catalog** of test cases, so the same site gives the same tests and the same score.
+
+```powershell
+# 1. Explore the site in one tab (logged out; add --account admin to also explore the logged-in state with your test data)
+node --import tsx orchestrator/src/cli.ts discover --config targets/<site>/qa.config.json --authorized-by "<who authorized this>" --allow-hosts <api host>,*.cdn.com
+# 2. Turn the inventory into a site-specific catalog (deterministic rules) and review it
+node --import tsx orchestrator/src/cli.ts catalog generate --site targets/<site>
+node --import tsx orchestrator/src/cli.ts catalog show --site targets/<site>
+# 3. Approve it as the baseline
+node --import tsx orchestrator/src/cli.ts catalog approve --site targets/<site> --approved-by "<your name>"
+# 3b. (optional) open the test cases as a readable page before running them
+node --import tsx orchestrator/scripts/catalog-view.ts targets/<site>/catalog/catalog.v1.json test-cases.html
+# 4. Run the approved catalog (public cases only, or all cases with testdata.local.json; add --watch to see it in Chrome)
+node --import tsx orchestrator/src/cli.ts run --catalog --config targets/<site>/qa.config.json --cases public --authorized-by "<who>"
+```
+
+- **Discovery** records each page (URL, purpose, status, redirects), its forms and fields, buttons, links, dropdowns, checkboxes, the API calls it makes, which pages need login, and whether content changes between two loads (dynamic). It submits the login and sign-up forms empty and with a malformed email to record the validation state, and, for shops, opens a product, reads its size/colour options, adds one item to the test account's cart, reads the cart and the checkout form. It never clicks Place order, Pay, Buy, Confirm or Delete, and it removes the cart item again when a remove control exists. Screenshots and DOM summaries are saved; anything it cannot reach or decide is listed as a question.
+- **Catalog** (`targets/<site>/catalog/`): every case has an id, page, feature, preconditions, steps, expected result, category, severity, fixed weight and version. Ids and contents are derived from the inventory, so the same inventory always gives a byte-identical catalog (same hash). `catalog generate` reuses the approved version when nothing changed, and otherwise writes `catalog.proposed.json` and prints a diff (added, removed and changed cases). The approved baseline only changes on `catalog approve`; an approved file edited by hand is rejected (hash check).
+- **Execution** follows the saved steps with fixed time limits, locale and timezone, and a fixed retry policy: a failed page or flow is run once more, and a case that disagrees between the two attempts is reported as **flaky**. Cases whose flow stopped earlier are **blocked**; cases not run in this mode are **skipped**. The AI planner is not used in catalog mode.
+- **Score (formula det-1):** category score = 100 x passed weight / (passed + failed) weight; overall = 0.35 Functionality + 0.30 Bugs/Reliability + 0.25 Security + 0.10 UI/UX over the categories with evaluated cases. Weights: critical 10, high 5, medium 3, low 1. Blocked, skipped, flaky and inconclusive cases lower coverage, never the score. The report prints an inputs hash (catalog + every case status): equal hashes always mean equal scores. A run is compared with the previous run of the same catalog, and called *comparable* only when the execution fingerprint (catalog, tool code, browser, isolation, window mode, hosts, retries, case mode) is identical.
+- The older findings-based number is still shown as a *findings index (legacy)*; it is not the QA score.
+
+**Generated test groups** (only for what discovery actually found): page checks per public and logged-in page (load, console, network, speed as the median of 3 loads, accessibility, fit at desktop/tablet/mobile); login-protected redirects; navigation links; the login form (empty, malformed email, and the 4-case valid/wrong matrix); the sign-up form (empty and the 8-case valid/invalid matrix of name, email and password); the shop flow (listing, product page, size options, size required, add to cart, cart contents, cart total = subtotal + shipping, checkout, address fields, payment options); the APIs the pages call; and security headers and cookies.
+
+**End-to-end user journey (`J-USER-JOURNEY`)**: sign up with a fresh account, log out, log in with the same details, open the home page and scroll it fully (images, network and console captured), click the product, choose a size, add to cart, open the cart, continue to checkout, fill the delivery address and select the payment type. With `catalog generate --allow-place-order` it also places the order with **Cash on Delivery only** and clicks **Track Order** on the orders page. This creates a real order on every run, so it is off by default; payment by card or Razorpay is never automated.
+
+**Hard and soft checks:** a step the rest of a flow depends on (for example "the product page opened") stops the flow and later cases are *blocked*; an observation (images loaded, cart total, cart contents) only fails its own case, with a screenshot, and the flow continues.
+
+**Answering discovery's questions:** put extra pages or pages to skip in `targets/<site>/catalog/clarifications.json` (`{ "extraSeeds": ["/page"], "ignorePaths": ["/page"] }`) or add `--account <name>` for logged-in pages, then run `discover` again. Discovery also records page states (validation errors, logged-in landing, empty and populated cart) with screenshots.
+
+**Versions:** the catalog has a version (v1, v2, ...) and so does every case: an unchanged case keeps its version and a changed one is bumped. Pending proposals and their diff are shown in the run report until approved; approved catalogs are mirrored to the `test_catalogs` table when `DATABASE_URL` is set.
 
 ## Isolated mode (Docker)
 

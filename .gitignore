@@ -13,3 +13,7 @@ runs-*/
 Thumbs.db
 __pycache__/
 *.pyc
+*.tmp.sh
+*.tmp.ts
+# discovery history snapshots (inventory.latest.json and the catalogs are kept)
+**/catalog/inventory-2*.json

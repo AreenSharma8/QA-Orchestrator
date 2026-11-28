@@ -48,6 +48,24 @@ Test-data loader, `fillEnv`/`ifUrlContains`/`optional`/iframe steps, instant fai
 
 Verified locally (headless, demo app): one session recording (`session.webm`), tester-panel Network/Console screenshots, `negative` workflows recording a 401 as an expected rejection, per-case network log, observations, and no password in any run file. NOT verified: the real-Chrome `--watch` window (panel positioning with `viewport: null`), and everything against the live site. The 12 login/sign-up cases, home checks and shop journey in `targets/kana-by-kavya/` are written and unit-checked but not yet run; the toast selector (`.Toastify__toast`) and shop selectors are guesses.
 
+## Discovery, fixed catalog and deterministic score (this phase)
+
+**Root causes of the score swings (found in 8 recorded live runs scoring 73, 91, 91, 81, 67, 82, 64, 82):** a different number of checks per run (configs changed between runs), a crashed runner dropping its categories and the score being averaged over what was left, a penalty per finding instead of per test, thresholds next to the real response time (12 s API vs a 10 s client timeout), the AI planner being able to set step time limits, later checks disappearing when an earlier step failed, different run environments, and optional steps with guessed selectors. The score formula itself had no randomness.
+
+**Verified (executed):**
+- Unit tests: 31 pass, 1 skipped (Redis). They cover the structure hash, deterministic generation (same inventory gives the same hash), site-specific generation, navigation cases, per-case versions, case statuses (failed, flaky, inconclusive, blocked, skipped), order-independent scoring, the catalog store (approve, reuse, proposal diff, tamper detection) and the irreversible-click guard.
+- Original pipeline unchanged: the legacy demo run still finds all seeded bugs with evidence.
+- Demo app, earlier catalog (48 cases): 10 repeated runs gave the same score (76), the same case ids, identical statuses, one inputs hash, one environment fingerprint and no flaky cases.
+- Live site, public catalog (39 cases, unapproved, verification only): 10 runs gave 76 eight times and 75 twice. The only variation was `P-login-SPEED` going flaky while a second (watched) run loaded the same site; it was named FLAKY and excluded. Fix applied afterwards: page speed is now the median of 3 loads.
+- A watched run in real Chrome showed "Please fill **in** this field." where headless Chromium says "fill **out**": browser-native validation text depends on the browser language. Fix applied: native validation is now checked by field state, not wording.
+- Demo shop and user journey (sign up, log in with the same details, home scroll, product, size, add to cart, cart, checkout, address, Cash on Delivery, place order, Track Order): runs end to end on the demo; the seeded broken image and cart total bug fail only their own cases (soft checks).
+- PostgreSQL: run extras (catalog version/hash, fingerprint, case outcomes, score) round-trip, and approved catalogs are mirrored to `test_catalogs`.
+
+**In progress / not verified:**
+- The second 10-run verification (demo catalog v4 with 137 cases, then the live public catalog with the fixes) was still running when this was committed; its results are reported separately.
+- Logged-in discovery, the shop flow and the journey on the live site need the owner's test account and have not been run there. Login on the live site currently fails because its backend database times out.
+- Place order on a live site is opt-in (`--allow-place-order`, Cash on Delivery only) and has never been run against the live site.
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
