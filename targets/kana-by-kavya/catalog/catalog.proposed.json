@@ -1,0 +1,1682 @@
+{
+ "site": "kana-by-kavya",
+ "baseUrl": "https://foreverfrontend-sigma.vercel.app",
+ "version": 1,
+ "status": "proposed",
+ "generator": "rules-1",
+ "formulaVersion": "det-1",
+ "createdAt": "2026-11-28T21:50:21.107Z",
+ "inventoryHash": "4cef129c81b533f7665220951c00687eaffcf427ff1a5e0b1439ff3c277701a3",
+ "inventoryFile": "inventory-20261128205600.json",
+ "weights": {
+  "critical": 10,
+  "high": 5,
+  "medium": 3,
+  "low": 1,
+  "info": 0
+ },
+ "config": {
+  "routes": [
+   "/login"
+  ],
+  "api": [
+   {
+    "name": "api-product-list",
+    "method": "GET",
+    "path": "https://foreverbackend-theta.vercel.app/api/product/list",
+    "expectStatus": 200,
+    "expectJson": {
+     "success": true
+    }
+   }
+  ],
+  "workflows": [
+   {
+    "name": "AUTH-about-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/about"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-about-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-cart-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/cart"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-cart-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-collection-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/collection"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-collection-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-contact-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/contact"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-contact-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-home-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-home-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-privacy-policy-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/privacy-policy"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-privacy-policy-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-returns-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/returns"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-returns-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-shipping-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/shipping"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-shipping-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "AUTH-terms-REDIRECT",
+    "mode": "public",
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/terms"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "AUTH-terms-REDIRECT"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-BADEMAIL",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "fill",
+      "selector": "input[placeholder=\"Email\"]",
+      "value": "not-an-email",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-LOGIN-BADEMAIL"
+     },
+     {
+      "action": "expectValidation",
+      "native": true,
+      "tc": "F-LOGIN-BADEMAIL"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-EMPTY",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-LOGIN-EMPTY"
+     },
+     {
+      "action": "expectValidation",
+      "native": true,
+      "tc": "F-LOGIN-EMPTY"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L01",
+    "mode": "credentialed",
+    "negative": false,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-L01"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login",
+      "tc": "F-LOGIN-L01"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L02",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_ADMIN_PASSWORD",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-L02"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-LOGIN-L02"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L03",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_ADMIN_EMAIL",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-L03"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-LOGIN-L03"
+     }
+    ]
+   },
+   {
+    "name": "F-LOGIN-L04",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign In\")",
+      "tc": "F-LOGIN-L04"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-LOGIN-L04"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-EMPTY",
+    "mode": "public",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-EMPTY"
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-EMPTY"
+     },
+     {
+      "action": "expectValidation",
+      "native": true,
+      "tc": "F-SIGNUP-EMPTY"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S01",
+    "mode": "credentialed",
+    "negative": false,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S01"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlNot",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S01"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S02",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S02"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S02"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S03",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S03"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S03"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S04",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S04"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S04"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S05",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S05"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S05"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S06",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S06"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S06"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S07",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_VALID_NAME",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S07"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S07"
+     }
+    ]
+   },
+   {
+    "name": "F-SIGNUP-S08",
+    "mode": "credentialed",
+    "negative": true,
+    "steps": [
+     {
+      "action": "goto",
+      "url": "/login"
+     },
+     {
+      "action": "click",
+      "selector": "p:text-is(\"Create Account\")"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Name\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Email\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "fillEnv",
+      "selector": "input[placeholder=\"Password\"]",
+      "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "click",
+      "selector": "button:text-is(\"Sign Up\")",
+      "tc": "F-SIGNUP-S08"
+     },
+     {
+      "action": "wait",
+      "ms": 1500
+     },
+     {
+      "action": "expectUrlContains",
+      "contains": "/login",
+      "tc": "F-SIGNUP-S08"
+     }
+    ]
+   }
+  ],
+  "retries": 1,
+  "allowHosts": [
+   "*.googleapis.com",
+   "*.gstatic.com",
+   "*.razorpay.com",
+   "foreverbackend-theta.vercel.app"
+  ]
+ },
+ "cases": [
+  {
+   "id": "API-api-product-list-LATENCY",
+   "page": "https://foreverbackend-theta.vercel.app/api/product/list",
+   "feature": "API latency",
+   "category": "reliability",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET https://foreverbackend-theta.vercel.app/api/product/list",
+    "Measure response time"
+   ],
+   "expected": "Responds within 3 s",
+   "automatedBy": [
+    "api-latency:api-product-list"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "API-api-product-list-STATUS",
+   "page": "https://foreverbackend-theta.vercel.app/api/product/list",
+   "feature": "API response",
+   "category": "functionality",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "api",
+   "steps": [
+    "GET https://foreverbackend-theta.vercel.app/api/product/list"
+   ],
+   "expected": "HTTP 200 with success:true",
+   "automatedBy": [
+    "api:api-product-list"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-about-REDIRECT",
+   "page": "/about",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-about-REDIRECT",
+   "steps": [
+    "Open /about while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-about-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-cart-REDIRECT",
+   "page": "/cart",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-cart-REDIRECT",
+   "steps": [
+    "Open /cart while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-cart-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-collection-REDIRECT",
+   "page": "/collection",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-collection-REDIRECT",
+   "steps": [
+    "Open /collection while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-collection-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-contact-REDIRECT",
+   "page": "/contact",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-contact-REDIRECT",
+   "steps": [
+    "Open /contact while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-contact-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-home-REDIRECT",
+   "page": "/",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-home-REDIRECT",
+   "steps": [
+    "Open / while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-home-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-privacy-policy-REDIRECT",
+   "page": "/privacy-policy",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-privacy-policy-REDIRECT",
+   "steps": [
+    "Open /privacy-policy while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-privacy-policy-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-returns-REDIRECT",
+   "page": "/returns",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-returns-REDIRECT",
+   "steps": [
+    "Open /returns while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-returns-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-shipping-REDIRECT",
+   "page": "/shipping",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-shipping-REDIRECT",
+   "steps": [
+    "Open /shipping while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-shipping-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "AUTH-terms-REDIRECT",
+   "page": "/terms",
+   "feature": "access control",
+   "category": "security",
+   "severity": "high",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "AUTH-terms-REDIRECT",
+   "steps": [
+    "Open /terms while logged out"
+   ],
+   "expected": "Redirected to /login; no private content shown",
+   "automatedBy": [
+    "tc:AUTH-terms-REDIRECT"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-BADEMAIL",
+   "page": "/login",
+   "feature": "login form: malformed email",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-BADEMAIL",
+   "steps": [
+    "Type 'not-an-email' as the email",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login and shows the browser's required-field message (seen: \"Please include an '@' in the email address. 'not-an-email' is missing an '@'.\")",
+   "automatedBy": [
+    "tc:F-LOGIN-BADEMAIL"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-EMPTY",
+   "page": "/login",
+   "feature": "login form: empty submit",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-LOGIN-EMPTY",
+   "steps": [
+    "Open the login page",
+    "Leave every field empty",
+    "Click \"Sign In\""
+   ],
+   "expected": "Stays on /login and shows the browser's required-field message (seen: \"Please fill out this field.\")",
+   "automatedBy": [
+    "tc:F-LOGIN-EMPTY"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-LOGIN-L01",
+   "page": "/login",
+   "feature": "login: valid email + valid password",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L01",
+   "steps": [
+    "Enter valid email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Leaves /login (logged in)",
+   "automatedBy": [
+    "tc:F-LOGIN-L01"
+   ],
+   "version": 1,
+   "weight": 10
+  },
+  {
+   "id": "F-LOGIN-L02",
+   "page": "/login",
+   "feature": "login: wrong email + valid password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L02",
+   "steps": [
+    "Enter wrong email + valid password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login",
+   "automatedBy": [
+    "tc:F-LOGIN-L02"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L03",
+   "page": "/login",
+   "feature": "login: valid email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L03",
+   "steps": [
+    "Enter valid email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login",
+   "automatedBy": [
+    "tc:F-LOGIN-L03"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-LOGIN-L04",
+   "page": "/login",
+   "feature": "login: wrong email + wrong password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-LOGIN-L04",
+   "steps": [
+    "Enter wrong email + wrong password",
+    "Click \"Sign In\""
+   ],
+   "expected": "Rejected: stays on /login",
+   "automatedBy": [
+    "tc:F-LOGIN-L04"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-EMPTY",
+   "page": "/login",
+   "feature": "sign-up form: empty submit",
+   "category": "functionality",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "F-SIGNUP-EMPTY",
+   "steps": [
+    "Open the sign-up form",
+    "Leave every field empty",
+    "Click \"Sign Up\""
+   ],
+   "expected": "No account created; stays on /login and shows the browser's required-field message (seen: \"Please fill out this field.\")",
+   "automatedBy": [
+    "tc:F-SIGNUP-EMPTY"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "F-SIGNUP-S01",
+   "page": "/login",
+   "feature": "sign-up: all fields valid",
+   "category": "functionality",
+   "severity": "critical",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S01",
+   "steps": [
+    "Fill name/email/password as VVV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Account created; leaves /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S01"
+   ],
+   "version": 1,
+   "weight": 10
+  },
+  {
+   "id": "F-SIGNUP-S02",
+   "page": "/login",
+   "feature": "sign-up: invalid name",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S02",
+   "steps": [
+    "Fill name/email/password as XVV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S02"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S03",
+   "page": "/login",
+   "feature": "sign-up: invalid email",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S03",
+   "steps": [
+    "Fill name/email/password as VXV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S03"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S04",
+   "page": "/login",
+   "feature": "sign-up: invalid password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S04",
+   "steps": [
+    "Fill name/email/password as VVX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S04"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S05",
+   "page": "/login",
+   "feature": "sign-up: invalid name + email",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S05",
+   "steps": [
+    "Fill name/email/password as XXV (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S05"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S06",
+   "page": "/login",
+   "feature": "sign-up: invalid name + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S06",
+   "steps": [
+    "Fill name/email/password as XVX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S06"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S07",
+   "page": "/login",
+   "feature": "sign-up: invalid email + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S07",
+   "steps": [
+    "Fill name/email/password as VXX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S07"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "id": "F-SIGNUP-S08",
+   "page": "/login",
+   "feature": "sign-up: invalid name + email + password",
+   "category": "security",
+   "severity": "high",
+   "mode": "credentialed",
+   "preconditions": [
+    "logged out",
+    "test data loaded"
+   ],
+   "group": "F-SIGNUP-S08",
+   "steps": [
+    "Fill name/email/password as XXX (V valid, X invalid)",
+    "Click \"Sign Up\""
+   ],
+   "expected": "Rejected: no account created; stays on /login",
+   "automatedBy": [
+    "tc:F-SIGNUP-S08"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-A11Y",
+   "feature": "accessibility smoke",
+   "category": "uiux",
+   "severity": "low",
+   "steps": [
+    "Inspect /login"
+   ],
+   "expected": "lang, title, viewport meta, image alt text and labelled form controls present",
+   "automatedBy": [
+    "a11y-smoke:/login"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-CONSOLE",
+   "feature": "console errors",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login",
+    "Read the browser console"
+   ],
+   "expected": "No console errors or uncaught exceptions on load",
+   "automatedBy": [
+    "console-clean:/login"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-FIT",
+   "feature": "responsive fit",
+   "category": "uiux",
+   "severity": "medium",
+   "steps": [
+    "Open /login at desktop, 768 px and 375 px"
+   ],
+   "expected": "No horizontal scrolling at any size",
+   "automatedBy": [
+    "responsive-overflow-desktop:/login",
+    "responsive-overflow-tablet:/login",
+    "responsive-overflow:/login"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-LOAD",
+   "feature": "Login / account access: page load",
+   "category": "functionality",
+   "severity": "high",
+   "steps": [
+    "Open /login"
+   ],
+   "expected": "HTTP 2xx and the page renders",
+   "automatedBy": [
+    "route-load:/login"
+   ],
+   "version": 1,
+   "weight": 5
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-NETWORK",
+   "feature": "network calls",
+   "category": "reliability",
+   "severity": "medium",
+   "steps": [
+    "Open /login",
+    "Record every network call"
+   ],
+   "expected": "Every sub-request returns 2xx/3xx",
+   "automatedBy": [
+    "network-clean:/login"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "page": "/login",
+   "mode": "public",
+   "preconditions": [
+    "logged out"
+   ],
+   "group": "route:/login",
+   "id": "P-login-SPEED",
+   "feature": "page speed",
+   "category": "reliability",
+   "severity": "low",
+   "steps": [
+    "Open /login on a fresh session"
+   ],
+   "expected": "Load event under 3 s and under 3 MB transferred",
+   "automatedBy": [
+    "perf-load:/login"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-COOKIES",
+   "page": "/",
+   "feature": "cookie flags",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read Set-Cookie"
+   ],
+   "expected": "Cookies set HttpOnly and SameSite (and Secure on HTTPS); skipped if no cookie is set",
+   "automatedBy": [
+    "cookie-flags:"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-CONTENT-SECURITY-POLICY",
+   "page": "/",
+   "feature": "security header Content-Security-Policy",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Content-Security-Policy present",
+   "automatedBy": [
+    "security-header:content-security-policy"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-HSTS",
+   "page": "/",
+   "feature": "security header Strict-Transport-Security",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Strict-Transport-Security present",
+   "automatedBy": [
+    "security-header:hsts"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-HDR-REFERRER-POLICY",
+   "page": "/",
+   "feature": "security header Referrer-Policy",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "Referrer-Policy present",
+   "automatedBy": [
+    "security-header:referrer-policy"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-CONTENT-TYPE-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Content-Type-Options: nosniff",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Content-Type-Options: nosniff present",
+   "automatedBy": [
+    "security-header:x-content-type-options"
+   ],
+   "version": 1,
+   "weight": 1
+  },
+  {
+   "id": "SEC-HDR-X-FRAME-OPTIONS",
+   "page": "/",
+   "feature": "security header X-Frame-Options or CSP frame-ancestors",
+   "category": "security",
+   "severity": "medium",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read response headers"
+   ],
+   "expected": "X-Frame-Options or CSP frame-ancestors present",
+   "automatedBy": [
+    "security-header:x-frame-options"
+   ],
+   "version": 1,
+   "weight": 3
+  },
+  {
+   "id": "SEC-POWERED-BY",
+   "page": "/",
+   "feature": "technology disclosure",
+   "category": "security",
+   "severity": "low",
+   "mode": "public",
+   "preconditions": [
+    "none"
+   ],
+   "group": "security",
+   "steps": [
+    "GET / and read X-Powered-By"
+   ],
+   "expected": "No X-Powered-By header",
+   "automatedBy": [
+    "security-header:x-powered-by"
+   ],
+   "version": 1,
+   "weight": 1
+  }
+ ],
+ "catalogHash": "ec10e04caac126a23c51ed7f1a28ae79da1068d5610b95a84f8766d0deed706d"
+}

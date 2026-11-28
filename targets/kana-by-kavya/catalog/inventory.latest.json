@@ -1,0 +1,2022 @@
+{
+ "site": "kana-by-kavya",
+ "baseUrl": "https://foreverfrontend-sigma.vercel.app",
+ "discoveredAt": "2026-11-28T20:56:00.995Z",
+ "tool": "discovery-1",
+ "limits": {
+  "maxPages": 50,
+  "maxDepth": 4
+ },
+ "allowHosts": [
+  "*.googleapis.com",
+  "*.gstatic.com",
+  "*.razorpay.com",
+  "foreverbackend-theta.vercel.app"
+ ],
+ "pages": [
+  {
+   "state": "logged-out",
+   "path": "/",
+   "pattern": "/",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11760,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11734,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-home.png",
+    "dom": "logged-out-home.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/about",
+   "pattern": "/about",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11759,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11685,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-about.png",
+    "dom": "logged-out-about.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/cart",
+   "pattern": "/cart",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11696,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11641,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-cart.png",
+    "dom": "logged-out-cart.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/collection",
+   "pattern": "/collection",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11724,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11705,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-collection.png",
+    "dom": "logged-out-collection.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/contact",
+   "pattern": "/contact",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11633,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11657,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-contact.png",
+    "dom": "logged-out-contact.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/login",
+   "pattern": "/login",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Login / account access",
+   "requiresAuth": false,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    },
+    {
+     "kind": "signup",
+     "selector": "form:text-is(\"Sign Up Forgot Password? Login Here Sign Up\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "text",
+       "name": "",
+       "id": "",
+       "placeholder": "Name",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Name\"]"
+      },
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign Up",
+      "selector": "button:text-is(\"Sign Up\")"
+     },
+     "revealedBy": "p:text-is(\"Create Account\")"
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11622,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11698,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/"
+   ],
+   "depth": 0,
+   "evidence": {
+    "screenshot": "logged-out-login.png",
+    "dom": "logged-out-login.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/privacy-policy",
+   "pattern": "/privacy-policy",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11605,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11769,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-privacy-policy.png",
+    "dom": "logged-out-privacy-policy.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/returns",
+   "pattern": "/returns",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11697,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11578,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-returns.png",
+    "dom": "logged-out-returns.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/shipping",
+   "pattern": "/shipping",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11643,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11734,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-shipping.png",
+    "dom": "logged-out-shipping.dom.json"
+   }
+  },
+  {
+   "state": "logged-out",
+   "path": "/terms",
+   "pattern": "/terms",
+   "landedPath": "/login",
+   "status": 200,
+   "title": "KanabyKavya",
+   "h1": "",
+   "purpose": "Requires login (redirects to the login page when logged out)",
+   "requiresAuth": true,
+   "forms": [
+    {
+     "kind": "login",
+     "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+     "fields": [
+      {
+       "tag": "input",
+       "type": "email",
+       "name": "",
+       "id": "",
+       "placeholder": "Email",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Email\"]"
+      },
+      {
+       "tag": "input",
+       "type": "password",
+       "name": "",
+       "id": "",
+       "placeholder": "Password",
+       "label": "",
+       "required": true,
+       "selector": "input[placeholder=\"Password\"]"
+      }
+     ],
+     "submit": {
+      "text": "Sign In",
+      "selector": "button:text-is(\"Sign In\")"
+     }
+    }
+   ],
+   "buttons": [
+    {
+     "text": "close",
+     "selector": "button[aria-label=\"close\"]"
+    },
+    {
+     "text": "✕",
+     "selector": "button:text-is(\"✕\")"
+    },
+    {
+     "text": "Sign In",
+     "selector": "button:text-is(\"Sign In\")"
+    }
+   ],
+   "links": [
+    {
+     "text": "",
+     "selector": "#root > div > div:nth-of-type(2) > div > a",
+     "href": "/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(1)",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(2)",
+     "href": "/collection"
+    },
+    {
+     "text": "About",
+     "selector": "a:text-is(\"About\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > div:nth-of-type(2) > div > ul > a:nth-of-type(4)",
+     "href": "/contact"
+    },
+    {
+     "text": "0",
+     "selector": "a:text-is(\"0\")",
+     "href": "/cart"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(1)",
+     "href": "https://facebook.com/"
+    },
+    {
+     "text": "",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(1) > div > a:nth-of-type(2)",
+     "href": "https://instagram.com/"
+    },
+    {
+     "text": "Home",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(1) > a",
+     "href": "/"
+    },
+    {
+     "text": "Collection",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(2) > a",
+     "href": "/collection"
+    },
+    {
+     "text": "About Us",
+     "selector": "a:text-is(\"About Us\")",
+     "href": "/about"
+    },
+    {
+     "text": "Contact",
+     "selector": "#root > div > footer > div > div:nth-of-type(1) > div:nth-of-type(2) > ul > li:nth-of-type(4) > a",
+     "href": "/contact"
+    },
+    {
+     "text": "Shipping Information",
+     "selector": "a:text-is(\"Shipping Information\")",
+     "href": "/shipping"
+    },
+    {
+     "text": "Returns Policy",
+     "selector": "a:text-is(\"Returns Policy\")",
+     "href": "/returns"
+    },
+    {
+     "text": "Privacy Policy",
+     "selector": "a:text-is(\"Privacy Policy\")",
+     "href": "/privacy-policy"
+    },
+    {
+     "text": "Terms & Conditions",
+     "selector": "a:text-is(\"Terms & Conditions\")",
+     "href": "/terms"
+    }
+   ],
+   "navLinks": [],
+   "selects": [],
+   "checkboxes": [],
+   "productLinks": [],
+   "dynamic": {
+    "detected": false,
+    "notes": []
+   },
+   "apiCalls": [
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11634,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    },
+    {
+     "method": "GET",
+     "url": "https://foreverbackend-theta.vercel.app/api/product/list",
+     "status": 200,
+     "ms": 11610,
+     "jsonKeys": [
+      "success",
+      "message"
+     ],
+     "success": false
+    }
+   ],
+   "linkedFrom": [
+    "/login"
+   ],
+   "depth": 1,
+   "evidence": {
+    "screenshot": "logged-out-terms.png",
+    "dom": "logged-out-terms.dom.json"
+   }
+  }
+ ],
+ "auth": {
+  "loginPath": "/login",
+  "login": {
+   "kind": "login",
+   "selector": "form:text-is(\"Login Forgot Password? Create Account Sign In\")",
+   "fields": [
+    {
+     "tag": "input",
+     "type": "email",
+     "name": "",
+     "id": "",
+     "placeholder": "Email",
+     "label": "",
+     "required": true,
+     "selector": "input[placeholder=\"Email\"]"
+    },
+    {
+     "tag": "input",
+     "type": "password",
+     "name": "",
+     "id": "",
+     "placeholder": "Password",
+     "label": "",
+     "required": true,
+     "selector": "input[placeholder=\"Password\"]"
+    }
+   ],
+   "submit": {
+    "text": "Sign In",
+    "selector": "button:text-is(\"Sign In\")"
+   }
+  },
+  "emptyLogin": {
+   "posts": [],
+   "validation": {
+    "invalid": [
+     "Please fill out this field."
+    ],
+    "alerts": [
+     "Operation `products.find()` buffering timed out after 10000ms"
+    ]
+   },
+   "landedPath": "/login",
+   "newText": [
+    "💥 End of Season Sale — Up to 50% Off!"
+   ]
+  },
+  "badEmailLogin": {
+   "posts": [],
+   "validation": {
+    "invalid": [
+     "Please include an '@' in the email address. 'not-an-email' is missing an '@'.",
+     "Please fill out this field."
+    ],
+    "alerts": [
+     "Operation `products.find()` buffering timed out after 10000ms"
+    ]
+   },
+   "landedPath": "/login",
+   "newText": [
+    "💥 End of Season Sale — Up to 50% Off!"
+   ]
+  },
+  "signup": {
+   "kind": "signup",
+   "selector": "form:text-is(\"Sign Up Forgot Password? Login Here Sign Up\")",
+   "fields": [
+    {
+     "tag": "input",
+     "type": "text",
+     "name": "",
+     "id": "",
+     "placeholder": "Name",
+     "label": "",
+     "required": true,
+     "selector": "input[placeholder=\"Name\"]"
+    },
+    {
+     "tag": "input",
+     "type": "email",
+     "name": "",
+     "id": "",
+     "placeholder": "Email",
+     "label": "",
+     "required": true,
+     "selector": "input[placeholder=\"Email\"]"
+    },
+    {
+     "tag": "input",
+     "type": "password",
+     "name": "",
+     "id": "",
+     "placeholder": "Password",
+     "label": "",
+     "required": true,
+     "selector": "input[placeholder=\"Password\"]"
+    }
+   ],
+   "submit": {
+    "text": "Sign Up",
+    "selector": "button:text-is(\"Sign Up\")"
+   },
+   "revealedBy": "p:text-is(\"Create Account\")"
+  },
+  "emptySignup": {
+   "posts": [],
+   "validation": {
+    "invalid": [
+     "Please fill out this field."
+    ],
+    "alerts": []
+   },
+   "landedPath": "/login",
+   "newText": [
+    "💥 End of Season Sale — Up to 50% Off!"
+   ]
+  }
+ },
+ "blockedHosts": [],
+ "questions": [
+  "Some pages need login. Re-run discovery with --account <name> (values from testdata.local.json) to inventory them.",
+  "No product links were found, so the product/cart/checkout flow was not explored. Is this a shop, and where are products listed?"
+ ],
+ "structureHash": "4cef129c81b533f7665220951c00687eaffcf427ff1a5e0b1439ff3c277701a3",
+ "evidenceDir": "runs-disc/discovery-20261128205045"
+}
