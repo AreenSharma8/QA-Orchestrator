@@ -29,7 +29,7 @@
   "address": {
     "first_name": "QA",
     "last_name": "Tester",
-    "email": "qa.buyer@example.com",
+    "email": "<email>",
     "street": "12 Test Street",
     "city": "Ahmedabad",
     "state": "Gujarat",
