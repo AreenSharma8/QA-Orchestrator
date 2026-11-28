@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Demo Login</title></head>
+<body><h1>Login</h1>
+<form id="f"><input aria-label="Email" placeholder="Email" id="email" type="text"/><input aria-label="Password" placeholder="Password" id="pw" type="password"/>
+<button id="go" type="button">Sign In</button></form><p id="msg"></p>
+<script>
+document.getElementById("go").addEventListener("click", async function () {
+  var r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: document.getElementById("email").value, password: document.getElementById("pw").value }) });
+  if (r.ok) { location.href = "/home.html"; } else { document.getElementById("msg").textContent = "Invalid credentials"; }
+});
+</script></body></html>

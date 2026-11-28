@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Demo Shop</title>
+  <!-- BUG(a11y): no lang attribute, no viewport meta -->
+  <style>
+    body { font-family: sans-serif; margin: 20px; }
+    .wide { width: 900px; background: #eef; padding: 8px; } /* BUG(ui): overflows on mobile */
+  </style>
+</head>
+<body>
+  <h1>Demo Shop</h1>
+  <nav><a href="/">Home</a> | <a href="/about">About</a></nav>
+  <img src="/img/logo.png" /> <!-- BUG: 404 image and no alt -->
+  <div class="wide">Wide banner content</div>
+  <form id="f">
+    <input id="email" type="text" placeholder="email" /> <!-- BUG(a11y): no label -->
+    <button id="send" type="button">Send</button>
+  </form>
+  <p id="status"></p>
+  <script>
+    document.getElementById("send").addEventListener("click", function () {
+      // BUG(functionality/reliability): handler throws, status never updates
+      var el = document.getElementById("statusMessage");
+      el.textContent = "Thanks";
+    });
+  </script>
+</body>
+</html>

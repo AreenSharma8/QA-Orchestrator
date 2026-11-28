@@ -1,0 +1,2 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Home</title></head>
+<body><h1 id="h">Welcome home</h1><script>fetch("/api/orders/1").then(function(r){return r.json()}).then(function(j){document.body.insertAdjacentHTML("beforeend","<p>Order total: "+j.total+"</p>")});</script></body></html>

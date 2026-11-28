@@ -1,0 +1,102 @@
+{
+ "name": "demo-shop-login",
+ "baseUrl": "http://localhost:4010",
+ "startCommand": "node server.js",
+ "routes": [
+  "/login.html",
+  "/"
+ ],
+ "workflows": [
+  {
+   "name": "login with env credentials then home loads",
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login.html"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_ADMIN_EMAIL"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_ADMIN_PASSWORD"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")"
+    },
+    {
+     "action": "expectUrlNot",
+     "contains": "/login"
+    },
+    {
+     "action": "expectText",
+     "selector": "#h",
+     "text": "Welcome"
+    },
+    {
+     "action": "gotoUnlessAt",
+     "url": "/home.html",
+     "tc": "H01"
+    },
+    {
+     "action": "expectCount",
+     "selector": "p",
+     "min": 1,
+     "tc": "H01"
+    },
+    {
+     "action": "checkImages",
+     "tc": "H01"
+    },
+    {
+     "action": "pageChecks",
+     "tc": "H04"
+    },
+    {
+     "action": "capturePanel",
+     "tab": "console",
+     "tc": "H03"
+    }
+   ]
+  },
+  {
+   "name": "wrong password is rejected (negative test)",
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login.html"
+    },
+    {
+     "action": "fill",
+     "selector": "input[placeholder=\"Email\"]",
+     "value": "nobody@example.test"
+    },
+    {
+     "action": "fill",
+     "selector": "input[placeholder=\"Password\"]",
+     "value": "wrong-pass-123"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")"
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "L02"
+    },
+    {
+     "action": "expectText",
+     "selector": "#msg",
+     "text": "Invalid"
+    }
+   ],
+   "negative": true
+  }
+ ],
+ "api": []
+}

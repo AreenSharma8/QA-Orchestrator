@@ -1,0 +1,21 @@
+{
+  "name": "demo-shop",
+  "baseUrl": "http://localhost:4010",
+  "startCommand": "node server.js",
+  "routes": ["/", "/about"],
+  "workflows": [
+    { "name": "contact form submit shows thanks",
+      "steps": [
+        { "action": "goto", "url": "/" },
+        { "action": "fill", "selector": "#email", "value": "qa@example.test" },
+        { "action": "click", "selector": "#send" },
+        { "action": "expectText", "selector": "#status", "text": "Thanks" }
+      ] }
+  ],
+  "api": [
+    { "name": "health", "method": "GET", "path": "/api/health", "expectStatus": 200, "expectJson": { "status": "ok" } },
+    { "name": "user 1", "method": "GET", "path": "/api/users/1", "expectStatus": 200, "expectJson": { "id": 1, "name": "Ada" } },
+    { "name": "user 3", "method": "GET", "path": "/api/users/3", "expectStatus": 200, "expectJson": { "id": 3 } },
+    { "name": "order total", "method": "GET", "path": "/api/orders/1", "expectStatus": 200, "expectJson": { "total": 25 } }
+  ]
+}
