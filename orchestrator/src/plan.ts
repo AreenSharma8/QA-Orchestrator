@@ -56,10 +56,14 @@ export function proposePlan(stack: StackReport, cfg: QaConfig, opts: { zap?: boo
   if (r.status !== 0) { base.notes.push(`LLM planner failed (${(r.stderr || "").slice(0, 200)}); deterministic plan used.`); return base; }
   try {
     const out = JSON.parse(r.stdout) as { steps: PlanStep[]; notes?: string[] };
-    const valid = out.steps.slice(0, MAX_STEPS).filter((s) => !validateStep(s, cfg, stack));
+    // The model may only ORDER the deterministic steps: tools outside the base plan are dropped, and args/timeouts
+    // always come from the deterministic plan, so a model can never shorten a time limit or change coverage.
+    const picked: PlanStep[] = [];
+    for (const s of out.steps.slice(0, MAX_STEPS)) { const b = base.steps.find((x) => x.tool === s.tool); if (b && !validateStep(s, cfg, stack) && !picked.some((x) => x.tool === s.tool)) picked.push({ ...b, rationale: s.rationale }); }
+    const valid = picked;
     if (!valid.length) { base.notes.push("LLM plan had no valid steps; deterministic plan used."); return base; }
         // Coverage floor: the model may reorder and re-word steps but may never remove a check the deterministic plan selected.
     for (const b of base.steps) if (!valid.some((s) => s.tool === b.tool)) { valid.push(b); out.notes = [...(out.notes ?? []), `model omitted ${b.tool}; restored by coverage policy`]; }
-    return { ...base, steps: valid.map((s, i) => ({ ...s, rationale: cleanRationale(s.rationale), id: `s${i + 1}` })), planner: "llm", notes: [...(out.notes ?? []), "Steps validated against the approved catalog."] };
+    return { ...base, steps: valid.map((s, i) => ({ ...s, rationale: cleanRationale(s.rationale), id: `s${i + 1}` })), planner: "llm", notes: [...(out.notes ?? []), "Steps validated against the approved catalog; arguments and time limits are fixed by the deterministic plan."] };
   } catch (e) { base.notes.push(`LLM plan unparsable; deterministic plan used.`); return base; }
 }
