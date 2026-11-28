@@ -1,0 +1,84 @@
+export type Classification = "Confirmed" | "Potential" | "Needs Review";
+export type Kind = "product_defect" | "test_failure" | "environment_failure" | "inconclusive";
+export type Severity = "critical" | "high" | "medium" | "low" | "info";
+export type Category = "functionality" | "reliability" | "security" | "uiux";
+export type ToolName = "playwright_browser" | "api_checks" | "static_scan" | "security_baseline" | "project_scripts";
+
+export interface Finding {
+  run_id: string;
+  target: string;
+  commit: string;
+  environment: string;
+  tool: string;
+  tool_version: string;
+  test_name: string;
+  status: "failed" | "error";
+  severity: Severity;
+  classification: Classification;
+  kind: Kind;
+  category: Category;
+  summary: string;
+  expected: string;
+  actual: string;
+  reproduction_steps: string[];
+  location: { route?: string; endpoint?: string; method?: string; file?: string; line?: number };
+  evidence_refs: string[]; // paths relative to run dir
+  raw_output_ref: string;
+  fingerprint: string;
+  confidence: number; // 0..1
+  timestamp: string;
+  exception?: string; // normalized input for fingerprint
+}
+export type RawFinding = Omit<Finding, "run_id" | "target" | "commit" | "environment" | "fingerprint" | "timestamp" | "tool_version" | "raw_output_ref"> & { raw_output_ref?: string };
+
+export interface ExecutedCheck { test_name: string; category: Category; tool: string; status: "passed" | "failed" | "error" | "skipped"; }
+
+export interface RunnerResult {
+  tool: ToolName;
+  tool_version: string;
+  environment: string;
+  checks: ExecutedCheck[];
+  findings: RawFinding[];
+  raw_output_ref: string; // relative to run dir
+  limitations: string[];
+  duration_ms: number;
+  error?: string; // runner-level failure => environment_failure
+}
+
+type StepBase =
+  | { action: "goto"; url: string }
+  | { action: "fill"; selector: string; value: string; frame?: string }
+  | { action: "click"; selector: string; frame?: string; waitFor?: { contains: string; timeoutMs?: number } } // waitFor: wait for the API response triggered by the click
+  | { action: "expectText"; selector: string; text: string }
+  | { action: "fillEnv"; selector: string; env: string; frame?: string }          // value read from env var QA_SECRET_* at run time; never stored in reports
+  | { action: "expectUrlNot"; contains: string }                    // e.g. still on /login after submit = failure
+  | { action: "expectUrlContains"; contains: string }
+  | { action: "expectCount"; selector: string; min: number }                // e.g. product cards listed >= min
+  | { action: "checkImages" }
+  | { action: "pageChecks" }                                                  // console, network, speed, a11y and fit checks on the CURRENT page (logged-in pages)
+  | { action: "gotoUnlessAt"; url: string }                                   // go to url only if not already there (records where login landed)                                                 // fails if any <img> failed to load
+  | { action: "capturePanel"; tab: "network" | "console" | "bugs" | "steps" } // screenshot of the tester panel view
+  | { action: "expectVisible"; selector: string }
+  | { action: "ifUrlContains"; contains: string; then: Step[] }     // conditional branch, e.g. login failed -> register
+  | { action: "wait"; ms: number };
+/** optional: true => a failing step is logged but does not fail the workflow. */
+export type Step = StepBase & { optional?: boolean; tc?: string }; // tc: test-case id this step belongs to
+export interface ApiCheck { name: string; method: "GET" | "HEAD" | "OPTIONS"; path: string; expectStatus: number; expectJson?: Record<string, unknown>; }
+export interface QaConfig {
+  name: string;
+  baseUrl: string;
+  startCommand?: string;
+  routes: string[];
+  workflows: { name: string; steps: Step[]; negative?: boolean }[]; // negative: 4xx responses are EXPECTED (invalid input); 5xx still fail
+  api: ApiCheck[];
+}
+
+export interface Scope {
+  allowedHosts: string[]; // hostnames the run may touch
+  allowPrivate: boolean;  // explicit opt-in for localhost/private ranges (demo/local only)
+  authorizedBy: string;   // attestation recorded in the run
+}
+
+export interface StackReport { languages: string[]; frameworks: string[]; packageManagers: string[]; scripts: Record<string, string>; confidence: number; evidence: string[]; supported: boolean; }
+export interface PlanStep { id: string; tool: ToolName; args: Record<string, unknown>; rationale: string; timeout_s: number; }
+export interface Plan { stack: StackReport; steps: PlanStep[]; planner: "deterministic" | "llm"; notes: string[]; unsupported: string[]; }
