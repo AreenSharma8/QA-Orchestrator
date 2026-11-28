@@ -1,0 +1,1005 @@
+{
+ "name": "kana-by-kavya",
+ "baseUrl": "https://foreverfrontend-sigma.vercel.app",
+ "routes": [
+  "/login",
+  "/collection",
+  "/about",
+  "/contact",
+  "/cart",
+  "/orders"
+ ],
+ "api": [
+  {
+   "name": "product list loads",
+   "method": "GET",
+   "path": "https://foreverbackend-theta.vercel.app/api/product/list",
+   "expectStatus": 200,
+   "expectJson": {
+    "success": true
+   }
+  }
+ ],
+ "workflows": [
+  {
+   "name": "S01 sign up VVV",
+   "negative": false,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S01"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_NAME",
+     "tc": "S01"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+     "tc": "S01"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+     "tc": "S01"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S01",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S01"
+    },
+    {
+     "action": "expectUrlNot",
+     "contains": "/login",
+     "tc": "S01"
+    }
+   ]
+  },
+  {
+   "name": "S02 sign up XVV",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S02"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+     "tc": "S02"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+     "tc": "S02"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+     "tc": "S02"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S02",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S02"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S02"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S02"
+    }
+   ]
+  },
+  {
+   "name": "S03 sign up VXV",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S03"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_NAME",
+     "tc": "S03"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+     "tc": "S03"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+     "tc": "S03"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S03",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S03"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S03"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S03"
+    }
+   ]
+  },
+  {
+   "name": "S04 sign up VVX",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_NAME",
+     "tc": "S04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+     "tc": "S04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+     "tc": "S04"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S04",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S04"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S04"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S04"
+    }
+   ]
+  },
+  {
+   "name": "S05 sign up XXV",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+     "tc": "S05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+     "tc": "S05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_PASSWORD",
+     "tc": "S05"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S05",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S05"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S05"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S05"
+    }
+   ]
+  },
+  {
+   "name": "S06 sign up XVX",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S06"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+     "tc": "S06"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_EMAIL",
+     "tc": "S06"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+     "tc": "S06"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S06",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S06"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S06"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S06"
+    }
+   ]
+  },
+  {
+   "name": "S07 sign up VXX",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S07"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_VALID_NAME",
+     "tc": "S07"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+     "tc": "S07"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+     "tc": "S07"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S07",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S07"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S07"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S07"
+    }
+   ]
+  },
+  {
+   "name": "S08 sign up XXX",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "S08"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Name\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_NAME",
+     "tc": "S08"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_EMAIL",
+     "tc": "S08"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_SIGNUP_INVALID_PASSWORD",
+     "tc": "S08"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "S08",
+     "waitFor": {
+      "contains": "/api/user/register",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "S08"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "S08"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "S08"
+    }
+   ]
+  },
+  {
+   "name": "L02 login rejected",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+     "tc": "L02"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_ADMIN_PASSWORD",
+     "tc": "L02"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "L02",
+     "waitFor": {
+      "contains": "/api/user/login",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "L02"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "L02"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "L02"
+    }
+   ]
+  },
+  {
+   "name": "L03 login rejected",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_ADMIN_EMAIL",
+     "tc": "L03"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+     "tc": "L03"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "L03",
+     "waitFor": {
+      "contains": "/api/user/login",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "L03"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "L03"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "L03"
+    }
+   ]
+  },
+  {
+   "name": "L04 login rejected",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_LOGIN_WRONG_EMAIL",
+     "tc": "L04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_LOGIN_WRONG_PASSWORD",
+     "tc": "L04"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "L04",
+     "waitFor": {
+      "contains": "/api/user/login",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "L04"
+    },
+    {
+     "action": "expectVisible",
+     "selector": ".Toastify__toast",
+     "optional": true,
+     "tc": "L04"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "L04"
+    }
+   ]
+  },
+  {
+   "name": "L01 login then home and shop journey",
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email\"]",
+     "env": "QA_SECRET_ADMIN_EMAIL",
+     "tc": "L01"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Password\"]",
+     "env": "QA_SECRET_ADMIN_PASSWORD",
+     "tc": "L01"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "L01",
+     "waitFor": {
+      "contains": "/api/user/login",
+      "timeoutMs": 30000
+     }
+    },
+    {
+     "action": "wait",
+     "ms": 2500
+    },
+    {
+     "action": "ifUrlContains",
+     "contains": "/login",
+     "then": [
+      {
+       "action": "click",
+       "selector": "text=Create Account",
+       "tc": "L01"
+      },
+      {
+       "action": "fillEnv",
+       "selector": "input[placeholder=\"Name\"]",
+       "env": "QA_SECRET_ADMIN_NAME",
+       "tc": "L01"
+      },
+      {
+       "action": "fillEnv",
+       "selector": "input[placeholder=\"Email\"]",
+       "env": "QA_SECRET_ADMIN_EMAIL",
+       "tc": "L01"
+      },
+      {
+       "action": "fillEnv",
+       "selector": "input[placeholder=\"Password\"]",
+       "env": "QA_SECRET_ADMIN_PASSWORD",
+       "tc": "L01"
+      },
+      {
+       "action": "click",
+       "selector": "button:has-text(\"Sign Up\")",
+       "tc": "L01",
+       "waitFor": {
+        "contains": "/api/user/register",
+        "timeoutMs": 30000
+       }
+      },
+      {
+       "action": "wait",
+       "ms": 3000
+      },
+      {
+       "action": "ifUrlContains",
+       "contains": "/login",
+       "then": [
+        {
+         "action": "click",
+         "selector": "text=Login Here",
+         "optional": true
+        },
+        {
+         "action": "fillEnv",
+         "selector": "input[placeholder=\"Email\"]",
+         "env": "QA_SECRET_ADMIN_EMAIL",
+         "tc": "L01"
+        },
+        {
+         "action": "fillEnv",
+         "selector": "input[placeholder=\"Password\"]",
+         "env": "QA_SECRET_ADMIN_PASSWORD",
+         "tc": "L01"
+        },
+        {
+         "action": "click",
+         "selector": "button:has-text(\"Sign In\")",
+         "tc": "L01",
+         "waitFor": {
+          "contains": "/api/user/login",
+          "timeoutMs": 30000
+         }
+        },
+        {
+         "action": "wait",
+         "ms": 2500
+        }
+       ]
+      }
+     ],
+     "tc": "L01"
+    },
+    {
+     "action": "expectUrlNot",
+     "contains": "/login",
+     "tc": "L01"
+    },
+    {
+     "action": "gotoUnlessAt",
+     "url": "/",
+     "tc": "H01"
+    },
+    {
+     "action": "wait",
+     "ms": 3500
+    },
+    {
+     "action": "expectCount",
+     "selector": "a[href*=\"/product/\"]",
+     "min": 1,
+     "tc": "H01"
+    },
+    {
+     "action": "checkImages",
+     "tc": "H01"
+    },
+    {
+     "action": "pageChecks",
+     "tc": "H04"
+    },
+    {
+     "action": "capturePanel",
+     "tab": "network",
+     "tc": "H02"
+    },
+    {
+     "action": "capturePanel",
+     "tab": "console",
+     "tc": "H03"
+    },
+    {
+     "action": "goto",
+     "url": "/collection",
+     "tc": "C01"
+    },
+    {
+     "action": "wait",
+     "ms": 3500
+    },
+    {
+     "action": "expectCount",
+     "selector": "a[href*=\"/product/\"]",
+     "min": 1,
+     "tc": "C01"
+    },
+    {
+     "action": "click",
+     "selector": "a[href*=\"/product/\"]",
+     "optional": true,
+     "tc": "C02"
+    },
+    {
+     "action": "wait",
+     "ms": 2000
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"ADD TO CART\")",
+     "optional": true,
+     "tc": "C02"
+    },
+    {
+     "action": "goto",
+     "url": "/cart",
+     "tc": "C03"
+    },
+    {
+     "action": "wait",
+     "ms": 2000
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"PROCEED TO CHECKOUT\")",
+     "optional": true,
+     "tc": "C03"
+    },
+    {
+     "action": "wait",
+     "ms": 1500
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"First name\"]",
+     "env": "QA_SECRET_ADDRESS_FIRST_NAME",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Last name\"]",
+     "env": "QA_SECRET_ADDRESS_LAST_NAME",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Email address\"]",
+     "env": "QA_SECRET_ADDRESS_EMAIL",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Street\"]",
+     "env": "QA_SECRET_ADDRESS_STREET",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"City\"]",
+     "env": "QA_SECRET_ADDRESS_CITY",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"State\"]",
+     "env": "QA_SECRET_ADDRESS_STATE",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Zipcode\"]",
+     "env": "QA_SECRET_ADDRESS_ZIPCODE",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Country\"]",
+     "env": "QA_SECRET_ADDRESS_COUNTRY",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "input[placeholder=\"Phone\"]",
+     "env": "QA_SECRET_ADDRESS_PHONE",
+     "optional": true,
+     "tc": "C04"
+    },
+    {
+     "action": "click",
+     "selector": "text=Razorpay",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"PLACE ORDER\")",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "wait",
+     "ms": 4000
+    },
+    {
+     "action": "fillEnv",
+     "selector": "#card_number",
+     "env": "QA_SECRET_PAYMENT_RAZORPAY_CARD_NUMBER",
+     "frame": "iframe.razorpay-checkout-frame",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "#card_name",
+     "env": "QA_SECRET_PAYMENT_RAZORPAY_CARD_NAME",
+     "frame": "iframe.razorpay-checkout-frame",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "#card_expiry",
+     "env": "QA_SECRET_PAYMENT_RAZORPAY_EXPIRY",
+     "frame": "iframe.razorpay-checkout-frame",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "fillEnv",
+     "selector": "#card_cvv",
+     "env": "QA_SECRET_PAYMENT_RAZORPAY_CVV",
+     "frame": "iframe.razorpay-checkout-frame",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "click",
+     "frame": "iframe.razorpay-checkout-frame",
+     "selector": "button:has-text(\"Pay\")",
+     "optional": true,
+     "tc": "C05"
+    },
+    {
+     "action": "wait",
+     "ms": 6000
+    },
+    {
+     "action": "goto",
+     "url": "/orders",
+     "tc": "C06"
+    },
+    {
+     "action": "wait",
+     "ms": 3000
+    },
+    {
+     "action": "expectUrlNot",
+     "contains": "/login",
+     "tc": "C06"
+    }
+   ]
+  }
+ ]
+}

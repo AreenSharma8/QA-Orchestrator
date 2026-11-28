@@ -1,0 +1,146 @@
+{
+ "name": "kana-by-kavya",
+ "baseUrl": "https://foreverfrontend-sigma.vercel.app",
+ "routes": [
+  "/login",
+  "/about",
+  "/contact"
+ ],
+ "api": [
+  {
+   "name": "product list loads",
+   "method": "GET",
+   "path": "https://foreverbackend-theta.vercel.app/api/product/list",
+   "expectStatus": 200,
+   "expectJson": {
+    "success": true
+   }
+  }
+ ],
+ "workflows": [
+  {
+   "name": "TC-003 empty login submit",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "TC-003"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "TC-003"
+    }
+   ]
+  },
+  {
+   "name": "TC-004 malformed email rejected",
+   "negative": true,
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "fill",
+     "selector": "input[placeholder=\"Email\"]",
+     "value": "not-an-email",
+     "tc": "TC-004"
+    },
+    {
+     "action": "click",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "TC-004"
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "TC-004"
+    }
+   ]
+  },
+  {
+   "name": "TC-005 switch login and sign up",
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/login"
+    },
+    {
+     "action": "click",
+     "selector": "text=Create Account",
+     "tc": "TC-005"
+    },
+    {
+     "action": "expectVisible",
+     "selector": "input[placeholder=\"Name\"]",
+     "tc": "TC-005"
+    },
+    {
+     "action": "expectVisible",
+     "selector": "button:has-text(\"Sign Up\")",
+     "tc": "TC-005"
+    },
+    {
+     "action": "click",
+     "selector": "text=Login Here",
+     "tc": "TC-005"
+    },
+    {
+     "action": "expectVisible",
+     "selector": "button:has-text(\"Sign In\")",
+     "tc": "TC-005"
+    }
+   ]
+  },
+  {
+   "name": "TC-006 protected pages redirect to login",
+   "steps": [
+    {
+     "action": "goto",
+     "url": "/collection"
+    },
+    {
+     "action": "wait",
+     "ms": 1500
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "TC-006"
+    },
+    {
+     "action": "goto",
+     "url": "/cart"
+    },
+    {
+     "action": "wait",
+     "ms": 1500
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "TC-006"
+    },
+    {
+     "action": "goto",
+     "url": "/orders"
+    },
+    {
+     "action": "wait",
+     "ms": 1500
+    },
+    {
+     "action": "expectUrlContains",
+     "contains": "/login",
+     "tc": "TC-006"
+    }
+   ]
+  }
+ ]
+}

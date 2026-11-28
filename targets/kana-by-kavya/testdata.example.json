@@ -1,0 +1,62 @@
+{
+  "accounts": {
+    "admin": {
+      "name": "Admin",
+      "email": "<email>",
+      "password": "<password>"
+    },
+    "admintest": {
+      "name": "Admin Tester",
+      "email": "<email>",
+      "password": "<password>"
+    },
+    "tester1": {
+      "name": "QA Tester One",
+      "email": "<email>",
+      "password": "<password>"
+    },
+    "tester2": {
+      "name": "QA Tester Two",
+      "email": "<email>",
+      "password": "<password>"
+    },
+    "buyer": {
+      "name": "QA Buyer",
+      "email": "<email>",
+      "password": "<password>"
+    }
+  },
+  "address": {
+    "first_name": "QA",
+    "last_name": "Tester",
+    "email": "qa.buyer@example.com",
+    "street": "12 Test Street",
+    "city": "Ahmedabad",
+    "state": "Gujarat",
+    "zipcode": "380001",
+    "country": "India",
+    "phone": "9000000000"
+  },
+  "payment": {
+    "razorpay": {
+      "card_number": "<test card>",
+      "card_name": "QA Tester",
+      "expiry": "12/30",
+      "cvv": "<cvv>",
+      "upi": "<test upi>",
+      "note": "Razorpay TEST-mode values; verify against Razorpay's current test-card docs. Only valid if the site uses rzp_test keys."
+    }
+  },
+  "signup": {
+    "valid_name": "<value>",
+    "valid_email": "<value>",
+    "valid_password": "<value>",
+    "invalid_name": "<value>",
+    "invalid_email": "<value>",
+    "invalid_password": "<value>"
+  },
+  "login": {
+    "wrong_email": "<value>",
+    "wrong_password": "<value>"
+  }
+}

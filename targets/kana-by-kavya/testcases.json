@@ -1,0 +1,567 @@
+[
+ {
+  "id": "TC-001",
+  "title": "Login page loads without errors",
+  "area": "Auth/UI",
+  "priority": "P1",
+  "mode": "public",
+  "preconditions": "None",
+  "steps": [
+   "Open /login",
+   "Check console and network"
+  ],
+  "expected": "HTTP 200, page renders, no console errors, no failed requests",
+  "automatedBy": [
+   "route-load:/login",
+   "console-clean:/login",
+   "network-clean:/login"
+  ]
+ },
+ {
+  "id": "TC-002",
+  "title": "Login page loads fast",
+  "area": "Performance",
+  "priority": "P2",
+  "mode": "public",
+  "preconditions": "Cold cache",
+  "steps": [
+   "Open /login",
+   "Read load time and size"
+  ],
+  "expected": "Load under 3 s and under 3 MB",
+  "automatedBy": [
+   "perf-load:/login"
+  ]
+ },
+ {
+  "id": "TC-003",
+  "title": "Empty login submit does not log the user in",
+  "area": "Auth/Validation",
+  "priority": "P1",
+  "mode": "public",
+  "preconditions": "Logged out",
+  "steps": [
+   "Open /login",
+   "Leave both fields empty",
+   "Click Sign In"
+  ],
+  "expected": "Stays on /login with validation feedback",
+  "automatedBy": [
+   "tc:TC-003"
+  ]
+ },
+ {
+  "id": "TC-004",
+  "title": "Malformed email is rejected at login",
+  "area": "Auth/Validation",
+  "priority": "P2",
+  "mode": "public",
+  "preconditions": "Logged out",
+  "steps": [
+   "Open /login",
+   "Type 'not-an-email' as email",
+   "Click Sign In"
+  ],
+  "expected": "Stays on /login",
+  "automatedBy": [
+   "tc:TC-004"
+  ]
+ },
+ {
+  "id": "TC-005",
+  "title": "Switch between Login and Sign Up forms",
+  "area": "Auth/Navigation",
+  "priority": "P2",
+  "mode": "public",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Check Name/Email/Password and Sign Up",
+   "Click Login Here"
+  ],
+  "expected": "Forms switch correctly",
+  "automatedBy": [
+   "tc:TC-005"
+  ]
+ },
+ {
+  "id": "TC-006",
+  "title": "Protected pages redirect to login when logged out",
+  "area": "Auth/Security",
+  "priority": "P1",
+  "mode": "public",
+  "preconditions": "Logged out",
+  "steps": [
+   "Open /collection, /cart, /orders"
+  ],
+  "expected": "Each redirects to /login",
+  "automatedBy": [
+   "tc:TC-006"
+  ]
+ },
+ {
+  "id": "TC-007",
+  "title": "Page fits desktop, tablet and mobile windows",
+  "area": "UI/Responsive",
+  "priority": "P2",
+  "mode": "public",
+  "preconditions": "None",
+  "steps": [
+   "Open /login at desktop, 768 and 375 px"
+  ],
+  "expected": "No horizontal scrolling at any size",
+  "automatedBy": [
+   "responsive-overflow:",
+   "responsive-overflow-desktop:",
+   "responsive-overflow-tablet:"
+  ]
+ },
+ {
+  "id": "TC-008",
+  "title": "Basic accessibility (labels, alt text, lang, title)",
+  "area": "UI/Accessibility",
+  "priority": "P3",
+  "mode": "public",
+  "preconditions": "None",
+  "steps": [
+   "Inspect form controls and images"
+  ],
+  "expected": "Inputs labelled; lang and title present",
+  "automatedBy": [
+   "a11y-smoke:/login"
+  ]
+ },
+ {
+  "id": "TC-009",
+  "title": "Security headers present",
+  "area": "Security",
+  "priority": "P2",
+  "mode": "public",
+  "preconditions": "None",
+  "steps": [
+   "Read response headers of /"
+  ],
+  "expected": "CSP, X-Frame-Options, nosniff, Referrer-Policy present",
+  "automatedBy": [
+   "security-header:"
+  ]
+ },
+ {
+  "id": "TC-010",
+  "title": "Product list API returns data quickly",
+  "area": "API/Data",
+  "priority": "P1",
+  "mode": "public",
+  "preconditions": "None",
+  "steps": [
+   "GET /api/product/list"
+  ],
+  "expected": "HTTP 200, success:true, under 3 s",
+  "automatedBy": [
+   "api:product list loads",
+   "api-latency:product list loads"
+  ]
+ },
+ {
+  "id": "TC-011",
+  "title": "Public pages load (About, Contact)",
+  "area": "Navigation",
+  "priority": "P3",
+  "mode": "public",
+  "preconditions": "Logged out",
+  "steps": [
+   "Open /about and /contact"
+  ],
+  "expected": "Load or redirect consistently, no errors",
+  "automatedBy": [
+   "route-load:/about",
+   "route-load:/contact",
+   "console-clean:/about",
+   "console-clean:/contact"
+  ]
+ },
+ {
+  "id": "L01",
+  "title": "Login: valid email + valid password -> home",
+  "area": "Login matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Account exists",
+  "steps": [
+   "Enter valid email and password",
+   "Click Sign In"
+  ],
+  "expected": "Leaves /login and reaches the shop",
+  "automatedBy": [
+   "tc:L01"
+  ]
+ },
+ {
+  "id": "L02",
+  "title": "Login: WRONG email + valid password is rejected",
+  "area": "Login matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Enter unknown email and valid password",
+   "Click Sign In"
+  ],
+  "expected": "Rejected: stays on /login with feedback",
+  "automatedBy": [
+   "tc:L02"
+  ]
+ },
+ {
+  "id": "L03",
+  "title": "Login: valid email + WRONG password is rejected",
+  "area": "Login matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Enter valid email and wrong password",
+   "Click Sign In"
+  ],
+  "expected": "Rejected: stays on /login with feedback",
+  "automatedBy": [
+   "tc:L03"
+  ]
+ },
+ {
+  "id": "L04",
+  "title": "Login: WRONG email + WRONG password is rejected",
+  "area": "Login matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Enter unknown email and wrong password",
+   "Click Sign In"
+  ],
+  "expected": "Rejected: stays on /login with feedback",
+  "automatedBy": [
+   "tc:L04"
+  ]
+ },
+ {
+  "id": "S01",
+  "title": "Sign up: all fields valid -> account created",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (VVV: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Account created and user leaves /login",
+  "automatedBy": [
+   "tc:S01"
+  ]
+ },
+ {
+  "id": "S02",
+  "title": "Sign up: invalid Name is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (XVV: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S02"
+  ]
+ },
+ {
+  "id": "S03",
+  "title": "Sign up: invalid Email is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (VXV: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S03"
+  ]
+ },
+ {
+  "id": "S04",
+  "title": "Sign up: invalid Password is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (VVX: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S04"
+  ]
+ },
+ {
+  "id": "S05",
+  "title": "Sign up: invalid Name + Email is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (XXV: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S05"
+  ]
+ },
+ {
+  "id": "S06",
+  "title": "Sign up: invalid Name + Password is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (XVX: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S06"
+  ]
+ },
+ {
+  "id": "S07",
+  "title": "Sign up: invalid Email + Password is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (VXX: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S07"
+  ]
+ },
+ {
+  "id": "S08",
+  "title": "Sign up: invalid Name + Email + Password is rejected",
+  "area": "Sign-up matrix",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged out",
+  "steps": [
+   "Click Create Account",
+   "Fill Name/Email/Password (XXX: V=valid, X=invalid)",
+   "Click Sign Up"
+  ],
+  "expected": "Rejected: stays on /login, no account created, feedback shown",
+  "automatedBy": [
+   "tc:S08"
+  ]
+ },
+ {
+  "id": "H01",
+  "title": "Home page lists its items and images load",
+  "area": "Home",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "Open /",
+   "Count product cards",
+   "Check images"
+  ],
+  "expected": "At least one product listed; no broken images",
+  "automatedBy": [
+   "tc:H01"
+  ]
+ },
+ {
+  "id": "H02",
+  "title": "Home page network calls recorded (status codes)",
+  "area": "Home",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "Open /",
+   "Switch to the Network view and capture"
+  ],
+  "expected": "All calls 2xx/3xx; any failed call recorded with status",
+  "automatedBy": [
+   "tc:H02",
+   "network-clean:/ (logged in)",
+   "workflow-network:"
+  ]
+ },
+ {
+  "id": "H03",
+  "title": "Home page console checked for errors",
+  "area": "Home",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "Open /",
+   "Switch to the Console view and capture"
+  ],
+  "expected": "No console errors; any error copied into the report",
+  "automatedBy": [
+   "tc:H03",
+   "console-clean:/ (logged in)",
+   "workflow-console:"
+  ]
+ },
+ {
+  "id": "H04",
+  "title": "Home page loads fast after login",
+  "area": "Home",
+  "priority": "P2",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "After login open /",
+   "Read load time and transferred size"
+  ],
+  "expected": "Load under 3 s and under 3 MB",
+  "automatedBy": [
+   "perf-load:/ (logged in)"
+  ]
+ },
+ {
+  "id": "H05",
+  "title": "Home page fits desktop, tablet and mobile and passes the accessibility smoke check",
+  "area": "Home",
+  "priority": "P2",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "Open /",
+   "Resize to desktop, 768 px and 375 px",
+   "Inspect labels, alt text, lang, title"
+  ],
+  "expected": "No horizontal scrolling; basic accessibility attributes present",
+  "automatedBy": [
+   "responsive-overflow-desktop:/ (logged in)",
+   "responsive-overflow-tablet:/ (logged in)",
+   "responsive-overflow:/ (logged in)",
+   "a11y-smoke:/ (logged in)"
+  ]
+ },
+ {
+  "id": "C01",
+  "title": "Collection loads products from the API",
+  "area": "Catalogue",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Logged in",
+  "steps": [
+   "Open /collection"
+  ],
+  "expected": "Product grid appears; API returns HTTP 200 with data",
+  "automatedBy": [
+   "tc:C01"
+  ]
+ },
+ {
+  "id": "C02",
+  "title": "Open a product and add it to the cart",
+  "area": "Cart",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Products load",
+  "steps": [
+   "Open first product",
+   "Click ADD TO CART"
+  ],
+  "expected": "Cart count increases",
+  "automatedBy": [
+   "tc:C02"
+  ]
+ },
+ {
+  "id": "C03",
+  "title": "Cart shows items and checkout opens",
+  "area": "Cart",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Item in cart",
+  "steps": [
+   "Open /cart",
+   "Click PROCEED TO CHECKOUT"
+  ],
+  "expected": "Items and total shown; checkout opens",
+  "automatedBy": [
+   "tc:C03"
+  ]
+ },
+ {
+  "id": "C04",
+  "title": "Checkout accepts a valid address",
+  "area": "Checkout",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "At checkout",
+  "steps": [
+   "Fill the address fields"
+  ],
+  "expected": "Fields accept values; no validation errors",
+  "automatedBy": [
+   "tc:C04"
+  ]
+ },
+ {
+  "id": "C05",
+  "title": "Pay with Razorpay TEST mode",
+  "area": "Payment",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Razorpay test keys active",
+  "steps": [
+   "Select Razorpay",
+   "PLACE ORDER",
+   "Enter test card",
+   "Pay"
+  ],
+  "expected": "Test payment succeeds",
+  "automatedBy": [
+   "tc:C05"
+  ]
+ },
+ {
+  "id": "C06",
+  "title": "Placed order appears under Orders",
+  "area": "Orders",
+  "priority": "P1",
+  "mode": "credentialed",
+  "preconditions": "Order placed",
+  "steps": [
+   "Open /orders"
+  ],
+  "expected": "New order listed",
+  "automatedBy": [
+   "tc:C06"
+  ]
+ }
+]
