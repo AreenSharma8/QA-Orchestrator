@@ -22,11 +22,11 @@ export async function runApiChecks(cfg: QaConfig, ctx: RunnerCtx): Promise<Runne
   const checks: ExecutedCheck[] = [];
   const findings: RawFinding[] = [];
   const exchanges: unknown[] = [];
-  for (const c of cfg.api) {
+  const one = async (c: QaConfig["api"][number]): Promise<void> => {
     const name = `api:${c.name}`;
     if (!SAFE_METHODS.has(c.method)) {
       checks.push({ test_name: name, category: "functionality", tool: "api_checks", status: "skipped" });
-      continue;
+      return;
     }
     const url = resolveInScope(cfg.baseUrl, c.path, ctx.scope);
     const ex: Record<string, unknown> = { name, method: c.method, url };
@@ -41,7 +41,7 @@ export async function runApiChecks(cfg: QaConfig, ctx: RunnerCtx): Promise<Runne
       exchanges.push(ex);
       checks.push({ test_name: name, category: "functionality", tool: "api_checks", status: "error" });
       findings.push({ tool: "api_checks", test_name: name, status: "error", severity: "medium", classification: "Needs Review", kind: "environment_failure", category: "reliability", summary: `API check ${c.name} could not reach ${c.path}`, expected: `HTTP ${c.expectStatus}`, actual: redact(String(e)), reproduction_steps: [`${c.method} ${url}`], location: { endpoint: c.path, method: c.method }, evidence_refs: [], confidence: 0.3, exception: String(e).split("\n")[0] });
-      continue;
+      return;
     }
     exchanges.push(ex);
     const loc = { endpoint: c.path, method: c.method };
@@ -64,6 +64,18 @@ export async function runApiChecks(cfg: QaConfig, ctx: RunnerCtx): Promise<Runne
     checks.push({ test_name: latName, category: "reliability", tool: "api_checks", status: slow ? "failed" : "passed" });
     if (slow) findings.push({ tool: "api_checks", test_name: latName, status: "failed", severity: elapsed > 8000 ? "high" : "medium", classification: "Confirmed", kind: "product_defect", category: "reliability", summary: `${c.method} ${c.path} took ${(elapsed / 1000).toFixed(1)} s to respond (HTTP ${status})`, expected: "API responds within 3 s", actual: `${elapsed} ms, HTTP ${status}`, reproduction_steps: steps, location: loc, evidence_refs: [], confidence: 0.9, exception: "slow-api" });
     checks.push({ test_name: name, category: "functionality", tool: "api_checks", status: failed ? "failed" : "passed" });
+  };
+  // Fixed retry policy: a failed check is repeated once after 2 s; disagreeing results are "flaky" (reported, excluded from the score).
+  for (const c of cfg.api) {
+    const c0 = checks.length, f0 = findings.length;
+    await one(c);
+    if (!(cfg.retries ?? 0) || !checks.slice(c0).some((x) => x.status === "failed")) continue;
+    const first = checks.splice(c0); findings.splice(f0);
+    await new Promise((r) => setTimeout(r, 2000));
+    await one(c);
+    const flaky = new Set<string>();
+    for (const b of checks.slice(c0)) { const a = first.find((x) => x.test_name === b.test_name); if (a && (a.status === "failed") !== (b.status === "failed")) { b.detail = `attempt 1: ${a.status}; attempt 2: ${b.status}`; b.status = "flaky"; flaky.add(b.test_name); } }
+    for (let i = findings.length - 1; i >= f0; i--) if (flaky.has(findings[i].test_name)) findings.splice(i, 1);
   }
   const rawPath = path.join(dir, "exchanges.json");
   fs.writeFileSync(rawPath, JSON.stringify(exchanges, null, 2));

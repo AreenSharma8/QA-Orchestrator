@@ -6,6 +6,8 @@ import { assertInScope, resolveInScope } from "../scope.ts";
 import { redact } from "../redact.ts";
 import { evidenceDir, rel, slug, type RunnerCtx } from "./common.ts";
 import { PANEL_JS } from "./panel.ts";
+import { inspect } from "../discovery/inspect.ts";
+import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
 
 interface NetRow { method: string; url: string; status: number; ms: number; n?: number }
 interface Unit { console: string[]; pageErrors: string[]; bad: { url: string; status: number }[]; failed: string[]; rows: NetRow[]; blocked: string[] }
@@ -24,7 +26,6 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
   const networkLog: Record<string, NetRow[]> = {};
   const captures: { tc: string; tab: string; title: string; file: string }[] = [];
   const observations: { tc: string; unit: string; text: string }[] = [];
-  const tcStatus: Record<string, "passed" | "failed" | "error"> = {};
   const limitations = [
     "Browser checks cover only configured routes and workflows; no crawling.",
     "Accessibility is a DOM smoke check (alt text, labels, lang, title, viewport meta), not a WCAG audit.",
@@ -46,7 +47,8 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
     headless: !watch, slowMo: watch ? 350 : 0,
   });
   const version = browser.version();
-  const context = await browser.newContext({ viewport: watch ? null : { width: 1366, height: 850 }, serviceWorkers: "block", acceptDownloads: false, recordVideo: { dir, size: { width: 1280, height: 720 } } });
+  const context = await browser.newContext({ viewport: watch ? null : { width: 1366, height: 850 }, serviceWorkers: "block", acceptDownloads: false, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce", recordVideo: { dir, size: { width: 1280, height: 720 } } });
+  await context.addInitScript({ content: NAME_SHIM });
   let unit = newUnit();
   // Egress control: abort anything outside declared scope (incl. private hosts unless allowed).
   await context.route("**/*", (route) => {
@@ -127,15 +129,20 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
     const bad = unit.bad.slice(mark.b).filter((r) => r.url !== url);
     push(`network-clean:${route}${suffix}`, "reliability", bad.length > 0);
     for (const b of bad) { const u = new URL(b.url); findings.push({ tool: "playwright_browser", test_name: `network-clean:${route}${suffix}`, status: "failed", severity: b.status >= 500 ? "high" : "low", classification: "Confirmed", kind: "product_defect", category: "reliability", summary: `Subresource ${u.pathname} returned HTTP ${b.status} on ${route}`, expected: "all subresources load (2xx/3xx)", actual: `HTTP ${b.status} for ${u.pathname}`, reproduction_steps: [`Open ${url}`, "Check the Network tab"], location: { route, endpoint: u.pathname, method: "GET" }, evidence_refs: [shotRef], confidence: 0.95, exception: `http ${b.status}` }); }
-    const perf = await page.evaluate(() => {
+    const sample = () => page.evaluate(() => {
       const n = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
       const res = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
       return { dcl: n ? Math.round(n.domContentLoadedEventEnd) : 0, load: n ? Math.round(n.loadEventEnd) : 0, bytes: Math.round(res.reduce((a, r) => a + (r.transferSize || 0), 0) / 1024), requests: res.length };
     });
+    // three loads, median per metric: one slow load on a busy network no longer flips the result
+    const samples = [await sample()];
+    for (let i = 0; i < 2; i++) { await page.reload({ waitUntil: "load", timeout: 30000 }).catch(() => {}); await page.waitForTimeout(300); samples.push(await sample()); }
+    const med = (k: "dcl" | "load" | "bytes" | "requests") => [...samples.map((x) => x[k])].sort((x, y) => x - y)[1];
+    const perf = { dcl: med("dcl"), load: med("load"), bytes: med("bytes"), requests: med("requests"), samples: samples.map((x) => x.load) };
     (raw.routes as Record<string, unknown>)[`${tag}-perf`] = perf;
     const slow = perf.load > 3000 || perf.bytes > 3000;
     push(`perf-load:${route}${suffix}`, "reliability", slow);
-    if (slow) findings.push({ tool: "playwright_browser", test_name: `perf-load:${route}${suffix}`, status: "failed", severity: "low", classification: "Potential", kind: "product_defect", category: "reliability", summary: `Slow or heavy page ${route}: load ${perf.load} ms, ${perf.bytes} KB over ${perf.requests} requests`, expected: "load event under 3000 ms and under 3000 KB transferred", actual: `load ${perf.load} ms, DOMContentLoaded ${perf.dcl} ms, ${perf.bytes} KB, ${perf.requests} requests`, reproduction_steps: [`Open ${url} on a cold cache`, "Check Performance/Network"], location: { route }, evidence_refs: [shotRef], confidence: 0.5, exception: "slow-load" });
+    if (slow) findings.push({ tool: "playwright_browser", test_name: `perf-load:${route}${suffix}`, status: "failed", severity: "low", classification: "Potential", kind: "product_defect", category: "reliability", summary: `Slow or heavy page ${route}: load ${perf.load} ms, ${perf.bytes} KB over ${perf.requests} requests`, expected: "load event under 3000 ms and under 3000 KB transferred", actual: `median of 3 loads: load ${perf.load} ms (samples ${perf.samples.join("/")} ms), DOMContentLoaded ${perf.dcl} ms, ${perf.bytes} KB, ${perf.requests} requests`, reproduction_steps: [`Open ${url} on a cold cache`, "Check Performance/Network"], location: { route }, evidence_refs: [shotRef], confidence: 0.5, exception: "slow-load" });
     const a11y = await page.evaluate(() => {
       const out: string[] = [];
       if (!document.documentElement.getAttribute("lang")) out.push("<html> missing lang attribute");
@@ -167,9 +174,30 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
     await setViewport("desktop");
   };
 
+  /** Fixed retry policy (cfg.retries): if any check of a page or flow failed, run it once more in a fresh session.
+   *  Same result twice => that result. Different results => "flaky": reported by name and excluded from the score. */
+  const withRetry = async (attempt: () => Promise<void>) => {
+    const c0 = checks.length, f0 = findings.length;
+    await attempt();
+    if (!(cfg.retries ?? 0) || !checks.slice(c0).some((c) => c.status === "failed")) return;
+    const first = checks.splice(c0);
+    findings.splice(f0);
+    await attempt();
+    const second = new Map(checks.slice(c0).map((c) => [c.test_name, c]));
+    const flaky = new Set<string>();
+    for (const a of first) {
+      const b = second.get(a.test_name);
+      if (!b) { if (a.status === "failed") { checks.push({ ...a, status: "flaky", detail: `attempt 1: failed${a.detail ? ` (${a.detail})` : ""}; attempt 2: not reached` }); flaky.add(a.test_name); } continue; }
+      if ((a.status === "failed") !== (b.status === "failed")) { b.detail = `attempt 1: ${a.status}${a.detail ? ` (${a.detail})` : ""}; attempt 2: ${b.status}${b.detail ? ` (${b.detail})` : ""}`; b.status = "flaky"; flaky.add(a.test_name); }
+    }
+    for (const [n, b] of second) if (!first.some((a) => a.test_name === n) && b.status === "failed") { b.status = "flaky"; b.detail = "attempt 1: not reached; attempt 2: failed"; flaky.add(n); }
+    for (let i = findings.length - 1; i >= f0; i--) if (flaky.has(findings[i].test_name)) findings.splice(i, 1);
+    for (const n of flaky) observations.push({ tc: "", unit: n, text: `FLAKY: ${n} gave different results on two attempts; it is reported and excluded from the score` });
+  };
+
   try {
     // ================= route checks (desktop -> tablet -> mobile, same tab) =================
-    for (const route of cfg.routes) {
+    const runRoute = async (route: string): Promise<void> => {
       const url = resolveInScope(cfg.baseUrl, route, ctx.scope);
       const tag = slug(route);
       await startUnit(`${route}: load, console, network, speed, a11y, layout`, "ROUTE CHECK");
@@ -180,7 +208,7 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       catch (e) {
         findings.push({ tool: "playwright_browser", test_name: `route-load:${route}`, status: "error", severity: "medium", classification: "Needs Review", kind: "inconclusive", category: "reliability", summary: `Navigation to ${route} failed to complete`, expected: "page loads", actual: redact(String(e)), reproduction_steps: [`Open ${url}`], location: { route }, evidence_refs: [], confidence: 0.4, exception: String(e).split("\n")[0] });
         checks.push({ test_name: `route-load:${route}`, category: "functionality", tool: "playwright_browser", status: "error" });
-        await endUnit(tag, false); continue;
+        await endUnit(tag, false); return;
       }
       await page.waitForTimeout(watch ? 1200 : 400);
       const shot = path.join(dir, `${tag}-desktop.png`); await page.screenshot({ path: shot, fullPage: true });
@@ -197,11 +225,16 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       const tr = await endUnit(`route-${tag}`, true);
       if (tr) for (const f of findings.slice(startF)) f.evidence_refs.push(tr);
       (raw.routes as Record<string, unknown>)[tag] = { url, status: mainStatus, console: unit.console, pageErrors: unit.pageErrors, badResponses: unit.bad, failedRequests: unit.failed, requests: unit.rows, blockedByScope: unit.blocked };
-    }
+    };
+    for (const route of cfg.routes) await withRetry(() => runRoute(route));
 
     // ================= workflows / test cases =================
-    for (const wf of cfg.workflows) {
+    const runWorkflow = async (wf: QaConfig["workflows"][number]): Promise<void> => {
       const tag = `wf-${slug(wf.name)}`;
+      const tcStatus: Record<string, "passed" | "failed" | "error"> = {};
+      const tcDetail: Record<string, string> = {};
+      const mem: Record<string, number> = {};
+      const readNum = async (sel: string) => Number(((await page.locator(sel).first().innerText({ timeout: 3000 }).catch(() => "0")) || "0").replace(/\D/g, "") || 0);
       const envNames = (list: Step[]): string[] => list.flatMap((x) => (x.action === "fillEnv" ? [x.env] : x.action === "ifUrlContains" ? envNames(x.then) : []));
       const usesSecrets = envNames(wf.steps).length > 0;
       secretValues = envNames(wf.steps).map((n) => process.env[n] ?? "").filter((v) => v.length >= 3);
@@ -213,7 +246,8 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       const steps: string[] = [];
       let n = 0;
       let navMark = { c: 0, p: 0, b: 0 }; // console/network position when the current page was opened
-      const sub = (v: string) => v.replace(/\{\{ts\}\}/g, String(Date.now()));
+      const flowTs = String(Date.now()); // one value per flow: sign-up and the later login type the same {{ts}} email
+      const sub = (v: string) => v.replace(/\{\{ts\}\}/g, flowTs);
       const describe = (s: Step) => (s.action === "fillEnv" ? JSON.stringify({ action: "fillEnv", selector: s.selector, env: s.env }) : s.action === "ifUrlContains" ? JSON.stringify({ action: "ifUrlContains", contains: s.contains, then: `${s.then.length} step(s)` }) : JSON.stringify(s));
       const runSteps = async (list: Step[]): Promise<void> => {
         for (const s of list) {
@@ -242,6 +276,7 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
             else if (s.action === "fill") await (s.frame ? page.frameLocator(s.frame) : page).locator(s.selector).fill(sub(s.value), { timeout: 5000 });
             else if (s.action === "click") {
               const loc = (s.frame ? page.frameLocator(s.frame) : page).locator(s.selector).first();
+              if (!s.allowIrreversible) { const label = await loc.evaluate((e) => `${(e as HTMLElement).innerText ?? ""} ${e.getAttribute("value") ?? ""} ${e.getAttribute("aria-label") ?? ""}`, undefined, { timeout: 5000 }).catch(() => ""); if (isIrreversible(label)) throw new Error(`safety policy: refused to click "${label.trim()}" (irreversible action)`); }
               if (s.waitFor) { // wait for the slow API call this click triggers and record its status, timing and (non-secret) message
                 const limit = s.waitFor.timeoutMs ?? 30000, t1 = Date.now();
                 const respP = page.waitForResponse((r) => r.url().includes(s.waitFor!.contains) && r.request().method() !== "OPTIONS", { timeout: limit }).catch(() => null);
@@ -282,6 +317,39 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
               if (page.url().includes(s.contains)) { steps.push(`   -> condition met (URL contains "${s.contains}"): running ${s.then.length} step(s)`); live.decision = `still on "${s.contains}" -> taking the fallback branch (${s.then.length} steps)`; await sync(); await runSteps(s.then); }
               else { steps.push(`   -> condition not met: skipped`); live.decision = `not on "${s.contains}" -> fallback branch skipped`; await sync(); }
             }
+            else if (s.action === "scrollPage") {
+              const r = await page.evaluate(async () => {
+                const step = Math.max(200, window.innerHeight * 0.8); let n = 0;
+                for (; n < 40 && window.scrollY + window.innerHeight < document.documentElement.scrollHeight - 2; n++) { window.scrollBy(0, step); await new Promise((x) => setTimeout(x, 350)); }
+                const h = document.documentElement.scrollHeight; window.scrollTo(0, 0); return { screens: n, height: h };
+              });
+              await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+              observations.push({ tc: live.tc, unit: wf.name, text: `scrolled the whole page: ${r.screens} screen(s), height ${r.height}px` });
+              liveStep.t += ` -> ${r.screens} screens`;
+            }
+            else if (s.action === "clearSession") { await context.clearCookies(); await page.evaluate(() => { const k = localStorage.getItem("__qa"); localStorage.clear(); sessionStorage.clear(); if (k) localStorage.setItem("__qa", k); }).catch(() => {}); }
+            else if (s.action === "expectValidation") {
+              await page.waitForTimeout(1200);
+              const v = (await page.evaluate(inspect, "validation")) as { invalid: string[]; alerts: string[] };
+              const all = [...v.invalid, ...v.alerts];
+              const body = s.text ? (await page.locator("body").innerText().catch(() => "")).toLowerCase() : "";
+              const ok = s.native ? v.invalid.length > 0 : s.text ? all.some((m) => m.toLowerCase().includes(s.text!.toLowerCase())) || body.includes(s.text.toLowerCase()) : all.length > 0;
+              observations.push({ tc: live.tc, unit: wf.name, text: `validation shown: ${all.join(" | ").slice(0, 200) || "none"}` });
+              if (!ok) failure = { step: idx, expected: s.text ? `validation message "${s.text}"` : "a validation message or alert", actual: all.length ? `shown: ${all.join(" | ").slice(0, 160)}` : "no validation message or alert was shown" };
+            }
+            else if (s.action === "rememberNumber") mem[s.key] = await readNum(s.selector);
+            else if (s.action === "expectNumber") {
+              const want = (mem[s.key] ?? 0) + s.delta; let got = await readNum(s.selector);
+              for (let i = 0; i < 10 && got !== want; i++) { await page.waitForTimeout(500); got = await readNum(s.selector); }
+              liveStep.t += ` -> ${got}`;
+              if (got !== want) failure = { step: idx, expected: `${s.selector} shows ${want} (was ${mem[s.key] ?? 0}, change ${s.delta >= 0 ? "+" : ""}${s.delta})`, actual: `shows ${got}` };
+            }
+            else if (s.action === "checkCartMath") {
+              const t = (await page.evaluate(inspect, "totals")) as { subtotal?: number; shipping?: number; total?: number };
+              observations.push({ tc: live.tc, unit: wf.name, text: `cart totals: subtotal ${t.subtotal}, shipping ${t.shipping ?? 0}, total ${t.total}` });
+              if (t.subtotal === undefined || t.total === undefined) failure = { step: idx, expected: "subtotal and total are shown", actual: `subtotal ${t.subtotal}, total ${t.total}` };
+              else if (Math.abs(t.subtotal + (t.shipping ?? 0) - t.total) > 0.01) failure = { step: idx, expected: `total = subtotal + shipping = ${t.subtotal + (t.shipping ?? 0)}`, actual: `total shown: ${t.total}` };
+            }
             else if (s.action === "expectText") {
               const actual = (await page.textContent(s.selector, { timeout: 5000 }))?.trim() ?? "";
               if (!actual.includes(s.text)) failure = { step: idx, expected: `${s.selector} contains "${s.text}"`, actual: `${s.selector} text was "${actual}"` };
@@ -289,9 +357,16 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
           } catch (e) { failure = { step: idx, expected: `step ${idx} (${s.action}) succeeds`, actual: scrub(String(e).split(String.fromCharCode(10))[0]) }; }
           const optFailed = !!failure && !!s.optional;
           liveStep.s = failure ? (s.optional ? "warn" : "fail") : "ok";
+          if (failure && s.tc && !tcDetail[s.tc]) tcDetail[s.tc] = `step ${failure.step}: expected ${failure.expected}; actual: ${failure.actual}`;
           if (s.tc) { const bad = failure ? (optFailed ? "error" : "failed") : "passed"; const prev = tcStatus[s.tc]; tcStatus[s.tc] = prev === "failed" || bad === "failed" ? "failed" : prev === "error" || bad === "error" ? "error" : "passed"; }
           await sync();
           if (failure && s.optional) { steps.push(`   -> optional step failed (${failure.actual}); continuing`); failure = undefined; }
+          if (failure && s.soft) { // the case fails with evidence, but the flow goes on: later steps do not depend on this check
+            const sf = path.join(dir, `${tag}-SOFTFAIL-step${failure.step}.png`);
+            await page.screenshot({ path: sf, fullPage: true, mask: [page.locator("input[type=password]")] }).catch(() => {});
+            findings.push({ tool: "playwright_browser", test_name: `tc:${s.tc ?? wf.name}`, status: "failed", severity: "medium", classification: "Confirmed", kind: "product_defect", category: "functionality", summary: `"${wf.name}" step ${failure.step} (${s.tc ?? s.action}): ${failure.actual}`.slice(0, 300), expected: failure.expected, actual: failure.actual, reproduction_steps: [...steps], location: { route: new URL(page.url()).pathname }, evidence_refs: [rel(ctx, sf)], confidence: 0.9, exception: `${s.tc ?? s.action} ${failure.expected}` });
+            steps.push(`   -> check failed (${failure.actual}); the case is failed, the flow continues`); failure = undefined;
+          }
           if (failure && !failShot) { // screenshot the instant the failure is detected
             failShot = path.join(dir, `${tag}-FAILED-step${failure.step}.png`);
             await page.screenshot({ path: failShot, fullPage: true, mask: [page.locator("input[type=password]")] }).catch(() => {});
@@ -319,8 +394,9 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       if (tr) for (const f of findings.slice(startF)) f.evidence_refs.push(tr);
       (raw.workflows as Record<string, unknown>)[wf.name] = { steps, failure, console: unit.console, pageErrors: unit.pageErrors, requests: unit.rows, badResponses: unit.bad, failedRequests: unit.failed.map(scrub) };
       secretValues = [];
-    }
-    for (const [id, st] of Object.entries(tcStatus)) checks.push({ test_name: `tc:${id}`, category: "functionality", tool: "playwright_browser", status: st });
+      for (const [id, st] of Object.entries(tcStatus)) checks.push({ test_name: `tc:${id}`, category: "functionality", tool: "playwright_browser", status: st, detail: tcDetail[id] });
+    };
+    for (const wf of cfg.workflows) await withRetry(() => runWorkflow(wf));
   } finally {
     const video = page.video();
     await context.close();

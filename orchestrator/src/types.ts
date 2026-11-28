@@ -31,7 +31,7 @@ export interface Finding {
 }
 export type RawFinding = Omit<Finding, "run_id" | "target" | "commit" | "environment" | "fingerprint" | "timestamp" | "tool_version" | "raw_output_ref"> & { raw_output_ref?: string };
 
-export interface ExecutedCheck { test_name: string; category: Category; tool: string; status: "passed" | "failed" | "error" | "skipped"; }
+export interface ExecutedCheck { test_name: string; category: Category; tool: string; status: "passed" | "failed" | "error" | "skipped" | "flaky"; detail?: string } // flaky: failed on one attempt, passed on the other
 
 export interface RunnerResult {
   tool: ToolName;
@@ -48,7 +48,7 @@ export interface RunnerResult {
 type StepBase =
   | { action: "goto"; url: string }
   | { action: "fill"; selector: string; value: string; frame?: string }
-  | { action: "click"; selector: string; frame?: string; waitFor?: { contains: string; timeoutMs?: number } } // waitFor: wait for the API response triggered by the click
+  | { action: "click"; selector: string; frame?: string; waitFor?: { contains: string; timeoutMs?: number }; allowIrreversible?: boolean } // waitFor: wait for the API response triggered by the click
   | { action: "expectText"; selector: string; text: string }
   | { action: "fillEnv"; selector: string; env: string; frame?: string }          // value read from env var QA_SECRET_* at run time; never stored in reports
   | { action: "expectUrlNot"; contains: string }                    // e.g. still on /login after submit = failure
@@ -60,9 +60,15 @@ type StepBase =
   | { action: "capturePanel"; tab: "network" | "console" | "bugs" | "steps" } // screenshot of the tester panel view
   | { action: "expectVisible"; selector: string }
   | { action: "ifUrlContains"; contains: string; then: Step[] }     // conditional branch, e.g. login failed -> register
+  | { action: "expectValidation"; text?: string; native?: boolean }   // native: a field must be flagged invalid by the browser (wording ignored)                         // an invalid field or visible alert (containing text, if given)
+  | { action: "rememberNumber"; selector: string; key: string }              // e.g. the cart badge count before adding
+  | { action: "expectNumber"; selector: string; key: string; delta: number } // e.g. cart count = remembered + 1
+  | { action: "checkCartMath" }
+  | { action: "scrollPage" }                                                  // scroll the whole page (lazy content loads), then back to top
+  | { action: "clearSession" }                                                // drop cookies and storage = log out                                               // total = subtotal + shipping
   | { action: "wait"; ms: number };
 /** optional: true => a failing step is logged but does not fail the workflow. */
-export type Step = StepBase & { optional?: boolean; tc?: string }; // tc: test-case id this step belongs to
+export type Step = StepBase & { optional?: boolean; tc?: string; soft?: boolean }; // soft: a failed check fails its case (with a screenshot) but later steps still run // tc: test-case id this step belongs to
 export interface ApiCheck { name: string; method: "GET" | "HEAD" | "OPTIONS"; path: string; expectStatus: number; expectJson?: Record<string, unknown>; }
 export interface QaConfig {
   name: string;
@@ -71,6 +77,7 @@ export interface QaConfig {
   routes: string[];
   workflows: { name: string; steps: Step[]; negative?: boolean }[]; // negative: 4xx responses are EXPECTED (invalid input); 5xx still fail
   api: ApiCheck[];
+  retries?: number; // fixed retry policy: re-run a failed route/flow once and mark disagreeing results as flaky
 }
 
 export interface Scope {
