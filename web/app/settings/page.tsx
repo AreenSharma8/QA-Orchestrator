@@ -123,11 +123,11 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean }
+interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean; environmentName?: string }
 function Jira({ canEdit }: { canEdit: boolean }) {
-  const [v, setV] = useState<JiraView>(); const [f, setF] = useState({ baseUrl: "", email: "", token: "", projectKey: "", issueType: "Bug", labels: "qa-orchestrator" });
+  const [v, setV] = useState<JiraView>(); const [f, setF] = useState({ baseUrl: "", email: "", token: "", projectKey: "", issueType: "Bug", labels: "qa-orchestrator", environmentName: "" });
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
-  const load = useCallback(() => api<JiraView>("/settings/jira").then((x) => { setV(x); if (x.configured) setF((f) => ({ ...f, baseUrl: x.baseUrl ?? "", email: x.email ?? "", projectKey: x.projectKey ?? "", issueType: x.issueType ?? "Bug", labels: (x.labels ?? []).join(", "), token: "" })); }).catch((e) => setErr(e.message)), []);
+  const load = useCallback(() => api<JiraView>("/settings/jira").then((x) => { setV(x); if (x.configured) setF((f) => ({ ...f, baseUrl: x.baseUrl ?? "", email: x.email ?? "", projectKey: x.projectKey ?? "", issueType: x.issueType ?? "Bug", labels: (x.labels ?? []).join(", "), environmentName: x.environmentName ?? "", token: "" })); }).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
   async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/jira", { method: "PUT", body: { ...f, labels: f.labels.split(",").map((x) => x.trim()).filter(Boolean), token: f.token || undefined } }); setMsg("Saved"); load(); } catch (x) { setErr((x as Error).message); } }
   async function testIt() { setErr(""); setMsg(""); try { const t = await api<{ user: string; project: string; issueTypeOk: boolean; issueTypes: string[] }>("/settings/jira/test", { method: "POST" }); setMsg(`Connected as ${t.user} to ${t.project}${t.issueTypeOk ? "" : ` — issue type not found (available: ${t.issueTypes.join(", ")})`}`); } catch (x) { setErr((x as Error).message); } }
@@ -141,7 +141,8 @@ function Jira({ canEdit }: { canEdit: boolean }) {
           <input className="input font-mono" placeholder="project key (QA)" value={f.projectKey} disabled={!canEdit} onChange={(e) => setF({ ...f, projectKey: e.target.value })} required />
           <input className="input" placeholder="issue type" value={f.issueType} disabled={!canEdit} onChange={(e) => setF({ ...f, issueType: e.target.value })} />
         </div>
-        <input className="input col-span-2" placeholder="labels, comma separated" value={f.labels} disabled={!canEdit} onChange={(e) => setF({ ...f, labels: e.target.value })} />
+        <input className="input" placeholder="labels, comma separated" value={f.labels} disabled={!canEdit} onChange={(e) => setF({ ...f, labels: e.target.value })} />
+        <input className="input" placeholder="test environment name for reports (e.g. Production (beta), Staging)" value={f.environmentName} disabled={!canEdit} onChange={(e) => setF({ ...f, environmentName: e.target.value })} />
         {canEdit && <div className="col-span-2 flex gap-2"><button className="btn-primary">Save</button><button type="button" className="btn-ghost" disabled={!v?.configured} onClick={testIt}>Test connection</button></div>}
       </form>
       {msg && <p className="mt-2 text-sm text-emerald-300">{msg}</p>}<Err m={err} />

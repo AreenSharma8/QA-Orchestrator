@@ -18,6 +18,12 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   const [edit, setEdit] = useState<Partial<Draft>>({});
   const [jira, setJira] = useState<{ configured: boolean; projectKey?: string }>();
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
+  const [mode, setMode] = useState<"preview" | "edit">("preview");
+  async function analyse() {
+    if (!cur) return; setBusy(true); setMsg("");
+    try { const d = await api<Draft>(`/drafts/${cur.id}/ai`, { method: "POST" }); setDrafts((x) => x.map((y) => (y.id === d.id ? d : y))); setEdit((e) => ({ ...e, description: d.description })); setMsg("Root cause and fix rewritten by the AI (review them)"); }
+    catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+  }
   const done = !!session && FINAL.includes(session.state);
   const load = useCallback(async () => {
     if (!session || !done) { setDrafts([]); return; }
@@ -74,24 +80,76 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
               <div><label className="label" htmlFor="jlab">Labels</label>
                 <input id="jlab" className="input" value={(edit.labels ?? []).join(", ")} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, labels: e.target.value.split(",").map((x) => x.trim()) })} /></div>
             </div>
-            <label className="label" htmlFor="jdesc">Description (## headings, numbered steps)</label>
-            <textarea id="jdesc" className="input min-h-[180px] font-mono text-[11px]" value={edit.description ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
+            <div className="flex items-center gap-2">
+              <span className="label mb-0">Report</span>
+              <div className="ml-auto flex gap-1">
+                {(["preview", "edit"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={`rounded px-2 py-0.5 text-[11px] ${mode === m ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>{m === "preview" ? "Preview" : "Edit text"}</button>)}
+              </div>
+            </div>
+            {mode === "edit"
+              ? <textarea aria-label="Report text" className="input min-h-[320px] font-mono text-[11px]" value={edit.description ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
+              : <ReportPreview text={edit.description ?? ""} priority={edit.priority ?? cur.priority} images={session && defect ? shots(session.id, defect) : []} />}
             <div className="label">Attachments</div>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_png} disabled={cur.status === "exported" || !defect?.screenshot} onChange={(e) => setEdit({ ...edit, attach_png: e.target.checked })} />Annotated screenshot{defect?.screenshot ? "" : " (none for this defect)"}</label>
-            {defect?.screenshot && session && <img src={`/api/sessions/${session.id}/files/${defect.screenshot.split("/").pop()}`} alt="Annotated screenshot" className="max-h-32 rounded border border-line" />}
-            <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_har} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, attach_har: e.target.checked })} />HAR (network requests from the minute around the defect)</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_png} disabled={cur.status === "exported" || !(defect?.screenshot || defect?.consoleShot || defect?.networkShot)} onChange={(e) => setEdit({ ...edit, attach_png: e.target.checked })} />Screenshots: failure (annotated), Console view, Network view</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_har} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, attach_har: e.target.checked })} />HAR and console log (the minute around the defect)</label>
             {defect && <p className="truncate font-mono text-[11px] text-slate-500">{shortUrl(defect.url)}</p>}
           </div>
         )}
         <div className="space-y-1 border-t border-line p-3">
-          {msg && <p className={`text-xs ${/^Created/.test(msg) ? "text-emerald-300" : "text-red-300"}`}>{msg}</p>}
+          {msg && <p className={`text-xs ${/^(Created|Saved|Root cause)/.test(msg) ? "text-emerald-300" : "text-red-300"}`}>{msg}</p>}
           {!jira?.configured ? <p className="text-xs text-amber-300">Jira is not set up for this workspace. <Link className="underline" href="/settings">Settings → Jira</Link></p> : null}
           <div className="flex gap-2">
+            {cur && cur.status !== "exported" && <button className="btn-ghost" disabled={busy} title="Rewrite sections 7-8 with the AI model" onClick={analyse}>Analyse with AI</button>}
             {dirty && <button className="btn-ghost" disabled={busy} onClick={() => save().then(() => setMsg("Saved")).catch((e) => setMsg(e.message))}>Save draft</button>}
             <button className="btn-primary flex-1" disabled={busy || !cur || cur.status === "exported" || !jira?.configured} onClick={push}>{busy ? "Pushing…" : cur?.status === "exported" ? `Pushed (${cur.jira_key})` : `Push to Jira${jira?.projectKey ? ` (${jira.projectKey})` : ""}`}</button>
           </div>
         </div>
       </>)}
     </section>
+  );
+}
+
+const shots = (sid: string, d: { screenshot?: string; consoleShot?: string; networkShot?: string }) =>
+  ([[d.screenshot, "Failure (annotated)"], [d.consoleShot, "Console"], [d.networkShot, "Network"]] as const)
+    .filter(([f]) => !!f).map(([f, label]) => ({ src: `/api/sessions/${sid}/files/${f!.split("/").pop()}`, label }));
+
+/** The draft rendered like the QA Issue Report card: header, issue ID, priority badge, numbered sections, evidence blocks, screenshots. */
+function ReportPreview({ text, priority, images }: { text: string; priority: string; images: { src: string; label: string }[] }) {
+  const lines = text.split("\n"), out: React.ReactNode[] = [];
+  const issueId = /Issue ID:\s*([^·\n]+)/.exec(text)?.[1]?.trim();
+  let list: { ordered: boolean; items: string[] } | undefined, code: string[] | undefined;
+  const flush = () => {
+    if (!list) return;
+    const L = list.ordered ? "ol" : "ul";
+    out.push(<L key={out.length} className={`${list.ordered ? "list-decimal" : "list-disc"} space-y-0.5 pl-5 text-slate-200`}>{list.items.map((it, i) => {
+      const m = /^([A-Z][\w /()-]{1,40}):\s(.*)$/.exec(it);
+      return <li key={i}>{m ? <><span className="text-slate-400">{m[1]}:</span> {m[2]}</> : it}</li>;
+    })}</L>);
+    list = undefined;
+  };
+  for (const line of lines) {
+    if (/^```/.test(line)) { if (code) { out.push(<pre key={out.length} className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-ink p-2 font-mono text-[11px] text-slate-300">{code.join("\n")}</pre>); code = undefined; } else { flush(); code = []; } continue; }
+    if (code) { code.push(line); continue; }
+    const ol = /^\d+\.\s+(.*)$/.exec(line), ul = /^[-•]\s+(.*)$/.exec(line);
+    if (ol || ul) { if (!list || list.ordered !== !!ol) { flush(); list = { ordered: !!ol, items: [] }; } list.items.push((ol ?? ul)![1]); continue; }
+    flush();
+    if (/^#\s/.test(line) || /^Issue ID:/.test(line)) continue; // shown in the header
+    const h2 = /^##\s+(.*)$/.exec(line), h3 = /^###\s+(.*)$/.exec(line);
+    if (h2) {
+      out.push(<div key={out.length} className="mt-3 border-t border-line/60 pt-2 font-semibold text-slate-100">{h2[1]}</div>);
+      if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded border border-line object-cover object-top" /><span className="text-[10px] text-slate-500">{im.label}</span></a>)}</div>);
+    } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{h3[1]}</div>);
+    else if (line.trim()) out.push(<p key={out.length} className="text-slate-200">{line}</p>);
+  }
+  flush();
+  const high = /highest|high/i.test(priority);
+  return (
+    <div className="space-y-1 rounded-lg border border-line bg-ink/70 p-3 text-xs leading-relaxed">
+      <div className="flex items-start gap-2">
+        <div><div className="text-sm font-semibold text-slate-100">QA Issue Report</div>{issueId && <div className="text-[11px] text-slate-400">Issue ID: {issueId}</div>}</div>
+        <span className={`badge ml-auto ${high ? "bg-crimson/20 text-red-300" : "bg-amber-500/20 text-amber-300"}`}>{priority}</span>
+      </div>
+      {out}
+    </div>
   );
 }
