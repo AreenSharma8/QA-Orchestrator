@@ -59,14 +59,18 @@ before(async () => {
     { text: "AI step 2: click [5] a \"Blue shirt\" -> /shirts/blue — open a product", status: "info", at: at(2) },
     { text: "AI step 3: click [8] button \"Put in basket\" — add", status: "info", at: at(3) }];
   await mods.db.db().query("INSERT INTO app_test_sessions(id, workspace_id, target_url, state, intake, run) VALUES ($1,$2,'https://shop.example.test/','defect_detected','{}',$3)",
-    [sid, ws, JSON.stringify({ outcome: "defect_detected", steps, profile: "desktop", agent: { model: "qwen3.5:4b" } })]);
+    [sid, ws, JSON.stringify({ outcome: "defect_detected", steps, profile: "desktop", agent: { model: "qwen3.5:4b" }, browser: "Chromium 141.0.7390.37 (headless)", appBuild: "not exposed by the site; front-end bundle index-AbC123x.js", startedAt: at(0), traceNote: "not kept: this run typed test-account values" })]);
   const dir = path.join(outRoot, sid); fs.mkdirSync(path.join(dir, "shots"), { recursive: true });
   fs.writeFileSync(path.join(dir, "shots", "D1.png"), PNG);
+  fs.writeFileSync(path.join(dir, "shots", "D1-console.png"), PNG); fs.writeFileSync(path.join(dir, "shots", "D1-network.png"), PNG);
+  fs.writeFileSync(path.join(dir, "console.json"), JSON.stringify([
+    { type: "error", text: "Failed to load resource: the server responded with a status of 500 ()", at: at(3.6), source: "https://shop.example.test/api/cart:1" },
+    { type: "warning", text: "old unrelated warning", at: new Date(t0 - 3600_000).toISOString() }]));
   fs.writeFileSync(path.join(dir, "defects.json"), JSON.stringify([
-    { id: "D1", kind: "http_5xx", title: "HTTP 500 from POST /api/cart", detail: "{\"error\":\"db down\"}", url: "https://shop.example.test/shirts/blue", at: at(3.5), screenshot: "shots/D1.png", highlighted: true, requestId: 7 },
+    { id: "D1", kind: "http_5xx", title: "HTTP 500 from POST /api/cart", detail: "{\"error\":\"db down\"}", url: "https://shop.example.test/shirts/blue", at: at(3.5), screenshot: "shots/D1.png", consoleShot: "shots/D1-console.png", networkShot: "shots/D1-network.png", highlighted: true, requestId: 7 },
     { id: "D2", kind: "expectation_failed", source: "ai", title: "Expectation not met: Product prices are shown on the home page", detail: "No price is shown (verdict by qwen3.5:4b; review before filing)", url: "https://shop.example.test/", at: at(4) },
   ]));
-  fs.writeFileSync(path.join(dir, "network.json"), JSON.stringify([{ id: 7, method: "POST", url: "https://shop.example.test/api/cart", status: 500, ms: 120, responseBody: "{\"error\":\"db down\"}" }]));
+  fs.writeFileSync(path.join(dir, "network.json"), JSON.stringify([{ id: 7, method: "POST", url: "https://shop.example.test/api/cart", status: 500, ms: 120, type: "fetch", startedAt: at(3.4), initiator: "https://shop.example.test/assets/index-AbC123x.js:40", responseBody: "{\"error\":\"db down\"}", responseHeaders: { "x-vercel-id": "bom1::iad1::abc123", "set-cookie": "[redacted]" } }]));
   fs.writeFileSync(path.join(dir, "network.har"), JSON.stringify({ log: { version: "1.2", entries: [
     { startedDateTime: at(3.4), request: { method: "POST", url: "https://shop.example.test/api/cart" }, response: { status: 500 } },
     { startedDateTime: new Date(t0 - 3600_000).toISOString(), request: { method: "GET", url: "https://shop.example.test/old" }, response: { status: 200 } }] } }));
@@ -89,19 +93,41 @@ test("settings: admin-only, URL rules, token stored encrypted and never returned
   assert.equal(t.json.ok, true); assert.equal(t.json.user, "QA Bot (mock)"); assert.equal(t.json.issueTypeOk, true);
 });
 
-test("drafts: one per defect with steps, expected/actual and environment; editable by members", { skip }, async () => {
+test("drafts: the 8-section QA Issue Report with environment, evidence, root cause and fix; editable by members", { skip }, async () => {
   const d = (await member.req("POST", `/sessions/${sid}/drafts`)).json as any[];
   assert.equal(d.length, 2);
   const d1 = d.find((x) => x.defect_id === "D1"), d2 = d.find((x) => x.defect_id === "D2");
-  assert.equal(d1.summary, "[QA] HTTP 500 from POST /api/cart"); assert.equal(d1.priority, "High"); assert.equal(d1.attach_png, true);
-  assert.match(d1.description, /## Steps to reproduce\n1\. Open https:\/\/shop\.example\.test\/\n2\. Opened the target: \/\n3\. click \[5\] a "Blue shirt"/);
-  assert.match(d1.description, /## Actual result\nPOST https:\/\/shop\.example\.test\/api\/cart returned HTTP 500 after 120 ms\.\n\{"error":"db down"\}/);
-  assert.match(d2.description, /## Expected result\nProduct prices are shown on the home page/);
-  assert.match(d2.description, /verdict by the AI agent qwen3\.5:4b/); assert.ok(d2.labels.includes("ai-verdict")); assert.equal(d2.attach_png, false);
+  const year = new Date().toISOString().slice(0, 4);
+  assert.equal(d1.summary, `[QA-${year}-0001] POST /api/cart returns HTTP 500 on /shirts/blue`);
+  assert.match(d2.summary, new RegExp(`^\\[QA-${year}-0002\\] Expectation not met on /: Product prices are shown`));
+  assert.equal(d1.priority, "High"); assert.equal(d1.attach_png, true);
+  const sections = ["# QA Issue Report", "## 1. Issue Summary", "## 2. Environment", "## 3. Reproduction Steps", "## 4. Expected vs Actual Result", "## 5. Technical Evidence", "### Network", "### Browser Console", "### Server Log", "## 6. Screenshot & Trace", "## 7. Root Cause Analysis", "## 8. Suggested Fix"];
+  let pos = -1; for (const h of sections) { const k = d1.description.indexOf(h + "\n"); assert.ok(k > pos, `${h} in order`); pos = k; }
+  const t = d1.description;
+  assert.match(t, new RegExp(`Issue ID: QA-${year}-0001 · Priority: High`));
+  assert.match(t, /- Browser and version: Chromium 141\.0\.7390\.37 \(headless\), desktop profile/);
+  assert.match(t, /- Test environment: Test \/ development/); // the host ends in .test
+  assert.match(t, /- Scan timestamp: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(run ts_jiratest01, started /);
+  assert.match(t, /- Application build \/ commit ID: not exposed by the site; front-end bundle index-AbC123x\.js/);
+  assert.match(t, /1\. Open https:\/\/shop\.example\.test\/\n2\. Opened the target: \/\n3\. click \[5\] a "Blue shirt"/);
+  assert.match(t, /- Expected: The request succeeds \(2xx\)/); assert.match(t, /- Actual: POST https:\/\/shop\.example\.test\/api\/cart returned HTTP 500 after 0\.12 s\./);
+  assert.match(t, /POST \/api\/cart — 500 \(0\.12 s\) · initiator https:\/\/shop\.example\.test\/assets\/index-AbC123x\.js:40\n```\n\{\n  "error": "db down"\n\}\n```/);
+  assert.match(t, /### Browser Console\n```\n\[error\] Failed to load resource: the server responded with a status of 500 \(\)  \(cart:1\)\n```/);
+  assert.ok(!t.includes("old unrelated warning"), "only console lines around the failure");
+  assert.match(t, /### Server Log\nNot available to the scanner \(no server access\)\. Find the matching entry with: x-vercel-id: bom1::iad1::abc123/);
+  assert.ok(!t.includes("set-cookie"));
+  assert.match(t, /- D1-annotated\.png — the real failure screenshot[^\n]*\n- D1-console\.png — Console view[^\n]*\n- D1-network\.png — Network view with POST \/api\/cart selected/);
+  assert.match(t, /- Playwright trace: not kept: this run typed test-account values/);
+  assert.match(t, /## 7\. Root Cause Analysis\n- Probable cause: Unhandled server error in POST \/api\/cart \(HTTP 500\)\.[^\n]*\n- Related source file: Backend handler for \/api\/cart \(called from https:\/\/shop\.example\.test\/assets\/index-AbC123x\.js:40\)\.\n- Confidence: Low \(rules-based, from the captured evidence\)/);
+  assert.match(t, /## 8\. Suggested Fix\n- Fix: [^\n]+\n- Recommended test to verify: Load \/shirts\/blue and assert that POST \/api\/cart returns a 2xx status within 3 s/);
+  assert.equal(d1.rca.by, "rules");
+  assert.match(d2.description, /Expected: Product prices are shown on the home page/);
+  assert.match(d2.description, /AI verdict, reviewed before filing/); assert.ok(d2.labels.includes("ai-verdict")); assert.equal(d2.attach_png, false);
   assert.equal((await member.req("POST", `/sessions/${sid}/drafts`)).json.length, 2, "idempotent");
   const e = await member.req("PATCH", `/drafts/${d1.id}`, { summary: "Add to basket fails with HTTP 500", priority: "Highest" });
   assert.equal(e.json.summary, "Add to basket fails with HTTP 500");
   assert.equal((await member.req("PATCH", `/drafts/${d1.id}`, { summary: "" })).status, 400);
+  assert.equal((await member.req("POST", `/drafts/${d1.id}/ai`)).status, 409, "no model configured: AI analysis refused, rules kept");
 });
 
 test("push: creates the issue (ADF), attaches PNG and a trimmed HAR, logs the export; no double tickets", { skip }, async () => {
@@ -114,7 +140,11 @@ test("push: creates the issue (ADF), attaches PNG and a trimmed HAR, logs the ex
   const issue = jira.issues[0];
   assert.equal(issue.fields.summary, "Add to basket fails with HTTP 500"); assert.equal(issue.fields.priority?.name, "Highest");
   assert.equal((issue.fields.description as { type: string }).type, "doc"); assert.ok(issue.fields.labels!.includes("qa-orchestrator"));
-  assert.deepEqual(issue.attachments.map((x) => x.filename).sort(), ["D1-annotated.png", "D1-network.har"]);
+  assert.deepEqual(issue.attachments.map((x) => x.filename).sort(), ["D1-annotated.png", "D1-console.log", "D1-console.png", "D1-network.har", "D1-network.png"]);
+  assert.match(issue.attachments.find((x) => x.filename === "D1-console.log")!.data.toString(), /\[error\] Failed to load resource: the server responded with a status of 500/);
+  const adf = issue.fields.description as { content: { type: string; attrs?: { level: number } }[] };
+  assert.ok(adf.content.some((n) => n.type === "codeBlock"), "response body and console lines as code blocks");
+  assert.deepEqual(adf.content.filter((n) => n.type === "heading").slice(0, 3).map((n) => n.attrs!.level), [2, 3, 3]);
   assert.ok(issue.attachments.find((x) => x.filename.endsWith(".png"))!.data.equals(PNG), "PNG uploaded unchanged");
   const har = JSON.parse(issue.attachments.find((x) => x.filename.endsWith(".har"))!.data.toString());
   assert.equal(har.log.entries.length, 1, "HAR trimmed to the minute around the defect");
@@ -143,7 +173,8 @@ test("push errors are recorded on the draft (bad project), and another workspace
 });
 
 test("ADF conversion: headings, ordered and bullet lists, paragraphs", () => {
-  const doc = toAdf("## Steps\n1. Open /\n2. Click\n## Notes\n- a\n- b\nplain");
-  assert.deepEqual(doc.content.map((n: any) => n.type), ["heading", "orderedList", "heading", "bulletList", "paragraph"]);
+  const doc = toAdf("## Steps\n1. Open /\n2. Click\n## Notes\n- a\n- b\nplain\n```\n{\"a\": 1}\n```\n### Sub");
+  assert.deepEqual(doc.content.map((n: any) => n.type), ["heading", "orderedList", "heading", "bulletList", "paragraph", "codeBlock", "heading"]);
+  assert.equal((doc.content[5] as any).content[0].text, '{"a": 1}'); assert.equal((doc.content[6] as any).attrs.level, 4);
   assert.equal((doc.content[1] as any).content.length, 2);
 });

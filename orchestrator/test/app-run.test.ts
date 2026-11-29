@@ -129,6 +129,14 @@ test("live run: streams frames, network and defects; records a scrubbed HAR and 
   assert.equal(png.status, 200); assert.equal(png.buf!.subarray(1, 4).toString(), "PNG");
   assert.equal((await owner.get(`/sessions/${sid}/files/..%2Fsummary.json`)).status, 400);
   assert.equal((await owner.get(`/sessions/${sid}/files/final.png`)).status, 200);
+  // DevTools-style Console / Network images for the 500, the console log file, and no trace (the run typed the test account)
+  assert.ok(d5.consoleShot && d5.networkShot, JSON.stringify(d5));
+  for (const f of [d5.consoleShot, d5.networkShot]) { const r = await owner.get(`/sessions/${sid}/files/${path.basename(f)}`); assert.equal(r.status, 200); assert.equal(r.buf!.subarray(1, 4).toString(), "PNG"); }
+  const clog = await owner.get(`/sessions/${sid}/files/console.log`);
+  assert.match(clog.buf!.toString(), /\[error\] boom: widget failed/); assert.ok(!clog.buf!.toString().includes(SHOP_USER.password));
+  assert.equal(s.run.trace, undefined); assert.match(s.run.traceNote, /typed test-account values/);
+  assert.match(s.run.browser, /^Chromium \d+/); assert.ok(s.run.appBuild);
+  assert.ok(net.some((n) => n.url.endsWith("/api/broken") && n.initiator), "the initiator script of the failing request is recorded");
 
   const har = await owner.get(`/sessions/${sid}/har`);
   assert.equal(har.status, 200);
@@ -154,6 +162,8 @@ test("live run without an account: login is found but not attempted; journey run
   assert.equal(s.run.login, "skipped");
   assert.ok(s.run.steps.some((x: { text: string }) => /Login form found/.test(x.text)));
   assert.deepEqual(s.intake.plan.flows, ["public", "auth"], "journey dropped from the plan without an account");
+  assert.equal(s.run.trace, "trace.zip", "nothing secret was typed, so the Playwright trace is kept");
+  const tz = await owner.get(`/sessions/${sid}/files/trace.zip`); assert.equal(tz.status, 200); assert.equal(tz.buf!.subarray(0, 2).toString(), "PK");
 });
 
 test("cancel: a running session stops between steps", { skip, timeout: 240_000 }, async () => {
