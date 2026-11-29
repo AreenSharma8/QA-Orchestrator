@@ -1,11 +1,12 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Defect, NetEntry, TestSession } from "@/lib/api";
+import type { AgentReport, Defect, NetEntry, TestSession } from "@/lib/api";
 import { shortUrl, statusClass, type Live } from "./live";
 
 const STAGES = ["Intake", "Plan", "Act", "Verify", "Report"] as const;
-function stageOf(s?: TestSession): number {
+function stageOf(s?: TestSession, phase?: string): number {
   if (!s) return -1;
+  if (s.state === "running" && phase) return { plan: 1, act: 2, verify: 3, report: 4 }[phase] ?? 2;
   return { idle: 0, clarifying: 0, ready: 1, queued: 1, running: 2, defect_detected: 4, completed: 4, failed: 4 }[s.state];
 }
 const STEP_ICON = { pass: ["✓", "text-emerald-400"], fail: ["✕", "text-red-400"], warn: ["!", "text-amber-300"], info: ["•", "text-slate-500"] } as const;
@@ -43,7 +44,8 @@ function ProbeCard({ session }: { session: TestSession }) {
 }
 
 export function ViewportPane({ session, live }: { session?: TestSession; live: Live }) {
-  const stage = stageOf(session), run = session?.run;
+  const stage = stageOf(session, live.phase), run = session?.run;
+  const [tab, setTab] = useState<"steps" | "agent">("steps");
   const steps = live.steps.length ? live.steps : run?.steps ?? [];
   const running = session?.state === "running";
   const [flash, setFlash] = useState<Defect>();
@@ -86,13 +88,54 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
             </div>
           )}
         </div>
-        <div className="min-h-0 flex-[2] overflow-y-auto border-t border-line bg-ink px-3 py-2 font-mono text-[11px]">
-          {steps.map((s, i) => <div key={i} className="flex gap-2 py-0.5"><span className="text-slate-600">{new Date(s.at).toLocaleTimeString()}</span><span className={STEP_ICON[s.status][1]}>{STEP_ICON[s.status][0]}</span><span className="text-slate-300">{s.text}</span></div>)}
-          {!steps.length && <p className="text-slate-500">Steps appear here as the run proceeds.</p>}
-          <div ref={stepsEnd} />
+        <div className="flex border-t border-line bg-panel/60 text-[11px]">
+          {([["steps", "Steps"], ["agent", "AI agent"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 ${tab === k ? "border-b-2 border-brand text-slate-100" : "text-slate-400 hover:text-slate-200"}`}>{l}</button>)}
         </div>
+        {tab === "steps" ? (
+          <div className="min-h-0 flex-[2] overflow-y-auto bg-ink px-3 py-2 font-mono text-[11px]">
+            {steps.map((s, i) => <div key={i} className="flex gap-2 py-0.5"><span className="text-slate-600">{new Date(s.at).toLocaleTimeString()}</span><span className={STEP_ICON[s.status][1]}>{STEP_ICON[s.status][0]}</span><span className={s.text.startsWith("AI") ? "text-violet-300" : "text-slate-300"}>{s.text}</span></div>)}
+            {!steps.length && <p className="text-slate-500">Steps appear here as the run proceeds.</p>}
+            <div ref={stepsEnd} />
+          </div>
+        ) : <AgentPanel agent={run?.agent} running={running} steps={steps} />}
       </>)}
     </section>
+  );
+}
+
+const OUTCOME: Record<string, string> = { pass: "bg-emerald-500/15 text-emerald-300", done: "bg-emerald-500/15 text-emerald-300", fail: "bg-crimson text-white", unclear: "bg-amber-500/20 text-amber-300", gave_up: "bg-amber-500/20 text-amber-300", error: "bg-red-900/40 text-red-300" };
+function AgentPanel({ agent, running, steps }: { agent?: AgentReport; running: boolean; steps: { text: string }[] }) {
+  if (!agent) {
+    const live = steps.filter((s) => s.text.startsWith("AI"));
+    return (
+      <div className="min-h-0 flex-[2] space-y-1 overflow-y-auto bg-ink px-3 py-2 text-[11px] text-slate-400">
+        {running ? (live.length ? live.map((s, i) => <div key={i} className="font-mono text-violet-300">{s.text}</div>) : <p>The agent's plan, actions and verdicts appear here.</p>) : <p>No AI agent data for this run.</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="min-h-0 flex-[2] space-y-3 overflow-y-auto bg-ink px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-slate-400">
+        <span className="badge bg-violet-500/20 text-violet-300">{agent.model ?? "no model"}</span>
+        <span>{agent.used ? `${agent.calls} model calls` : agent.note ?? "not used"}</span>
+        {agent.used && agent.note && <span className="text-amber-300">{agent.note}</span>}
+      </div>
+      {agent.summary && <div className="rounded border border-line bg-panel/60 p-2 text-slate-200"><div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">Summary · {agent.summarySource === "ai" ? "written by the model, checked by guardrails" : "rules-based (model text was not used)"}</div>{agent.summary}</div>}
+      {agent.plannedChecks.length > 0 && <div><div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">Planned checks</div><ul className="list-disc pl-4 text-slate-300">{agent.plannedChecks.map((c) => <li key={c}>{c}</li>)}</ul></div>}
+      {agent.goals.map((g) => (
+        <details key={g.goal.id} className="rounded border border-line bg-panel/40 p-2" open={g.outcome === "fail"}>
+          <summary className="flex cursor-pointer items-start gap-2">
+            <span className={`badge shrink-0 ${OUTCOME[g.outcome] ?? "bg-slate-700 text-slate-300"}`}>{g.outcome.replace("_", " ")}</span>
+            <span className="text-slate-200">{g.goal.kind === "task" ? "Task" : g.goal.origin === "user" ? "Your check" : "AI check"}: {g.goal.text}</span>
+          </summary>
+          <p className="mt-1 text-slate-400">{g.reason}</p>
+          <ol className="mt-1 space-y-0.5 font-mono text-[11px]">
+            {g.steps.map((s) => <li key={s.n} className={s.ok ? "text-slate-300" : "text-amber-300"}>{s.n}. {s.action}{s.note ? ` — ${s.note}` : ""}{s.reason ? <span className="text-slate-500"> · {s.reason}</span> : null} <span className="text-slate-600">({(s.ms / 1000).toFixed(1)} s)</span></li>)}
+          </ol>
+        </details>
+      ))}
+      {agent.dropped.length > 0 && <div><div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">Dropped by guardrails</div><ul className="list-disc pl-4 text-slate-500">{agent.dropped.map((d, i) => <li key={i}>{d}</li>)}</ul></div>}
+    </div>
   );
 }
 
@@ -154,8 +197,12 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
         {live.defects.map((d) => (
           <div key={d.id} className="rounded-md border border-line bg-ink/60 p-2">
             <div className="flex items-start gap-2">
-              <span className={`badge shrink-0 ${d.kind === "http_5xx" ? "bg-crimson text-white" : "bg-amber-500/20 text-amber-300"}`}>{d.kind.replace("_", " ")}</span>
+              <span className={`badge shrink-0 ${d.kind === "http_5xx" || d.kind === "ui_error" ? "bg-crimson text-white" : d.kind === "expectation_failed" ? "bg-violet-500/30 text-violet-200" : "bg-amber-500/20 text-amber-300"}`}>{d.kind.replace("_", " ")}</span>
               <span className="text-slate-200">{d.title}</span>
+            </div>
+            <div className="mt-1 flex gap-1.5">
+              {d.source === "ai" && <span className="badge bg-violet-500/20 text-violet-300">AI verdict · review</span>}
+              {d.highlighted && <span className="badge bg-crimson/20 text-red-300">element highlighted</span>}
             </div>
             <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{shortUrl(d.url)}</div>
             {d.screenshot && session && <a href={`/api/sessions/${session.id}/files/${d.screenshot.split("/").pop()}`} target="_blank" rel="noreferrer"><img src={`/api/sessions/${session.id}/files/${d.screenshot.split("/").pop()}`} alt={`Screenshot for ${d.title}`} className="mt-2 max-h-28 rounded border border-line" /></a>}

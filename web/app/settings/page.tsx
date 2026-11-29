@@ -15,23 +15,23 @@ function Section({ title, desc, children }: { title: string; desc: string; child
 const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-2 text-sm text-red-300">{m}</p> : null);
 
 function Vault() {
-  const [items, setItems] = useState<VaultItem[]>([]); const [f, setF] = useState({ name: "", kind: "username", value: "" }); const [err, setErr] = useState("");
+  const [items, setItems] = useState<VaultItem[]>([]); const [f, setF] = useState({ name: "", kind: "other", value: "" }); const [err, setErr] = useState("");
   const load = useCallback(() => api<VaultItem[]>("/vault").then(setItems).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
   async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { await api("/vault", { body: f }); setF({ ...f, name: "", value: "" }); load(); } catch (x) { setErr((x as Error).message); } }
   async function del(id: string) { if (!confirm("Delete this secret? Runs that use it will lose the value.")) return; try { await api(`/vault/${id}`, { method: "DELETE" }); load(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section title="Encrypted test credentials" desc="Stored with AES-256-GCM using the server key. Values are never shown again; only a masked hint is listed. Use test accounts only.">
+    <Section title="Test credentials & test data" desc="Name any value the tests need (address.pincode, phone.number, promo.code, admin.password). The AI agent can type each one by its name as {{name}} on any run in this workspace; it sees the names, never the values. Stored with AES-256-GCM; only a masked hint is shown again. Use test values only.">
       <table className="mb-4 w-full text-sm">
         <thead className="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th className="py-1">Name</th><th>Kind</th><th>Hint</th><th /></tr></thead>
         <tbody>
-          {items.map((v) => <tr key={v.id} className="border-t border-line/60"><td className="py-1.5 font-mono text-xs">{v.name}</td><td className="text-slate-400">{v.kind}</td><td className="font-mono text-xs text-slate-400">{v.hint}</td><td className="text-right"><button className="text-xs text-red-300 hover:text-red-200" onClick={() => del(v.id)}>Delete</button></td></tr>)}
+          {items.map((v) => <tr key={v.id} className="border-t border-line/60"><td className="py-1.5 font-mono text-xs">{v.name} <span className="text-slate-500">→ {`{{${v.name}}}`}</span></td><td className="text-slate-400">{v.kind}</td><td className="font-mono text-xs text-slate-400">{v.hint}</td><td className="text-right"><button className="text-xs text-red-300 hover:text-red-200" onClick={() => del(v.id)}>Delete</button></td></tr>)}
           {!items.length && <tr><td colSpan={4} className="py-3 text-slate-500">Nothing stored yet.</td></tr>}
         </tbody>
       </table>
       <form onSubmit={add} className="grid grid-cols-[1fr_130px_1fr_auto] gap-2">
-        <input className="input font-mono" placeholder="name (e.g. staging.username)" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
-        <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{["username", "password", "token", "other"].map((k) => <option key={k}>{k}</option>)}</select>
+        <input className="input font-mono" placeholder="name (e.g. address.pincode)" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
+        <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{([["other", "test data"], ["username", "username"], ["password", "password"], ["token", "token / code"]] as const).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         <input className="input" type={f.kind === "password" || f.kind === "token" ? "password" : "text"} autoComplete="off" placeholder="value" value={f.value} onChange={(e) => setF({ ...f, value: e.target.value })} required />
         <button className="btn-primary">Save</button>
       </form>

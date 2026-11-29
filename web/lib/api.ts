@@ -28,9 +28,11 @@ export type SessionState = "idle" | "clarifying" | "ready" | "queued" | "running
 export interface Message { id: number; role: "ai" | "user" | "system"; body: { text: string; questions?: string[]; ready?: boolean }; created_at: string }
 export interface TestSession { id: string; target_url: string; state: SessionState; intake: { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }; run: RunSummary | null; messages: Message[] }
 export interface NetEntry { id: number; method: string; url: string; status: number; type: string; ms: number; failure?: string; startedAt: string; requestHeaders?: Record<string, string>; requestBody?: string; responseHeaders?: Record<string, string>; responseBody?: string; mime?: string }
-export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; requestId?: number }
+export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; highlighted?: boolean; requestId?: number; source?: "rules" | "ai" }
+export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }
+export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
 export interface Step { text: string; status: "info" | "pass" | "fail" | "warn"; at: string }
-export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string }
+export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport }
 export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null }
 export interface VaultItem { id: string; name: string; kind: "username" | "password" | "token" | "other"; hint: string; created_at: string }
 export interface Member { id: string; email: string; name: string; role: Role; active: boolean; sso: boolean; has_password: boolean }
