@@ -84,7 +84,8 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
             <div className="absolute bottom-3 left-3 right-3 flex items-center gap-3 rounded-md bg-ink/90 px-3 py-2 text-xs text-slate-200">
               <span className={`badge ${run.outcome === "completed" ? "bg-emerald-500/20 text-emerald-300" : "bg-crimson/80 text-white"}`}>{run.outcome.replace("_", " ")}</span>
               <span>{run.pages.length} pages · {run.requests} requests · {run.defects} defects · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
-              {run.har && <a className="ml-auto text-blue-300 hover:text-blue-200" href={`/api/sessions/${session.id}/har`}>Download HAR</a>}
+              {run.defects > 0 && <a className="ml-auto text-blue-300 hover:text-blue-200" href={`/api/sessions/${session.id}/report.pdf`}>PDF report</a>}
+              {run.har && <a className={`${run.defects > 0 ? "" : "ml-auto "}text-blue-300 hover:text-blue-200`} href={`/api/sessions/${session.id}/har`}>Download HAR</a>}
             </div>
           )}
         </div>

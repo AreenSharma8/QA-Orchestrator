@@ -6,7 +6,7 @@ import { shortUrl, type Live } from "./live";
 
 export interface Draft {
   id: string; session_id: string; defect_id: string; summary: string; description: string; priority: string; labels: string[];
-  attach_png: boolean; attach_har: boolean; status: "draft" | "exported" | "failed"; jira_key: string | null; jira_url: string | null; error: string | null; exported_at: string | null;
+  attach_png: boolean; attach_har: boolean; pdf_at?: string | null; status: "draft" | "exported" | "failed"; jira_key: string | null; jira_url: string | null; error: string | null; exported_at: string | null;
 }
 const PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
 const FINAL = ["completed", "defect_detected", "failed"];
@@ -19,6 +19,12 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   const [jira, setJira] = useState<{ configured: boolean; projectKey?: string }>();
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
   const [mode, setMode] = useState<"preview" | "edit">("preview");
+  /** Saves pending edits first, so the PDF has exactly what is on screen. */
+  async function downloadPdf() {
+    if (!cur) return; setBusy(true); setMsg("");
+    try { if (dirty) await save(); window.location.href = `/api/drafts/${cur.id}/pdf`; setTimeout(() => load(), 4000); }
+    catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+  }
   async function analyse() {
     if (!cur) return; setBusy(true); setMsg("");
     try { const d = await api<Draft>(`/drafts/${cur.id}/ai`, { method: "POST" }); setDrafts((x) => x.map((y) => (y.id === d.id ? d : y))); setEdit((e) => ({ ...e, description: d.description })); setMsg("Root cause and fix rewritten by the AI (review them)"); }
@@ -47,7 +53,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="pane-title"><span>3B · Jira Bug Report Draft</span>
+      <div className="pane-title"><span>3B · Bug Report (PDF / Jira)</span>
         {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white">{live.defects.length} defects</span>}
       </div>
       {!session || (!done && !live.defects.length) ? (
@@ -97,11 +103,18 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
         )}
         <div className="space-y-1 border-t border-line p-3">
           {msg && <p className={`text-xs ${/^(Created|Saved|Root cause)/.test(msg) ? "text-emerald-300" : "text-red-300"}`}>{msg}</p>}
-          {!jira?.configured ? <p className="text-xs text-amber-300">Jira is not set up for this workspace. <Link className="underline" href="/settings">Settings → Jira</Link></p> : null}
+          {cur?.pdf_at && <p className="text-[11px] text-slate-500">Saved as PDF {new Date(cur.pdf_at).toLocaleString()}</p>}
           <div className="flex gap-2">
             {cur && cur.status !== "exported" && <button className="btn-ghost" disabled={busy} title="Rewrite sections 7-8 with the AI model" onClick={analyse}>Analyse with AI</button>}
             {dirty && <button className="btn-ghost" disabled={busy} onClick={() => save().then(() => setMsg("Saved")).catch((e) => setMsg(e.message))}>Save draft</button>}
-            <button className="btn-primary flex-1" disabled={busy || !cur || cur.status === "exported" || !jira?.configured} onClick={push}>{busy ? "Pushing…" : cur?.status === "exported" ? `Pushed (${cur.jira_key})` : `Push to Jira${jira?.projectKey ? ` (${jira.projectKey})` : ""}`}</button>
+            <button className="btn-primary flex-1" disabled={busy || !cur} onClick={downloadPdf}>{busy ? "Working…" : "Download PDF report"}</button>
+          </div>
+          <div className="flex items-center gap-2 text-[11px]">
+            {session && <a className="text-blue-300 hover:text-blue-200" href={`/api/sessions/${session.id}/report.pdf`}>All defects of this run (one PDF)</a>}
+            <span className="ml-auto" />
+            {jira?.configured
+              ? <button className="text-slate-400 underline hover:text-slate-200 disabled:opacity-50" disabled={busy || !cur || cur.status === "exported"} onClick={push}>{cur?.status === "exported" ? `In Jira as ${cur.jira_key}` : `Push to Jira${jira?.projectKey ? ` (${jira.projectKey})` : ""}`}</button>
+              : <Link className="text-slate-500 underline" href="/settings">Jira not set up</Link>}
           </div>
         </div>
       </>)}
