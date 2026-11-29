@@ -123,6 +123,33 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean }
+function Jira({ canEdit }: { canEdit: boolean }) {
+  const [v, setV] = useState<JiraView>(); const [f, setF] = useState({ baseUrl: "", email: "", token: "", projectKey: "", issueType: "Bug", labels: "qa-orchestrator" });
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const load = useCallback(() => api<JiraView>("/settings/jira").then((x) => { setV(x); if (x.configured) setF((f) => ({ ...f, baseUrl: x.baseUrl ?? "", email: x.email ?? "", projectKey: x.projectKey ?? "", issueType: x.issueType ?? "Bug", labels: (x.labels ?? []).join(", "), token: "" })); }).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/jira", { method: "PUT", body: { ...f, labels: f.labels.split(",").map((x) => x.trim()).filter(Boolean), token: f.token || undefined } }); setMsg("Saved"); load(); } catch (x) { setErr((x as Error).message); } }
+  async function testIt() { setErr(""); setMsg(""); try { const t = await api<{ user: string; project: string; issueTypeOk: boolean; issueTypes: string[] }>("/settings/jira/test", { method: "POST" }); setMsg(`Connected as ${t.user} to ${t.project}${t.issueTypeOk ? "" : ` — issue type not found (available: ${t.issueTypes.join(", ")})`}`); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Jira" desc="Where bug reports are pushed (Jira Cloud REST API v3). The API token is encrypted and never shown again; it is kept apart from the test data, so the AI agent cannot use it. Admins can change this.">
+      <form onSubmit={save} className="grid grid-cols-2 gap-2">
+        <input className="input" placeholder="https://your-site.atlassian.net" value={f.baseUrl} disabled={!canEdit} onChange={(e) => setF({ ...f, baseUrl: e.target.value })} required />
+        <input className="input" type="email" placeholder="account email" value={f.email} disabled={!canEdit} onChange={(e) => setF({ ...f, email: e.target.value })} required />
+        <input className="input" type="password" autoComplete="off" placeholder={v?.hasToken ? "API token set (leave empty to keep)" : "API token"} value={f.token} disabled={!canEdit} onChange={(e) => setF({ ...f, token: e.target.value })} />
+        <div className="grid grid-cols-2 gap-2">
+          <input className="input font-mono" placeholder="project key (QA)" value={f.projectKey} disabled={!canEdit} onChange={(e) => setF({ ...f, projectKey: e.target.value })} required />
+          <input className="input" placeholder="issue type" value={f.issueType} disabled={!canEdit} onChange={(e) => setF({ ...f, issueType: e.target.value })} />
+        </div>
+        <input className="input col-span-2" placeholder="labels, comma separated" value={f.labels} disabled={!canEdit} onChange={(e) => setF({ ...f, labels: e.target.value })} />
+        {canEdit && <div className="col-span-2 flex gap-2"><button className="btn-primary">Save</button><button type="button" className="btn-ghost" disabled={!v?.configured} onClick={testIt}>Test connection</button></div>}
+      </form>
+      {msg && <p className="mt-2 text-sm text-emerald-300">{msg}</p>}<Err m={err} />
+      <p className="mt-3 text-xs text-slate-500">No Jira yet? Run the mock: <code className="font-mono">npx tsx orchestrator/src/cli.ts mock-jira --port 8090</code> and use http://127.0.0.1:8090, qa-bot@example.test, token mock-jira-token, project QA (needs QA_ALLOW_PRIVATE=1 on the API).</p>
+    </Section>
+  );
+}
+
 function NewWorkspace() {
   const [name, setName] = useState(""); const [err, setErr] = useState("");
   async function create(e: React.FormEvent) { e.preventDefault(); try { await api("/workspaces", { body: { name } }); window.location.reload(); } catch (x) { setErr((x as Error).message); } }
@@ -146,13 +173,9 @@ export default function Settings() {
             <Vault />
             {me && <Members myRole={me.user.role} myId={me.user.id} />}
             {me && <BrowserProfile canEdit={me.user.role !== "member"} />}
+            {me && <Jira canEdit={me.user.role !== "member"} />}
             {me && <Account sso={me.user.sso} />}
             <NewWorkspace />
-            <Section title="Coming next" desc="Planned in the roadmap and not built yet.">
-              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-400">
-                <li>Jira project and field mapping, Push to Jira with screenshot and HAR</li>
-              </ul>
-            </Section>
           </div>
         </main>
       </div>

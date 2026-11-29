@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type TestSession } from "@/lib/api";
 import { PasswordGate, TopBar, useMe } from "@/components/shell";
 import { ChatPane } from "@/components/chat";
-import { JiraPane, NetworkPane, ViewportPane } from "@/components/panes";
+import { NetworkPane, ViewportPane } from "@/components/panes";
+import { JiraPane } from "@/components/jira-pane";
 import { useLive } from "@/components/live";
 
 /** 3-pane workspace: chat intake (25%), live viewport (42%), network + Jira draft (33%). */

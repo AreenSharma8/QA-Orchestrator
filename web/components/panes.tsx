@@ -188,30 +188,4 @@ export function NetworkPane({ session, live }: { session?: TestSession; live: Li
   );
 }
 
-export function JiraPane({ session, live }: { session?: TestSession; live: Live }) {
-  return (
-    <section className="flex min-h-0 flex-1 flex-col">
-      <div className="pane-title"><span>3B · Jira Bug Report Draft</span>{live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white">{live.defects.length} defects</span>}</div>
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
-        {!live.defects.length && <p className="text-slate-500">When a defect is detected it appears here with its screenshot. Jira drafts (summary, steps to reproduce, expected vs actual, PNG + HAR) are written from these in Week 4.</p>}
-        {live.defects.map((d) => (
-          <div key={d.id} className="rounded-md border border-line bg-ink/60 p-2">
-            <div className="flex items-start gap-2">
-              <span className={`badge shrink-0 ${d.kind === "http_5xx" || d.kind === "ui_error" ? "bg-crimson text-white" : d.kind === "expectation_failed" ? "bg-violet-500/30 text-violet-200" : "bg-amber-500/20 text-amber-300"}`}>{d.kind.replace("_", " ")}</span>
-              <span className="text-slate-200">{d.title}</span>
-            </div>
-            <div className="mt-1 flex gap-1.5">
-              {d.source === "ai" && <span className="badge bg-violet-500/20 text-violet-300">AI verdict · review</span>}
-              {d.highlighted && <span className="badge bg-crimson/20 text-red-300">element highlighted</span>}
-            </div>
-            <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{shortUrl(d.url)}</div>
-            {d.screenshot && session && <a href={`/api/sessions/${session.id}/files/${d.screenshot.split("/").pop()}`} target="_blank" rel="noreferrer"><img src={`/api/sessions/${session.id}/files/${d.screenshot.split("/").pop()}`} alt={`Screenshot for ${d.title}`} className="mt-2 max-h-28 rounded border border-line" /></a>}
-          </div>
-        ))}
-      </div>
-      <div className="border-t border-line p-3"><button className="btn-primary w-full" disabled title="Arrives in Week 4">Push to Jira</button></div>
-    </section>
-  );
-}
-
 export type { NetEntry };

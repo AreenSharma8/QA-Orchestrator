@@ -23,7 +23,7 @@ export function StateBadge({ state }: { state: SessionState }) {
 
 export function TopBar({ me, active, onWorkspaceChange }: { me?: Me; active?: { url: string; state: SessionState }; onWorkspaceChange?: () => void }) {
   const path = usePathname();
-  const nav = [["/", "Workspace"], ["/history", "Run history"], ["/settings", "Settings & vault"]];
+  const nav = [["/", "Workspace"], ["/history", "Run history"], ["/exports", "Exported tickets"], ["/settings", "Settings & vault"]];
   async function switchWs(id: string) { await api(`/workspaces/${id}/switch`, { method: "POST" }); onWorkspaceChange ? onWorkspaceChange() : window.location.reload(); }
   async function logout() { await api("/auth/logout", { method: "POST" }); window.location.replace("/login"); }
   return (
