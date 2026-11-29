@@ -25,7 +25,7 @@ export const PROFILES: Profile[] = [
 ];
 export interface RunInput {
   target: string; plan: Plan; outDir: string; profile: Profile;
-  credentials?: { username: string; password: string };
+  credentials?: { username: string; password: string; name?: string };
   data?: TestDatum[];
   isCancelled: () => Promise<boolean>; emit: (e: LiveEvent) => void; deadline: number;
 }
@@ -37,6 +37,9 @@ export interface RunSummary {
 }
 class Cancelled extends Error {}
 const BODY_LIMIT = 64 * 1024;
+/** Site answers that mean "this email has no account" (sign-up allowed) vs "wrong password" (never sign up). */
+const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|not exist|not found|no (such )?(user|account)|user.{0,20}exist|account.{0,20}exist|unknown (user|email)/i;
+const WRONG_PASSWORD = /(wrong|incorrect|invalid) (password|credentials)|password (is )?(wrong|incorrect)/i;
 const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
 const SLOW_MS = Number(process.env.QA_SLOW_PAGE_MS ?? 10_000); // page counts as slow when requests have not settled by then
 const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
@@ -195,6 +198,90 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     };
 
     const phase = (p: "plan" | "act" | "verify" | "report") => inp.emit({ type: "phase", phase: p });
+    // ---------------- login / sign-up helpers ----------------
+    const authSteps: string[] = [];
+    const loginStepsUsed = () => (steps.some((s) => s.text.startsWith("Step 3 ·")) ? 4 : steps.some((s) => s.text.startsWith("Step 2 ·")) ? 3 : 2);
+    /** The site's own answer to a login/sign-up submit: a visible message or the API response's message field. */
+    const authMessage = async (sinceId: number): Promise<string> => {
+      const visible = await page!.evaluate(() => {
+        const sel = '[role="alert"], [aria-live], .Toastify__toast, [class*="toast" i], [class*="error" i], [class*="alert" i], [class*="message" i], [class*="notification" i]';
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+          const r = el.getBoundingClientRect(), t = (el.innerText || "").trim();
+          if (r.width > 4 && r.height > 4 && t && t.length < 200) return t;
+        }
+        return "";
+      }).catch(() => "");
+      const api = [...net].reverse().find((n) => n.id > sinceId && n.method === "POST" && /login|signin|sign-in|register|signup|sign-up|auth|user|account|session/i.test(n.url) && n.responseBody);
+      let apiMsg = "";
+      if (api?.responseBody) { try { const j = JSON.parse(api.responseBody); apiMsg = String(j.message ?? j.error ?? j.msg ?? j.detail ?? "").trim(); } catch { /* not JSON */ } }
+      return scrubText((visible || apiMsg).replace(/\s+/g, " ").slice(0, 200), secrets)!;
+    };
+    const settle = async () => { await page!.waitForTimeout(2500); await page!.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => {}); };
+    const submitIn = async (scope: ReturnType<Page["locator"]>, words: RegExp) => {
+      const btn = scope.locator("button[type=submit], input[type=submit]").first();
+      const named = scope.locator("button, input[type=submit]").filter({ hasText: words }).first();
+      const target = (await named.count()) ? named : btn;
+      if (await target.count()) { lastClicked = await target.elementHandle().catch(() => null); await target.click({ timeout: 10_000 }).catch(() => {}); }
+      else await scope.locator("input[type=password]").last().press("Enter").catch(() => {});
+    };
+    const openLoginForm = async () => {
+      if (await page!.locator("input[type=password]").first().isVisible().catch(() => false) && !(await page!.locator("input[name*=name i]:not([type=email]):not([type=password])").first().isVisible().catch(() => false))) return;
+      const back = page!.getByText(/^\s*(log ?in( here)?|sign ?in( here)?|already have an account\??.*)\s*$/i).first();
+      if (await back.count()) { await back.click({ timeout: 5000 }).catch(() => {}); await page!.waitForTimeout(800); }
+      if (!(await page!.locator("input[type=password]").first().isVisible().catch(() => false))) await open(new URL("/login", target).toString(), "Opened /login");
+    };
+    async function attemptLogin(cred: { username: string; password: string }): Promise<{ ok: boolean; message: string }> {
+      const pw = page!.locator("input[type=password]").first();
+      if (!(await pw.count())) return { ok: false, message: "" };
+      const form = page!.locator("form").filter({ has: pw }).first();
+      const scope = (await form.count()) ? form : page!.locator("body");
+      const user = scope.locator("input[type=email], input[name*=email i], input[autocomplete=username], input[name*=user i], input[type=text]").first();
+      typedSecret = true;
+      await user.fill(cred.username); await pw.fill(cred.password);
+      step("Filled email and password (values hidden)");
+      const before = page!.url(), since = reqId;
+      await submitIn(scope, /^\s*(log ?in|sign ?in|continue|submit)\s*$/i);
+      await settle();
+      const stillForm = await page!.locator("input[type=password]").first().isVisible().catch(() => false);
+      const message = await authMessage(since);
+      return { ok: !stillForm || (page!.url() !== before && !/login|signin/i.test(new URL(page!.url()).pathname)), message };
+    }
+    async function attemptSignup(cred: { username: string; password: string; name?: string }): Promise<{ ok: boolean; signedIn: boolean; message: string }> {
+      const nameField = () => page!.locator("input[name*=name i]:not([name*=user i]):not([type=email]):not([type=password]), input[placeholder*=name i]:not([type=email]):not([type=password])").first();
+      // 1) a "Create account" / "Sign up" switch on the login page, 2) a sign-up link, 3) common sign-up URLs
+      const toggle = page!.getByText(/^\s*(create (an )?account|sign ?up( here| now)?|register( here| now)?|new (user|customer)\??.*)\s*$/i).first();
+      if (await toggle.count()) { await toggle.click({ timeout: 5000 }).catch(() => {}); await page!.waitForTimeout(800); }
+      if (!(await nameField().isVisible().catch(() => false))) {
+        const link = page!.locator("a[href*='register' i], a[href*='signup' i], a[href*='sign-up' i]").first();
+        if (await link.count()) await safeClick(link, "sign-up link").catch(() => {});
+      }
+      for (const p of ["/register", "/signup", "/sign-up"]) {
+        if (await page!.locator("input[type=password]").first().isVisible().catch(() => false)) break;
+        guessing = true; await open(new URL(p, target).toString(), `Tried ${p} (a guess)`); guessing = false;
+      }
+      const pws = page!.locator("input[type=password]");
+      if (!(await pws.count())) return { ok: false, signedIn: false, message: "No sign-up form found" };
+      step("Sign-up form found", "pass");
+      const form = page!.locator("form").filter({ has: pws.first() }).first();
+      const scope = (await form.count()) ? form : page!.locator("body");
+      typedSecret = true;
+      const name = cred.name?.trim() || cred.username.split("@")[0];
+      if (await nameField().isVisible().catch(() => false)) await nameField().fill(name);
+      await scope.locator("input[type=email], input[name*=email i], input[placeholder*=email i]").first().fill(cred.username).catch(() => {});
+      for (let i = 0; i < Math.min(await pws.count(), 2); i++) await pws.nth(i).fill(cred.password).catch(() => {}); // password and confirm-password
+      step(`Filled name${cred.name ? "" : " (from the email, no saved name)"}, email and password (values hidden)`);
+      const before = page!.url(), since = reqId;
+      await submitIn(scope, /^\s*(sign ?up|create( an)? account|register|continue|submit)\s*$/i);
+      await settle();
+      const message = await authMessage(since);
+      const formGone = !(await page!.locator("input[type=password]").first().isVisible().catch(() => false));
+      const failed = /already|exist|invalid|error|fail|required|weak|must|timed? ?out/i.test(message) && !/success|created|welcome|registered successfully/i.test(message);
+      const api = [...net].reverse().find((n) => n.id > since && n.method === "POST" && /register|signup|sign-up|user|account/i.test(n.url));
+      const apiOk = !!api && api.status >= 200 && api.status < 300 && !/"success"\s*:\s*false/.test(api.responseBody ?? "");
+      if (failed && !apiOk) return { ok: false, signedIn: false, message };
+      const ok = apiOk || formGone || page!.url() !== before || /success|created|welcome/i.test(message);
+      return { ok, signedIn: ok && formGone, message };
+    }
     const home = await open(inp.target, "Opened the target");
     if (!home) throw new Error("the target did not load");
     if (home.status() >= 400) await defect({ kind: "http_4xx", title: `Target returned HTTP ${home.status()}`, detail: "" });
@@ -256,19 +343,51 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         step("Login form found", "pass");
         if (!inp.credentials) step("No test account in the plan: login not attempted");
         else {
-          const form = page.locator("form").filter({ has: pw }).first();
-          const scope = (await form.count()) ? form : page.locator("body");
-          const user = scope.locator("input[type=email], input[name*=email i], input[autocomplete=username], input[type=text]").first();
-          typedSecret = true;
-          await user.fill(inp.credentials.username); await pw.fill(inp.credentials.password);
-          step("Filled the test account (values hidden)");
-          const before = page.url();
-          const submit = scope.locator("button[type=submit], input[type=submit], button:has-text('Log in'), button:has-text('Login'), button:has-text('Sign in')").first();
-          if (await submit.count()) await safeClick(submit, "login button"); else await pw.press("Enter");
-          await page.waitForTimeout(2500); await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
-          const stillForm = await page.locator("input[type=password]").isVisible().catch(() => false);
-          if (!stillForm || page.url() !== before) { login = "passed"; step(`Logged in with the test account (now at ${new URL(page.url()).pathname})`, "pass"); }
-          else { login = "failed"; loginGap = true; step("Login with the test account did not succeed", "fail"); await defect({ kind: "check_failed", title: "Login with the test account failed", detail: `Still on ${page.url()} with the password field visible after submitting.` }, true, await pw.elementHandle().catch(() => null)); }
+          const cred = inp.credentials;
+          // ---- Step 1: log in with the saved account ----
+          step("Step 1 · Log in with the saved test account");
+          let r = await attemptLogin(cred);
+          if (r.ok) { login = "passed"; step(`Logged in (now at ${new URL(page.url()).pathname})`, "pass"); }
+          else {
+            const notRegistered = NOT_REGISTERED.test(r.message) && !WRONG_PASSWORD.test(r.message);
+            step(`Login did not succeed${r.message ? `: "${r.message}"` : ""}`, notRegistered && inp.plan.allowSignup ? "info" : "fail");
+            if (notRegistered && inp.plan.allowSignup) {
+              // ---- Step 2: the site says the account does not exist: create it ----
+              step("Step 2 · The account is not registered: creating it on the sign-up page");
+              const su = await attemptSignup(cred);
+              if (!su.ok) {
+                login = "failed";
+                step(`Sign-up did not succeed${su.message ? `: "${su.message}"` : ""}`, "fail");
+                await defect({ kind: "check_failed", title: `Sign-up with the test account failed${su.message ? `: ${su.message.slice(0, 80)}` : ""}`, detail: su.message || `No confirmation after submitting the sign-up form on ${page.url()}.` }, true, await page.locator("form").first().elementHandle().catch(() => null));
+              } else {
+                step(`Account created${su.message ? ` ("${su.message}")` : ""}`, "pass");
+                // ---- Step 3: log in with the same account (unless the site already signed us in) ----
+                if (su.signedIn) {
+                  // Prove the new account works: clear the site's session, then log in with the same details.
+                  step(`The site signed the new account in directly (now at ${new URL(page.url()).pathname}); clearing the session to log in with the same details`);
+                  await context!.clearCookies().catch(() => {});
+                  await page.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage blocked */ } }).catch(() => {});
+                }
+                {
+                  step("Step 3 · Log in with the new account");
+                  await openLoginForm();
+                  r = await attemptLogin(cred);
+                  if (r.ok) { login = "passed"; step(`Logged in with the new account (now at ${new URL(page.url()).pathname})`, "pass"); }
+                  else { login = "failed"; step(`Login after sign-up did not succeed${r.message ? `: "${r.message}"` : ""}`, "fail"); await defect({ kind: "check_failed", title: `Login after sign-up failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`, detail: r.message || `Still on ${page.url()} after submitting.` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null)); }
+                }
+              }
+            } else {
+              login = "failed"; loginGap = !r.message; // a message from the site means the form worked; only a silent failure is worth an AI retry
+              await defect({ kind: "check_failed", title: `Login with the test account failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`,
+                detail: `${r.message ? `The site answered: "${r.message}". ` : ""}Still on ${page.url()} with the password field visible after submitting.${notRegistered && !inp.plan.allowSignup ? " The account seems not to be registered; allow sign-up in the intake to create it." : ""}` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null));
+            }
+          }
+          // ---- Step 4: the home page as a signed-in user ----
+          if (login === "passed") {
+            step(`Step ${loginStepsUsed()} · Home page after login`);
+            await open(inp.target, "Opened the home page");
+            await scrollThrough();
+          }
         }
       }
     }

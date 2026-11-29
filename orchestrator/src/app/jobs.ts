@@ -57,7 +57,7 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   const row = (await db().query("SELECT id, workspace_id, target_url, state, intake FROM app_test_sessions WHERE id=$1", [sid])).rows[0] as { id: string; workspace_id: string; target_url: string; state: string; intake: Intake & { cancel?: boolean } } | undefined;
   if (!row || !["queued", "running"].includes(row.state) || !row.intake.plan) return undefined; // cancelled or already handled
   const plan = row.intake.plan, profile = await workspaceProfile(row.workspace_id);
-  let credentials: { username: string; password: string } | undefined;
+  let credentials: { username: string; password: string; name?: string } | undefined;
   if (plan.credentials) {
     const sec = await revealForRun(row.workspace_id, [plan.credentials.usernameId, plan.credentials.passwordId]);
     const names = (await db().query("SELECT id, name FROM app_vault WHERE id = ANY($1)", [[plan.credentials.usernameId, plan.credentials.passwordId]])).rows as { id: string; name: string }[];
@@ -69,6 +69,11 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   const items = (await db().query("SELECT id, name, kind FROM app_vault WHERE workspace_id=$1", [row.workspace_id])).rows as { id: string; name: string; kind: TestDatum["kind"] }[];
   const plain = await revealForRun(row.workspace_id, items.map((i) => i.id));
   const data: TestDatum[] = items.filter((i) => plain[i.name] !== undefined).map((i) => ({ name: i.name, kind: i.kind, value: plain[i.name] }));
+  if (credentials && plan.credentials) { // "kana.username" -> "kana.name"
+    const userItem = items.find((i) => i.id === plan.credentials!.usernameId), prefix = userItem?.name.replace(/\.[^.]+$/, "");
+    const nm = prefix ? data.find((d) => d.name === `${prefix}.name`) : undefined;
+    if (nm) credentials.name = nm.value;
+  }
   const outDir = path.join(runsDir(), sid);
   fs.rmSync(outDir, { recursive: true, force: true });
   await setState(sid, "running");
