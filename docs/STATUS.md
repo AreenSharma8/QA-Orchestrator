@@ -132,6 +132,30 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - Agent runs against the live site with a test account have not been done (it needs your account in the vault).
 - The agent runner stops at the cart like the fixed runner; checkout stays out of scope.
 
+## Web workspace, Week 4 (2026-11-30)
+
+**Verified (executed):**
+- `orchestrator/test/app-jira.test.ts` against a mock Jira REST v3 (5 tests):
+  - settings are admin-only, need https (or a local URL with `QA_ALLOW_PRIVATE=1`), and the token is encrypted, never returned and not in the AI's test data;
+  - Test connection works;
+  - each defect gets one draft with numbered steps, expected and actual result and environment, and drafts are not duplicated;
+  - members can edit drafts;
+  - push creates the issue with an ADF description and attaches the PNG unchanged and a HAR trimmed to the minute around the defect;
+  - two simultaneous clicks make one ticket;
+  - an exported draft can't be edited or pushed again;
+  - a Jira error (unknown project) is stored on the draft and it can be pushed again;
+  - other workspaces can't see drafts or the export log.
+- Demo in the browser:
+  - Jira set up in Settings against the mock, and Test connection passed;
+  - the earlier real run on foreverfrontend-sigma.vercel.app produced two drafts;
+  - D1 (the on-page database-timeout message) was pushed from the workspace as QA-1;
+  - the mock ticket shows the steps, expected and actual result (traced to `GET /api/product/list` returning HTTP 200 with `success:false` after 12.2 s), the annotated PNG (red banner and box around the toast) and a 3.6 MB HAR (the full run's HAR is 20 MB);
+  - the Exported tickets page lists QA-1.
+
+**Not verified:**
+- No real Jira Cloud site has been used. The client follows the documented REST v3 calls, but field rules differ per project (for example a required component). A push without the priority field is retried once; other required fields would show as a Jira error on the draft.
+- Drafts are written from the run's facts by fixed rules, not by the AI; only AI-verdict defects carry model text (their reason).
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
