@@ -15,6 +15,11 @@ export const pathOf = (u: string) => { try { const x = new URL(u); return x.path
 /** The request a defect is about: its own, or (for an on-page error) the response that carried the same message. */
 export function relatedRequest(d: Defect, net: NetEntry[]): NetEntry | undefined {
   if (d.requestId) return net.find((n) => n.id === d.requestId);
+  // A failed login or sign-up: the POST that the form sent just before the defect was recorded.
+  if (/^(Login|Sign-up)/.test(d.title)) {
+    const t = Date.parse(d.at);
+    return [...net].reverse().find((n) => n.method === "POST" && /login|signin|sign-in|register|signup|sign-up|auth|session|user/i.test(n.url) && Date.parse(n.startedAt) <= t && t - Date.parse(n.startedAt) <= 60_000);
+  }
   if (d.kind === "ui_error" || d.kind === "console_error" || d.kind === "page_error") {
     const needle = d.detail.replace(/^.*?:\s*/, "").slice(0, 40).trim();
     if (needle.length >= 12) return net.find((n) => n.responseBody?.includes(needle)) ?? net.find((n) => n.responseBody?.includes(d.detail.slice(0, 40)));

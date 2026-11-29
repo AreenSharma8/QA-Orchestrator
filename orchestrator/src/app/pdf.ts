@@ -38,10 +38,13 @@ async function printPdf(html: string, file: string, footerLabel: string) {
     const page = await (await browser.newContext()).newPage();
     await page.route("**/*", (r) => (r.request().url().startsWith("data:") ? r.continue() : r.abort())); // nothing leaves the machine while printing
     await page.setContent(html, { waitUntil: "load" });
-    await page.pdf({ path: file, format: "A4", printBackground: true, displayHeaderFooter: true,
+    // Written to a temporary name and renamed when complete: a download running at the same time never sees a half-written file.
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    await page.pdf({ path: tmp, format: "A4", printBackground: true, displayHeaderFooter: true,
       headerTemplate: "<span></span>",
       footerTemplate: `<div style="font:9px Segoe UI,sans-serif;color:#6b778c;width:100%;padding:0 12mm;display:flex;justify-content:space-between"><span>${footerLabel.replace(/[<>&]/g, "")}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
       margin: { top: "14mm", bottom: "16mm", left: "12mm", right: "12mm" } });
+    fs.renameSync(tmp, file);
   } finally { await browser.close().catch(() => {}); }
 }
 

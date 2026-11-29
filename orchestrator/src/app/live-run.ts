@@ -201,20 +201,37 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     // ---------------- login / sign-up helpers ----------------
     const authSteps: string[] = [];
     const loginStepsUsed = () => (steps.some((s) => s.text.startsWith("Step 3 ·")) ? 4 : steps.some((s) => s.text.startsWith("Step 2 ·")) ? 3 : 2);
-    /** The site's own answer to a login/sign-up submit: a visible message or the API response's message field. */
-    const authMessage = async (sinceId: number): Promise<string> => {
-      const visible = await page!.evaluate(() => {
-        const sel = '[role="alert"], [aria-live], .Toastify__toast, [class*="toast" i], [class*="error" i], [class*="alert" i], [class*="message" i], [class*="notification" i]';
-        for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
-          const r = el.getBoundingClientRect(), t = (el.innerText || "").trim();
-          if (r.width > 4 && r.height > 4 && t && t.length < 200) return t;
-        }
-        return "";
-      }).catch(() => "");
-      const api = [...net].reverse().find((n) => n.id > sinceId && n.method === "POST" && /login|signin|sign-in|register|signup|sign-up|auth|user|account|session/i.test(n.url) && n.responseBody);
-      let apiMsg = "";
-      if (api?.responseBody) { try { const j = JSON.parse(api.responseBody); apiMsg = String(j.message ?? j.error ?? j.msg ?? j.detail ?? "").trim(); } catch { /* not JSON */ } }
-      return scrubText((visible || apiMsg).replace(/\s+/g, " ").slice(0, 200), secrets)!;
+    /** Messages on screen right now (toasts, alerts, inline errors). */
+    const visibleMessages = async (): Promise<string[]> => page!.evaluate(() => {
+      const sel = '[role="alert"], [aria-live], .Toastify__toast, [class*="toast" i], [class*="error" i], [class*="alert" i], [class*="message" i], [class*="notification" i]';
+      return Array.from(document.querySelectorAll<HTMLElement>(sel)).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4; })
+        .map((el) => (el.innerText || "").trim().replace(/\s+/g, " ")).filter((t) => t && t.length < 200);
+    }).catch(() => [] as string[]);
+    const AUTH_URL = /login|signin|sign-in|register|signup|sign-up|auth|session|user|account/i;
+    /**
+     * The site's answer to a login/sign-up submit. The auth API's own response wins; on-screen text counts only if it
+     * appeared after submitting (a toast already showing, e.g. from a failed product list, is not the login's answer).
+     */
+    const authAnswer = async (resp: import("playwright").Response | null, before: string[]): Promise<{ message: string; status: number; answered: boolean }> => {
+      let apiMsg = "", status = 0;
+      if (resp) {
+        status = resp.status();
+        const body = await resp.text().catch(() => "");
+        try { const j = JSON.parse(body); apiMsg = String(j.message ?? j.error ?? j.msg ?? j.detail ?? "").trim(); } catch { /* not JSON */ }
+      }
+      await page!.waitForTimeout(600); // let the page render its own message
+      const fresh = (await visibleMessages()).find((t) => !before.includes(t)) ?? "";
+      const message = apiMsg || fresh || (resp ? "" : "The login/sign-up request got no answer within 30 s");
+      return { message: scrubText(message.replace(/\s+/g, " ").slice(0, 200), secrets)!, status, answered: !!resp };
+    };
+    /** Submits and waits up to 30 s for the auth API's response (slow backends are common). */
+    const submitAndWait = async (scope: ReturnType<Page["locator"]>, words: RegExp) => {
+      const before = await visibleMessages();
+      const respP = page!.waitForResponse((r) => r.request().method() === "POST" && AUTH_URL.test(r.url()), { timeout: 30_000 }).catch(() => null);
+      await submitIn(scope, words);
+      const resp = await respP;
+      await settle();
+      return authAnswer(resp, before);
     };
     const settle = async () => { await page!.waitForTimeout(2500); await page!.waitForLoadState("networkidle", { timeout: 12_000 }).catch(() => {}); };
     const submitIn = async (scope: ReturnType<Page["locator"]>, words: RegExp) => {
@@ -239,12 +256,10 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       typedSecret = true;
       await user.fill(cred.username); await pw.fill(cred.password);
       step("Filled email and password (values hidden)");
-      const before = page!.url(), since = reqId;
-      await submitIn(scope, /^\s*(log ?in|sign ?in|continue|submit)\s*$/i);
-      await settle();
+      const before = page!.url();
+      const ans = await submitAndWait(scope, /^\s*(log ?in|sign ?in|continue|submit)\s*$/i);
       const stillForm = await page!.locator("input[type=password]").first().isVisible().catch(() => false);
-      const message = await authMessage(since);
-      return { ok: !stillForm || (page!.url() !== before && !/login|signin/i.test(new URL(page!.url()).pathname)), message };
+      return { ok: !stillForm || (page!.url() !== before && !/login|signin/i.test(new URL(page!.url()).pathname)), message: ans.message };
     }
     async function attemptSignup(cred: { username: string; password: string; name?: string }): Promise<{ ok: boolean; signedIn: boolean; message: string }> {
       const nameField = () => page!.locator("input[name*=name i]:not([name*=user i]):not([type=email]):not([type=password]), input[placeholder*=name i]:not([type=email]):not([type=password])").first();
@@ -271,9 +286,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       for (let i = 0; i < Math.min(await pws.count(), 2); i++) await pws.nth(i).fill(cred.password).catch(() => {}); // password and confirm-password
       step(`Filled name${cred.name ? "" : " (from the email, no saved name)"}, email and password (values hidden)`);
       const before = page!.url(), since = reqId;
-      await submitIn(scope, /^\s*(sign ?up|create( an)? account|register|continue|submit)\s*$/i);
-      await settle();
-      const message = await authMessage(since);
+      const { message } = await submitAndWait(scope, /^\s*(sign ?up|create( an)? account|register|continue|submit)\s*$/i);
       const formGone = !(await page!.locator("input[type=password]").first().isVisible().catch(() => false));
       const failed = /already|exist|invalid|error|fail|required|weak|must|timed? ?out/i.test(message) && !/success|created|welcome|registered successfully/i.test(message);
       const api = [...net].reverse().find((n) => n.id > since && n.method === "POST" && /register|signup|sign-up|user|account/i.test(n.url));

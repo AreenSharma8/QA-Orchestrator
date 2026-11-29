@@ -152,9 +152,11 @@ export function appRouter(): express.Router {
   r.get("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.listDrafts(req.user!.workspaceId, String(req.params.id))); }));
   r.post("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.createDrafts(req.user!.workspaceId, String(req.params.id))); }));
   r.patch("/drafts/:id", A.requireUser(), h(async (req, res) => res.json(await J.updateDraft(req.user!, String(req.params.id), req.body ?? {}))));
+  /** A failed file send answers with a clear error instead of dropping the connection (when nothing was sent yet). */
+  const sendFailed = (res: Response) => (e?: Error) => { if (e && !res.headersSent) res.status(500).json({ error: `could not send the PDF: ${e.message}` }); else if (e) res.end(); };
   // PDF reports (same QA Issue Report format): one defect, or the whole run with a cover page
-  r.get("/drafts/:id/pdf", A.requireUser(), h(async (req, res) => { const { file, name } = await P.draftPdf(req.user!, String(req.params.id)); res.setHeader("content-disposition", `${req.query.inline ? "inline" : "attachment"}; filename="${name}"`); res.type("application/pdf").sendFile(file); }));
-  r.get("/sessions/:id/report.pdf", A.requireUser(), h(async (req, res) => { const { file, name } = await P.runPdf(req.user!, String(req.params.id)); res.setHeader("content-disposition", `${req.query.inline ? "inline" : "attachment"}; filename="${name}"`); res.type("application/pdf").sendFile(file); }));
+  r.get("/drafts/:id/pdf", A.requireUser(), h(async (req, res) => { const { file, name } = await P.draftPdf(req.user!, String(req.params.id)); res.setHeader("content-disposition", `${req.query.inline ? "inline" : "attachment"}; filename="${name}"`); res.type("application/pdf").sendFile(file, sendFailed(res)); }));
+  r.get("/sessions/:id/report.pdf", A.requireUser(), h(async (req, res) => { const { file, name } = await P.runPdf(req.user!, String(req.params.id)); res.setHeader("content-disposition", `${req.query.inline ? "inline" : "attachment"}; filename="${name}"`); res.type("application/pdf").sendFile(file, sendFailed(res)); }));
   r.post("/drafts/:id/ai", A.requireUser(), h(async (req, res) => res.json(await J.aiAnalyseDraft(req.user!, String(req.params.id)))));
   r.post("/drafts/:id/push", A.requireUser(), h(async (req, res) => res.json(await J.pushDraft(req.user!, String(req.params.id)))));
   r.get("/exports", A.requireUser(), h(async (req, res) => res.json(await J.exportsLog(req.user!.workspaceId))));
