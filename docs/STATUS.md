@@ -79,6 +79,21 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - SSO has only been tested against the mock provider, not a real one (Okta, Entra ID, Google).
 - The Network and Jira panes are layout only until Weeks 2 and 4.
 
+## Web workspace, Week 2 (2026-11-29)
+
+**Verified (executed):**
+- `orchestrator/test/app-run.test.ts` (Postgres, a local test shop, headless Chromium): 3 tests pass both with the in-process queue and through BullMQ on Redis. They check the stream (snapshot, frames, navigation, steps, requests, defects, state), sign-in with a vault account, the journey to the cart, the 500 response with its body and request id, the console error, the broken image, defect screenshots and the final page, file-name and workspace checks on downloads, a HAR with payloads but without the test account, cookies or tokens, cancelling a running session, and the browser-profile setting.
+- `orchestrator/test/scrub.test.ts`: 2 tests for removing secrets from text, headers and HAR files.
+- Whole suite: 43 pass, 1 skipped (the older Redis queue test reads `REDIS_URL`), run twice in a row. One earlier full run had the first live-run test fail while two browser test files ran in parallel; it did not reappear in the next three runs.
+- `next build` succeeds.
+- Two live runs against foreverfrontend-sigma.vercel.app from the UI with Redis: frames, requests and steps streamed into the workspace while it ran. Without an account every page redirects to /login. The second run (after fixes) took 80 s and made 388 requests with none failing. It reported 1 defect: the page needs about 13 s for its requests to settle because `GET /api/product/list` on the backend takes about 12 s every time. The 20 MB HAR downloaded and has no unredacted cookie headers.
+- Fixed during the demo: a request whose response arrived but whose body was cut off by a redirect was recorded as status 0 (now keeps the real status); links that redirect to an already-checked page were re-scrolled (now skipped); the UI could miss the switch to "running" (the stream's first message now refreshes it).
+
+**Not built or not verified yet:**
+- The live runner stops at the cart; checkout, address and Cash on Delivery ordering are not automated in the web runner (the CLI journey still does it, opt-in).
+- The journey uses common selectors (product links, size buttons, "Add to cart"); sites that name these differently are reported as "not found", not as defects. The Week 3 agent is meant to handle these.
+- No logged-in live run against the real site yet (it needs your test account in the vault).
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.

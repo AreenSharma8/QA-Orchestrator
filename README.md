@@ -119,13 +119,16 @@ Without `DATABASE_URL` history is a local JSON file store (`data/history`); with
 
 ## Web workspace
 
-A browser UI for the same engine, built in the order of the product blueprint's 4-week roadmap. **Week 1 is done:** sign-in, workspaces, roles, single sign-on, the encrypted credential vault and the conversational intake in a 3-pane workspace. Runs started from the UI are queued; the worker that executes them, the live browser stream and the network inspector arrive in Week 2.
+A browser UI for the same engine, built in the order of the product blueprint's 4-week roadmap. **Weeks 1 and 2 are done:** sign-in, workspaces, roles, single sign-on, the encrypted credential vault and the conversational intake (Week 1); a BullMQ run worker, the live browser stream, HAR capture with payloads and the network inspector (Week 2).
 
 ```powershell
-docker compose up -d postgres
+docker compose up -d postgres redis
 $env:DATABASE_URL = "postgres://postgres:qa_local_only@127.0.0.1:15432/qa"
+$env:REDIS_URL = "redis://127.0.0.1:6379"   # optional: without it runs use an in-process queue
 $env:APP_ORIGIN = "http://localhost:3000"
-npm run serve -- --port 8080   # API; also needs QA_VAULT_KEY (put it in .env, see .env.example)
+npm run serve -- --port 8080   # API + run worker; also needs QA_VAULT_KEY (put it in .env, see .env.example)
+# optional: run the worker separately (set QA_WEB_WORKER=0 on serve)
+# npx tsx orchestrator/src/cli.ts worker
 npm run web:dev                # UI on http://localhost:3000
 ```
 
@@ -139,9 +142,15 @@ The first visit creates the owner account and the first workspace.
 | **Vault** | Test credentials are encrypted with AES-256-GCM (`QA_VAULT_KEY`, bound to workspace and name). The UI and API only ever show a masked hint. |
 | **Conversational intake** | Paste a URL; the server loads it once (SSRF-safe: private addresses blocked, DNS checked, redirects re-checked), reports what it found (login, sign-up, cart, checkout, payment scripts, client-rendered app), and asks 2-4 questions plus an authorization confirmation: which flows, which test account, whether a Cash on Delivery order may be placed, and anything specific to check. The questions come from fixed rules, not from a model. Credentials typed in the chat go straight into the vault. |
 | **Workspace layout** | 12-column grid: chat and live checklist (25%), browser viewport with the Intake → Plan → Act → Verify → Report stages (42%), network inspector and Jira draft (33%). Panes scroll independently; built for 1280 px and wider. |
-| **Run history, settings** | Every session per workspace; vault, members and roles, password change, new workspace. |
+| **Run queue** | Start puts the session on a BullMQ queue in Redis (two attempts for runner start-up failures, 15-minute hard limit, one run at a time by default). Cancel stops a run between steps. Without Redis an in-process queue is used. |
+| **Live run** | Headless Chromium follows the confirmed plan: opens the site, scrolls each page, checks images, visits up to four site links (skipping ones that redirect to a page already checked), finds the login form and signs in with the vault account, then product → size → Add to cart → cart. It stops at the cart, never clicks anything that looks irreversible (place order, pay, delete), and never leaves the target site. |
+| **Live viewport** | Browser frames streamed from the Chrome DevTools Protocol screencast over server-sent events (~8 frames/s), with the current URL, a step log, a red "Screenshot captured" callout when a defect appears, and a run summary. |
+| **Network inspector** | Every request as it happens: method, path, status, time; filters All / Fetch-XHR / Errors; 5xx in red. Bodies stay collapsed until a row is clicked; the first server error opens by itself and shows its response body, payload and headers. |
+| **HAR and evidence** | A full HAR with request and response bodies for each run (Download HAR), defect screenshots, and the final page. Cookies, auth headers, test-account values and token-like JSON fields are removed before anything is stored or streamed. |
+| **Defects** | HTTP 5xx, 4xx on pages and API calls (401 excluded), failed requests, console errors, uncaught exceptions, broken images, a failed login with the test account, a cart with no total, and slow pages (network not settled within 10 s, naming the slowest request). |
+| **Run history, settings** | Every session per workspace; vault, members and roles, password change, new workspace, and the browser/viewport profile (desktop, laptop, tablet, mobile). |
 
-Roadmap still to build: Week 2 BullMQ worker, live browser stream (CDP screencast) and HAR capture with the network inspector; Week 3 the local Ollama agent loop and annotated error screenshots; Week 4 Jira drafts, a mock Jira REST v3 server, Push to Jira with PNG and HAR, and the exported-tickets log.
+Roadmap still to build: Week 3 the local Ollama agent loop and annotated error screenshots; Week 4 Jira drafts, a mock Jira REST v3 server, Push to Jira with PNG and HAR, and the exported-tickets log.
 
 ## API
 
