@@ -172,7 +172,7 @@ test("intake: probe -> targeted questions -> answers (credentials into vault) ->
   const p = s.json.intake.probe;
   assert.equal(p.status, 200); assert.equal(p.title, "Test Shop");
   assert.ok(p.hasLogin && p.hasSignup && p.hasCart && p.hasCheckout); assert.deepEqual(p.payments, ["razorpay"]);
-  assert.deepEqual(s.json.intake.questions.map((q: { id: string }) => q.id), ["authorized", "flows", "credentials", "placeOrder", "expected"]);
+  assert.deepEqual(s.json.intake.questions.map((q: { id: string }) => q.id), ["authorized", "flows", "credentials", "signup", "placeOrder", "expected"]);
   const id = s.json.id;
   assert.equal((await member.post(`/sessions/${id}/start`)).status, 409, "cannot start before answering");
   assert.equal((await member.post(`/sessions/${id}/answers`, { answers: { authorized: false } })).status, 400);
