@@ -104,6 +104,25 @@ function Account({ sso }: { sso: boolean }) {
   );
 }
 
+function BrowserProfile({ canEdit }: { canEdit: boolean }) {
+  const [data, setData] = useState<{ profile: string; profiles: { name: string; width: number; height: number; mobile: boolean }[] }>(); const [err, setErr] = useState("");
+  useEffect(() => { api<typeof data>("/settings/browser").then(setData).catch((e) => setErr(e.message)); }, []);
+  async function pick(profile: string) { setErr(""); try { await api("/settings/browser", { method: "PUT", body: { profile } }); setData((d) => d && { ...d, profile }); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Browser / viewport profile" desc="The viewport every run in this workspace uses. Admins can change it.">
+      <div className="flex flex-wrap gap-2">
+        {data?.profiles.map((p) => (
+          <label key={p.name} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${data.profile === p.name ? "border-brand bg-brand/10 text-slate-100" : "border-line text-slate-400"}`}>
+            <input type="radio" name="profile" checked={data.profile === p.name} disabled={!canEdit} onChange={() => pick(p.name)} />
+            <span className="capitalize">{p.name}</span><span className="font-mono text-xs text-slate-500">{p.width}×{p.height}</span>
+          </label>
+        ))}
+      </div>
+      <Err m={err} />
+    </Section>
+  );
+}
+
 function NewWorkspace() {
   const [name, setName] = useState(""); const [err, setErr] = useState("");
   async function create(e: React.FormEvent) { e.preventDefault(); try { await api("/workspaces", { body: { name } }); window.location.reload(); } catch (x) { setErr((x as Error).message); } }
@@ -126,11 +145,11 @@ export default function Settings() {
             <h1 className="text-lg font-semibold text-slate-100">Settings &amp; vault</h1>
             <Vault />
             {me && <Members myRole={me.user.role} myId={me.user.id} />}
+            {me && <BrowserProfile canEdit={me.user.role !== "member"} />}
             {me && <Account sso={me.user.sso} />}
             <NewWorkspace />
             <Section title="Coming next" desc="Planned in the roadmap and not built yet.">
               <ul className="list-disc space-y-1 pl-5 text-sm text-slate-400">
-                <li>Browser and viewport profiles (live run worker)</li>
                 <li>Jira project and field mapping, Push to Jira with screenshot and HAR</li>
               </ul>
             </Section>

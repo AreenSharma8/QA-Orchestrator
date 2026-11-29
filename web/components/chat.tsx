@@ -119,6 +119,7 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
               </div>
             </div>
           ))}
+          {(session.state === "queued" || session.state === "running") && <button className="btn-danger w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/cancel`, { method: "POST" }))}>Cancel run</button>}
           {session.state === "ready" && <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/start`, { method: "POST" }))}>Start run</button>}
           {err && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />

@@ -1,9 +1,10 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type TestSession } from "@/lib/api";
 import { PasswordGate, TopBar, useMe } from "@/components/shell";
 import { ChatPane } from "@/components/chat";
 import { JiraPane, NetworkPane, ViewportPane } from "@/components/panes";
+import { useLive } from "@/components/live";
 
 /** 3-pane workspace: chat intake (25%), live viewport (42%), network + Jira draft (33%). */
 export default function Workspace() {
@@ -20,12 +21,9 @@ export default function Workspace() {
     const id = new URLSearchParams(window.location.search).get("s");
     if (id && me) api<TestSession>(`/sessions/${id}`).then(setSession).catch(() => select(undefined));
   }, [me, select]);
-  // Poll while a run is in flight (the live stream replaces this when the worker lands).
-  useEffect(() => {
-    if (!session || !["queued", "running"].includes(session.state)) return;
-    const t = setInterval(() => api<TestSession>(`/sessions/${session.id}`).then(setSession).catch(() => {}), 3000);
-    return () => clearInterval(t);
-  }, [session]);
+  const sidRef = useRef<string | undefined>(undefined); sidRef.current = session?.id;
+  const refresh = useCallback(() => { const id = sidRef.current; if (id) api<TestSession>(`/sessions/${id}`).then((s) => { if (sidRef.current === s.id) setSession(s); }).catch(() => {}); }, []);
+  const live = useLive(session, refresh); // state changes from the stream re-fetch the session (messages, run summary)
 
   return (
     <PasswordGate me={me}>
@@ -33,8 +31,8 @@ export default function Workspace() {
         <TopBar me={me} active={session ? { url: session.target_url, state: session.state } : undefined} onWorkspaceChange={() => { select(undefined); window.location.reload(); }} />
         <main className="grid min-h-0 flex-1 grid-cols-12">
           <div className="col-span-3 flex min-h-0 flex-col"><ChatPane session={session} onSession={select} onNew={() => select(undefined)} /></div>
-          <div className="col-span-5 flex min-h-0 flex-col"><ViewportPane session={session} /></div>
-          <div className="col-span-4 flex min-h-0 flex-col"><NetworkPane /><JiraPane /></div>
+          <div className="col-span-5 flex min-h-0 flex-col"><ViewportPane session={session} live={live} /></div>
+          <div className="col-span-4 flex min-h-0 flex-col"><NetworkPane session={session} live={live} /><JiraPane session={session} live={live} /></div>
         </main>
       </div>
     </PasswordGate>
