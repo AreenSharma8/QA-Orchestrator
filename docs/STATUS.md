@@ -66,6 +66,19 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - Logged-in discovery, the shop flow and the journey on the live site need the owner's test account and have not been run there. Login on the live site currently fails because its backend database times out.
 - Place order on a live site is opt-in (`--allow-place-order`, Cash on Delivery only) and has never been run against the live site.
 
+## Web workspace, Week 1 (2026-11-29)
+
+**Verified (executed):**
+- `orchestrator/test/app.test.ts` against PostgreSQL (`TEST_DATABASE_URL`): 7 tests pass. They cover owner bootstrap (once only, strong password, CSRF header and Origin required), sign-in and sign-out, wrong password, roles (temporary password must be changed, admins cannot create owners, members cannot manage people, the last owner cannot step down), single sign-on against a mock OIDC provider (PKCE, ID token verified via JWKS; strangers, unverified emails, replayed state, wrong nonce and wrong audience refused), the vault (ciphertext at rest, masked API output, decryption fails if the row is renamed, separate per workspace) and the intake (private addresses blocked, probe findings, the five questions, credentials saved only to the vault, ready, queued, plan frozen once queued, audit entries).
+- The rest of the suite is unchanged: 31 pass; Redis and the web-app tests skip without their URLs.
+- `next build` succeeds. Uses Next.js 16 instead of 15: Next 15 bundles a PostCSS version with a high-severity advisory; `npm audit` is clean with 16.
+- Demo in the browser (1440 × 900): owner account created, intake against foreverfrontend-sigma.vercel.app (one GET: HTTP 200, 435 ms, client-rendered, Razorpay script found), questions answered, plan shown, run queued, run history and settings pages shown. Only console errors were the expected 401s before sign-in.
+
+**Not built or not verified yet:**
+- Queued sessions are not executed yet (the worker is Week 2).
+- SSO has only been tested against the mock provider, not a real one (Okta, Entra ID, Google).
+- The Network and Jira panes are layout only until Weeks 2 and 4.
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.

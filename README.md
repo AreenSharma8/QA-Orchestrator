@@ -52,8 +52,10 @@ Fixed defects become *resolved*; the ones that were not fixed stay open.
 | `orchestrator/src/runners/` | Playwright, API, static, security, project-script runners and the tester panel |
 | `orchestrator/src/discovery/` | Website discovery: crawl, page inventory, form/validation states, shop flow, safety guard |
 | `orchestrator/src/catalog/` | Test-case catalog: structure hash, deterministic generator, store/diff/approve, outcomes and the deterministic score |
+| `orchestrator/src/app/` | Web-app API: accounts, roles, workspaces, OIDC single sign-on, encrypted vault, conversational intake |
+| `web/` | Next.js workspace UI: 3-pane workspace, run history, settings and vault |
 | `ai/agent.py` | Optional LLM tool-calling agent (plan selection and evidence-bound summary) |
-| `db/schema.sql` | PostgreSQL + pgvector schema |
+| `db/schema.sql`, `db/app.sql` | PostgreSQL + pgvector schema (runs, defects, catalogs) and web-app tables |
 | `docker/`, `docker-compose.yml` | Non-root runner image; Postgres (pgvector) and Redis |
 | `.github/workflows/qa.yml` | PR/commit workflow: typecheck, tests, QA run at the exact SHA, evidence assertions, artifact upload |
 | `demo-app/` | Seeded-bug demo target |
@@ -115,6 +117,32 @@ $env:REDIS_URL    = "redis://127.0.0.1:6379"
 
 Without `DATABASE_URL` history is a local JSON file store (`data/history`); without `REDIS_URL` the API uses an in-process queue. Retrieval combines exact fingerprint matching with cosine similarity over a **feature-hashing embedding**, which is a placeholder: replace `embed()` in `orchestrator/src/memory.ts` with a real embedding model and change `vector(128)` to match. Similarity is a retrieval signal, not proof of the same defect.
 
+## Web workspace
+
+A browser UI for the same engine, built in the order of the product blueprint's 4-week roadmap. **Week 1 is done:** sign-in, workspaces, roles, single sign-on, the encrypted credential vault and the conversational intake in a 3-pane workspace. Runs started from the UI are queued; the worker that executes them, the live browser stream and the network inspector arrive in Week 2.
+
+```powershell
+docker compose up -d postgres
+$env:DATABASE_URL = "postgres://postgres:qa_local_only@127.0.0.1:15432/qa"
+$env:APP_ORIGIN = "http://localhost:3000"
+npm run serve -- --port 8080   # API; also needs QA_VAULT_KEY (put it in .env, see .env.example)
+npm run web:dev                # UI on http://localhost:3000
+```
+
+The first visit creates the owner account and the first workspace.
+
+| Area | What it does |
+|---|---|
+| **Accounts and roles** | Owner, admin and member per workspace. Passwords are hashed with scrypt; the session cookie is HttpOnly and SameSite=Lax and only its SHA-256 is stored. Every state-changing call needs a custom CSRF header and a matching Origin. Failed sign-ins are throttled. Admins invite people with a temporary password (changed at first sign-in) or as SSO-only. |
+| **Single sign-on** | OpenID Connect authorization code flow with PKCE, state and nonce; the ID token is verified against the provider's JWKS (issuer, audience, expiry). Only invited people can sign in, and only with a provider-verified email. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`; tested against a mock provider. |
+| **Workspaces** | Members, vault and sessions are separate per workspace; switching is checked against membership. |
+| **Vault** | Test credentials are encrypted with AES-256-GCM (`QA_VAULT_KEY`, bound to workspace and name). The UI and API only ever show a masked hint. |
+| **Conversational intake** | Paste a URL; the server loads it once (SSRF-safe: private addresses blocked, DNS checked, redirects re-checked), reports what it found (login, sign-up, cart, checkout, payment scripts, client-rendered app), and asks 2-4 questions plus an authorization confirmation: which flows, which test account, whether a Cash on Delivery order may be placed, and anything specific to check. The questions come from fixed rules, not from a model. Credentials typed in the chat go straight into the vault. |
+| **Workspace layout** | 12-column grid: chat and live checklist (25%), browser viewport with the Intake → Plan → Act → Verify → Report stages (42%), network inspector and Jira draft (33%). Panes scroll independently; built for 1280 px and wider. |
+| **Run history, settings** | Every session per workspace; vault, members and roles, password change, new workspace. |
+
+Roadmap still to build: Week 2 BullMQ worker, live browser stream (CDP screencast) and HAR capture with the network inspector; Week 3 the local Ollama agent loop and annotated error screenshots; Week 4 Jira drafts, a mock Jira REST v3 server, Push to Jira with PNG and HAR, and the exported-tickets log.
+
 ## API
 
 ```powershell
@@ -122,7 +150,7 @@ $env:QA_API_KEY = "<16+ characters>"; $env:QA_WORKSPACES = "$PWD\workspaces"
 npm run serve -- --port 8080
 ```
 
-`POST /runs` (Bearer key; body: `project, config, repo, scope{allowedHosts, authorizedBy}`) returns `202 {job_id}`; `GET /runs/:job`; `GET /projects/:p/defects`; `GET /artifacts/:run/...`. Docker isolation is required unless `QA_ALLOW_LOCAL_ISOLATION=1`; private-host scope needs `QA_ALLOW_PRIVATE=1` on the server.
+The web app's API lives under `/api` (cookie sessions) and is turned on when `DATABASE_URL` is set; the machine API below is turned on when `QA_API_KEY` is set. `POST /runs` (Bearer key; body: `project, config, repo, scope{allowedHosts, authorizedBy}`) returns `202 {job_id}`; `GET /runs/:job`; `GET /projects/:p/defects`; `GET /artifacts/:run/...`. Docker isolation is required unless `QA_ALLOW_LOCAL_ISOLATION=1`; private-host scope needs `QA_ALLOW_PRIVATE=1` on the server.
 
 ## Testing your own website
 
