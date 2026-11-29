@@ -109,3 +109,5 @@ CREATE TABLE IF NOT EXISTS app_drafts (
 -- Report format v2: a readable issue ID per workspace (QA-<year>-<0000>) and the root-cause analysis used in the report.
 ALTER TABLE app_drafts ADD COLUMN IF NOT EXISTS issue_no integer;
 ALTER TABLE app_drafts ADD COLUMN IF NOT EXISTS rca jsonb;
+-- PDF reports: when a draft was last saved as a PDF (the PDF itself is kept in the run folder).
+ALTER TABLE app_drafts ADD COLUMN IF NOT EXISTS pdf_at timestamptz;

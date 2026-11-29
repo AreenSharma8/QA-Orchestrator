@@ -55,7 +55,8 @@ function harView(a: ReportAttachment) {
     </tbody></table><p class="hint">Failing and slowest requests shown. Open the file in Chrome DevTools → Network → Import HAR for the full recording.</p></div>`;
 }
 
-export function reportHtml(i: ReportIssue, homeUrl = "/"): string {
+/** The QA Issue Report card plus the console/HAR panels, shared by the ticket page and the PDF. */
+function reportCard(i: ReportIssue, pdf: boolean) {
   const doc = (i.description ?? { content: [] }) as Node;
   const nodes = doc.content ?? [];
   let issueId = "", out = "", section = "", sub = "";
@@ -80,9 +81,12 @@ export function reportHtml(i: ReportIssue, homeUrl = "/"): string {
   const pr = (i.priority ?? "Medium").toLowerCase();
   const others = i.attachments.filter((a) => !a.mimeType.startsWith("image/"));
   const extra = others.map((a) => (/\.log$|text\/plain/.test(a.filename + a.mimeType) ? consoleView(a) : /\.har$/.test(a.filename) ? harView(a) : `<div class="panel"><div class="ph">${esc(a.filename)} <span>${kb(a.size)}</span><a href="${a.url}" download>Download</a></div></div>`)).join("");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(i.key)} · ${esc(i.summary)}</title>
-<style>
-:root{--bg:#f4f5f7;--ink:#172b4d;--mut:#5e6c84;--line:#dfe1e6;--card:#0f172a;--card2:#1e293b;--cline:#334155;--ctext:#e2e8f0;--cmut:#94a3b8;--brand:#2563eb;--red:#ef4444}
+  const id = issueId || i.key;
+  const card = `<div class="card"><div class="hd"><div><b>QA Issue Report</b><small>Issue ID: ${esc(id)}${pdf ? "" : ` · Jira ${esc(i.key)}`}</small></div><span class="pill ${esc(pr)}">${esc(i.priority ?? "Medium")}</span></div>${out}</div>`;
+  return { id, card, extra };
+}
+
+const REPORT_CSS = `:root{--bg:#f4f5f7;--ink:#172b4d;--mut:#5e6c84;--line:#dfe1e6;--card:#0f172a;--card2:#1e293b;--cline:#334155;--ctext:#e2e8f0;--cmut:#94a3b8;--brand:#2563eb;--red:#ef4444}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
 a{color:var(--brand)}code,pre,.u{font-family:"JetBrains Mono",Consolas,monospace}
 .top{background:#fff;border-bottom:1px solid var(--line);padding:10px 28px;font-size:13px;color:var(--mut)}.top a{text-decoration:none}
@@ -119,12 +123,33 @@ aside dt{color:var(--mut);font-size:12px;margin-top:10px}aside dt:first-child{ma
 .lab{display:inline-block;background:#e9f2ff;color:#0c66e4;border-radius:4px;padding:1px 7px;margin:2px 4px 0 0;font-size:12px;font-weight:600}
 .att{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px solid #f0f1f3}.att:last-child{border:0}
 @media (max-width:900px){.wrap{grid-template-columns:1fr}.gallery{grid-template-columns:1fr}}
-@media print{.top,aside{display:none}.wrap{display:block}.card{box-shadow:none}}
-</style>
+@media print{.top,aside{display:none}.wrap{display:block}.card{box-shadow:none}}`;
+
+/** Extra rules for the PDF: A4 pages, white paper, screenshots full width so their text stays readable, no buttons. */
+const PDF_CSS = `@page{size:A4;margin:14mm 12mm 16mm}
+body{background:#fff;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.doc{padding:0}.report{break-before:page}.report:first-of-type{break-before:auto}
+h1{font-size:18px;margin:0 0 6px}.meta{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--mut);font-size:11px;margin:0 0 12px}.meta b{color:var(--ink);font-weight:600}
+.card{box-shadow:none;border-radius:10px;padding:16px 18px}h3{break-after:avoid}.ev,pre,li{break-inside:avoid}
+.gallery{grid-template-columns:1fr;gap:10px}figure{break-inside:avoid}figure img{height:auto;max-height:520px;object-fit:contain;background:#020617}
+.panel{break-inside:avoid;margin-top:12px}.ph a{display:none}.console{max-height:none;overflow:visible}
+table.har .u{max-width:360px;white-space:normal;word-break:break-all}
+.cover{min-height:240mm;display:flex;flex-direction:column}.cover .brand{display:flex;align-items:center;gap:10px;color:var(--mut);font-weight:600}
+.cover .logo{width:34px;height:34px;border-radius:8px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+.cover h1{font-size:28px;margin:28mm 0 4px}.cover .sub{color:var(--mut);font-size:13px;margin-bottom:14mm}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:10mm}.kpi{border:1px solid var(--line);border-radius:10px;padding:10px 12px}.kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:11px}
+table.idx{width:100%;border-collapse:collapse}table.idx th{text-align:left;font-size:11px;color:var(--mut);border-bottom:1px solid var(--line);padding:6px 8px}table.idx td{border-bottom:1px solid #f0f1f3;padding:7px 8px;vertical-align:top}
+.dot{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}.dot.high,.dot.highest{background:#fee2e2;color:#b91c1c}.dot.medium{background:#fef3c7;color:#92400e}.dot.low,.dot.lowest{background:#dcfce7;color:#166534}
+.note{margin-top:auto;color:var(--mut);font-size:10.5px;border-top:1px solid var(--line);padding-top:8px}`;
+
+export function reportHtml(i: ReportIssue, homeUrl = "/"): string {
+  const { card, extra } = reportCard(i, false);
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(i.key)} · ${esc(i.summary)}</title>
+<style>${REPORT_CSS}</style>
 <div class="top"><a href="${esc(homeUrl)}">Mock Jira</a> / ${esc(i.project)} / <b>${esc(i.key)}</b></div>
 <div class="wrap"><main>
   <h1>${esc(i.summary)}</h1>
-  <div class="card"><div class="hd"><div><b>QA Issue Report</b><small>Issue ID: ${esc(issueId || i.key)} · Jira ${esc(i.key)}</small></div><span class="pill ${esc(pr)}">${esc(i.priority ?? "Medium")}</span></div>${out}</div>
+  ${card}
   ${extra}
 </main>
 <aside>
@@ -135,4 +160,24 @@ aside dt{color:var(--mut);font-size:12px;margin-top:10px}aside dt:first-child{ma
   </dl></div>
   <div class="box"><b>Attachments (${i.attachments.length})</b>${i.attachments.map((a) => `<div class="att"><a href="${a.url}" target="_blank" rel="noreferrer">${esc(a.filename)}</a><span>${kb(a.size)}</span></div>`).join("")}</div>
 </aside></div></html>`;
+}
+
+export interface PdfCover { title: string; target: string; runId: string; startedAt?: string; browser?: string; environment?: string; requests?: number; pages?: number; durationMs?: number }
+/** A printable document: an optional cover page with the issue list, then one QA Issue Report per page group. Images must be data: URLs. */
+export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover): string {
+  const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
+  const coverHtml = cover ? `<div class="cover">
+    <div class="brand"><span class="logo">QA</span>AI QA Orchestrator</div>
+    <h1>${esc(cover.title)}</h1><div class="sub">${esc(cover.target)} · run ${esc(cover.runId)}${cover.startedAt ? ` · ${esc(cover.startedAt.replace("T", " ").slice(0, 19))} UTC` : ""}</div>
+    <div class="kpis"><div class="kpi"><b>${reports.length}</b><span>issues reported</span></div><div class="kpi"><b>${reports.filter((r) => /high/i.test(r.priority ?? "")).length}</b><span>high priority</span></div>
+      <div class="kpi"><b>${cover.requests ?? "-"}</b><span>requests checked</span></div><div class="kpi"><b>${cover.durationMs ? `${Math.round(cover.durationMs / 1000)} s` : "-"}</b><span>run time</span></div></div>
+    <table class="idx"><thead><tr><th>Issue ID</th><th>Summary</th><th>Priority</th></tr></thead><tbody>
+      ${parts.map((p) => `<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.i.summary.replace(/^\[[^\]]+\]\s*/, ""))}</td><td><span class="dot ${esc((p.i.priority ?? "medium").toLowerCase())}">${esc(p.i.priority ?? "Medium")}</span></td></tr>`).join("")}
+    </tbody></table>
+    <div class="note">Environment: ${esc(cover.environment ?? "-")} · Browser: ${esc(cover.browser ?? "-")}. Screenshots are real captures; the Console and Network views are drawn from data captured during the run. Root-cause analysis is a hypothesis from the evidence; review it before acting.</div>
+  </div>` : "";
+  const body = parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
+    <div class="meta"><span>Type <b>${esc(p.i.type)}</b></span><span>Priority <b>${esc(p.i.priority ?? "-")}</b></span><span>Labels <b>${esc(p.i.labels.join(", ") || "-")}</b></span><span>Reported <b>${esc(p.i.created.replace("T", " ").slice(0, 19))} UTC</b></span></div>
+    ${p.card}${p.extra}</div>`).join("");
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}</style><div class="doc">${coverHtml}${body}</div></html>`;
 }

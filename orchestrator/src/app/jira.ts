@@ -297,7 +297,7 @@ export function toAdf(text: string) {
   return { type: "doc", version: 1, content };
 }
 /** A HAR cut to the minute around the defect, so the attachment stays small and on topic. */
-function harAround(dir: string, at: string): Buffer | undefined {
+export function harAround(dir: string, at: string): Buffer | undefined {
   const full = readJson<{ log: { entries: { startedDateTime: string }[] } } | null>(path.join(dir, "network.har"), null);
   if (!full) return undefined;
   const t = Date.parse(at);
