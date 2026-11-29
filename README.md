@@ -119,7 +119,7 @@ Without `DATABASE_URL` history is a local JSON file store (`data/history`); with
 
 ## Web workspace
 
-A browser UI for the same engine, built in the order of the product blueprint's 4-week roadmap. **Weeks 1 and 2 are done:** sign-in, workspaces, roles, single sign-on, the encrypted credential vault and the conversational intake (Week 1); a BullMQ run worker, the live browser stream, HAR capture with payloads and the network inspector (Week 2).
+A browser UI for the same engine, built in the order of the product blueprint's 4-week roadmap. **Weeks 1 to 3 are done:** sign-in, workspaces, roles, single sign-on, the encrypted credential vault and the conversational intake (Week 1); a BullMQ run worker, the live browser stream, HAR capture with payloads and the network inspector (Week 2); the guarded AI agent loop on a local vision model and annotated error screenshots (Week 3).
 
 ```powershell
 docker compose up -d postgres redis
@@ -148,9 +148,13 @@ The first visit creates the owner account and the first workspace.
 | **Network inspector** | Every request as it happens: method, path, status, time; filters All / Fetch-XHR / Errors; 5xx in red. Bodies stay collapsed until a row is clicked; the first server error opens by itself and shows its response body, payload and headers. |
 | **HAR and evidence** | A full HAR with request and response bodies for each run (Download HAR), defect screenshots, and the final page. Cookies, auth headers, test-account values and token-like JSON fields are removed before anything is stored or streamed. |
 | **Defects** | HTTP 5xx, 4xx on pages and API calls (401 excluded), failed requests, console errors, uncaught exceptions, broken images, a failed login with the test account, a cart with no total, and slow pages (network not settled within 10 s, naming the slowest request). |
+| **AI agent (Plan → Act → Verify → Report)** | A local vision model (default Ollama `qwen3.5:4b`, any OpenAI-compatible provider via `QA_LLM_*`) sees the page as a numbered element list plus a screenshot. **Plan:** it proposes up to 3 extra checks that can be confirmed by looking, without buying or submitting anything. **Act:** where the fixed rules found no login form or no product / Add to cart button, it tries the same goal its own way; its "done" only counts when a fixed check agrees (password field gone; cart with a total). **Verify:** your expectation from the intake and the planned checks get a pass/fail/unclear verdict; a fail becomes a defect marked "AI verdict, review" with the element highlighted. **Report:** a short summary written by the model, replaced by a rules-based one if it fails the guardrails. |
+| **Agent guardrails** | Only click / fill / scroll / goto / done / verdict / give-up, each checked before it runs: no clicks on anything irreversible (place order, pay, delete) or off-site links, `goto` only on the same site, test accounts only through `{{username}}` / `{{password}}` placeholders (the real values are removed from every prompt), password fields take only the placeholder, at most 8 steps per goal and 8 minutes per run, page text framed as untrusted. Model text shown to people is checked for length, URLs, commands and instruction-like content; whatever is dropped is listed. With the model offline the run finishes on the fixed rules and says why. |
+| **Saved test data** | Settings → *Test credentials & test data*: give any value a name (`address.pincode`, `phone.number`, `promo.code`, `admin.password`). Every AI run in the workspace can type it as `{{address.pincode}}`; the model gets the list of names and kinds only, the value is filled in by the runner and removed from prompts, steps, network logs and the HAR. Saved passwords go only into password fields, and password fields take only saved passwords. |
+| **Annotated screenshots** | Each defect screenshot has a red banner naming the defect and a red box around the element involved: the broken image, the visible error message, the login form, the element the agent pointed to, or the last clicked element for a failing request. Visible error messages (alerts, error toasts, inline errors) are defects of their own. |
 | **Run history, settings** | Every session per workspace; vault, members and roles, password change, new workspace, and the browser/viewport profile (desktop, laptop, tablet, mobile). |
 
-Roadmap still to build: Week 3 the local Ollama agent loop and annotated error screenshots; Week 4 Jira drafts, a mock Jira REST v3 server, Push to Jira with PNG and HAR, and the exported-tickets log.
+Roadmap still to build: Week 4 Jira drafts, a mock Jira REST v3 server, Push to Jira with PNG and HAR, and the exported-tickets log.
 
 ## API
 

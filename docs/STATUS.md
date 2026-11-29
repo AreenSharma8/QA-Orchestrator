@@ -94,6 +94,44 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - The journey uses common selectors (product links, size buttons, "Add to cart"); sites that name these differently are reported as "not found", not as defects. The Week 3 agent is meant to handle these.
 - No logged-in live run against the real site yet (it needs your test account in the vault).
 
+## Web workspace, Week 3 (2026-11-30)
+
+**Verified (executed):**
+- `orchestrator/test/app-agent.test.ts` with a scripted mock model (2 tests). On a shop whose names the fixed selectors do not know, it checks:
+  - the agent plans read-only checks and a "buy" proposal is dropped;
+  - it logs in and reaches the basket; "done" counts only when a fixed check agrees;
+  - unsafe proposals are rejected (off-site goto, a made-up password, Place order);
+  - test-account values appear in no prompt and nowhere in the stored run;
+  - screenshots reach the model;
+  - the user's expectation fails with the element highlighted;
+  - a visible error message becomes a highlighted defect;
+  - a URL the runner guessed (404) is not a defect;
+  - a summary containing an outside link is replaced by the rules-based one;
+  - with the model offline the run still finishes on the fixed rules.
+- Whole suite: 45 pass, 1 skipped. `npm test` now has a 5-minute limit per test: one run of the agent tests hung while the real model was using this PC's CPU and GPU, and did not reproduce in 4 runs after.
+- Real model (Ollama `qwen3.5:4b`, vision) on this PC (7.9 GB RAM, 4 GB GPU, model 42% on CPU, 4096-token context): about 6 s for a text call and 9 s with an image when warm; about 20 s per agent step with the full prompt and a half-size screenshot.
+- Live site, signed out, real model:
+  - the agent planned 3 checks;
+  - the new visible-error check found that signed-out visitors see the raw database message "Operation `products.find()` buffering timed out after 10000ms" in a toast (highlighted on the screenshot);
+  - the model's summary passed the guardrails and matched the facts;
+  - the 8-minute agent budget ran out before any check got a verdict (the site needs about 13 s per page; that run still used the larger prompt).
+- Problems found with the real model and fixed:
+  - it left out the element number (index and value are now required, and a path or quoted label is accepted);
+  - it put the verdict in the wrong field;
+  - typed field values (the test e-mail) reached a prompt and the step log (scrubbed everywhere now; password fields are never read);
+  - the agent read the page in the middle of a redirect;
+  - "Login form not found" was filed before the agent had looked;
+  - a task that reached its goal without the model saying "done" counted as failed (the fixed check decides now).
+
+- Saved test data: any vault entry can be typed by the agent as `{{name}}` (unit-tested rules: names resolve to vault values, unknown names and passwords in text fields are refused, free text in password fields is refused); the settings page explains it. Not yet exercised by the real model on a form that needs it.
+- Real model on a local shop with unfamiliar names, after the fixes: it found "Enter", filled both fields with placeholders (two unsafe proposals rejected) and logged in, confirmed by the fixed check; it then picked a product, size M and "Put in basket" before the 8-minute agent budget ran out (22-55 s per step on this PC). Nothing from the test account appeared in the stored run. Its summary had one factual slip (it said one check was completed when none were): the guardrails catch unsafe text, not wrong facts. The user's own expectation now runs right after login, before the journey, so it gets checked first.
+- Some earlier "hung" test runs were caused by leftover test processes from a stopped run competing for the same test databases; they were removed.
+
+**Not verified / limits:**
+- A 4B model is slow and unreliable here. It needed the fixes above, wastes steps (it refills fields), and its verdicts must be reviewed; they are marked "AI verdict, review". A bigger model or GPU would help; the provider is configurable.
+- Agent runs against the live site with a test account have not been done (it needs your account in the vault).
+- The agent runner stops at the cart like the fixed runner; checkout stays out of scope.
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
