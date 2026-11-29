@@ -12,6 +12,12 @@ jobs:
   qa:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:   # throwaway database for the web-app API tests
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_PASSWORD: ci_only, POSTGRES_DB: qa_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 20
     steps:
       # PR code is untrusted: checkout without persisting the token, and expose NO repository secrets to this job.
       - uses: actions/checkout@v4
@@ -22,6 +28,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run typecheck
       - run: npm test
+        env: { TEST_DATABASE_URL: "postgres://postgres:ci_only@127.0.0.1:5432/qa_test" }
+      - name: Build the web app
+        run: npm run web:build
       - name: QA run against seeded demo app (exact revision recorded)
         run: >
           node --import tsx orchestrator/src/cli.ts run
