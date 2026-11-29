@@ -17,3 +17,8 @@ __pycache__/
 *.tmp.ts
 # discovery history snapshots (inventory.latest.json and the catalogs are kept)
 **/catalog/inventory-2*.json
+
+# web app
+web/.next/
+web/out/
+*.tsbuildinfo

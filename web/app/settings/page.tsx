@@ -1,0 +1,142 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { api, type Member, type Role, type VaultItem } from "@/lib/api";
+import { PasswordGate, TopBar, useMe } from "@/components/shell";
+
+function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+  return (
+    <section className="card p-5">
+      <h2 className="font-semibold text-slate-100">{title}</h2>
+      <p className="mb-4 mt-0.5 text-sm text-slate-400">{desc}</p>
+      {children}
+    </section>
+  );
+}
+const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-2 text-sm text-red-300">{m}</p> : null);
+
+function Vault() {
+  const [items, setItems] = useState<VaultItem[]>([]); const [f, setF] = useState({ name: "", kind: "username", value: "" }); const [err, setErr] = useState("");
+  const load = useCallback(() => api<VaultItem[]>("/vault").then(setItems).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { await api("/vault", { body: f }); setF({ ...f, name: "", value: "" }); load(); } catch (x) { setErr((x as Error).message); } }
+  async function del(id: string) { if (!confirm("Delete this secret? Runs that use it will lose the value.")) return; try { await api(`/vault/${id}`, { method: "DELETE" }); load(); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Encrypted test credentials" desc="Stored with AES-256-GCM using the server key. Values are never shown again; only a masked hint is listed. Use test accounts only.">
+      <table className="mb-4 w-full text-sm">
+        <thead className="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th className="py-1">Name</th><th>Kind</th><th>Hint</th><th /></tr></thead>
+        <tbody>
+          {items.map((v) => <tr key={v.id} className="border-t border-line/60"><td className="py-1.5 font-mono text-xs">{v.name}</td><td className="text-slate-400">{v.kind}</td><td className="font-mono text-xs text-slate-400">{v.hint}</td><td className="text-right"><button className="text-xs text-red-300 hover:text-red-200" onClick={() => del(v.id)}>Delete</button></td></tr>)}
+          {!items.length && <tr><td colSpan={4} className="py-3 text-slate-500">Nothing stored yet.</td></tr>}
+        </tbody>
+      </table>
+      <form onSubmit={add} className="grid grid-cols-[1fr_130px_1fr_auto] gap-2">
+        <input className="input font-mono" placeholder="name (e.g. staging.username)" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
+        <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{["username", "password", "token", "other"].map((k) => <option key={k}>{k}</option>)}</select>
+        <input className="input" type={f.kind === "password" || f.kind === "token" ? "password" : "text"} autoComplete="off" placeholder="value" value={f.value} onChange={(e) => setF({ ...f, value: e.target.value })} required />
+        <button className="btn-primary">Save</button>
+      </form>
+      <Err m={err} />
+    </Section>
+  );
+}
+
+function Members({ myRole, myId }: { myRole: Role; myId: string }) {
+  const [rows, setRows] = useState<Member[]>([]); const [err, setErr] = useState("");
+  const [f, setF] = useState({ email: "", name: "", role: "member" as Role, auth: "password", tempPassword: "" });
+  const load = useCallback(() => api<Member[]>("/members").then(setRows).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  const admin = myRole !== "member";
+  const act = (fn: () => Promise<unknown>) => async () => { setErr(""); try { await fn(); load(); } catch (x) { setErr((x as Error).message); } };
+  async function invite(e: React.FormEvent) {
+    e.preventDefault(); setErr("");
+    try { await api("/members", { body: { email: f.email, name: f.name, role: f.role, tempPassword: f.auth === "password" ? f.tempPassword : undefined } }); setF({ ...f, email: "", name: "", tempPassword: "" }); load(); } catch (x) { setErr((x as Error).message); }
+  }
+  return (
+    <Section title="Members & roles" desc="Owners manage everything, admins manage members and settings, members run tests. Invite with a temporary password or as SSO-only.">
+      <table className="mb-4 w-full text-sm">
+        <thead className="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th className="py-1">Person</th><th>Sign-in</th><th>Role</th><th /></tr></thead>
+        <tbody>
+          {rows.map((m) => (
+            <tr key={m.id} className="border-t border-line/60">
+              <td className="py-1.5"><div className="text-slate-200">{m.name}</div><div className="text-xs text-slate-500">{m.email}</div></td>
+              <td className="text-xs text-slate-400">{[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</td>
+              <td>{admin && m.id !== myId ? (
+                <select className="rounded border border-line bg-ink px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
+                  {(["owner", "admin", "member"] as Role[]).map((r) => <option key={r}>{r}</option>)}
+                </select>) : <span className="text-slate-300">{m.role}{m.id === myId ? " (you)" : ""}</span>}</td>
+              <td className="text-right">{admin && m.id !== myId && <button className="text-xs text-red-300 hover:text-red-200" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {admin && (
+        <form onSubmit={invite} className="space-y-2">
+          <div className="grid grid-cols-[1fr_1fr_120px] gap-2">
+            <input className="input" type="email" placeholder="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required />
+            <input className="input" placeholder="name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+            <select className="input" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}>{(myRole === "owner" ? ["member", "admin", "owner"] : ["member", "admin"]).map((r) => <option key={r}>{r}</option>)}</select>
+          </div>
+          <div className="flex items-center gap-4 text-sm">
+            <label className="flex items-center gap-1.5"><input type="radio" checked={f.auth === "password"} onChange={() => setF({ ...f, auth: "password" })} />Temporary password</label>
+            <label className="flex items-center gap-1.5"><input type="radio" checked={f.auth === "sso"} onChange={() => setF({ ...f, auth: "sso" })} />SSO only</label>
+            {f.auth === "password" && <input className="input max-w-xs" type="password" autoComplete="new-password" placeholder="temporary password (10+ chars)" value={f.tempPassword} onChange={(e) => setF({ ...f, tempPassword: e.target.value })} required minLength={10} />}
+            <button className="btn-primary ml-auto">Invite</button>
+          </div>
+        </form>
+      )}
+      <Err m={err} />
+    </Section>
+  );
+}
+
+function Account({ sso }: { sso: boolean }) {
+  const [f, setF] = useState({ current: "", next: "" }); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/auth/password", { body: f }); setF({ current: "", next: "" }); setMsg("Password changed. Other sessions were signed out."); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Your account" desc={sso ? "Linked to single sign-on. You can also keep a password for direct sign-in." : "Change your password. This signs out your other sessions."}>
+      <form onSubmit={save} className="grid max-w-xl grid-cols-[1fr_1fr_auto] gap-2">
+        <input className="input" type="password" autoComplete="current-password" placeholder="current password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} />
+        <input className="input" type="password" autoComplete="new-password" placeholder="new password (10+ chars)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required minLength={10} />
+        <button className="btn-ghost">Change</button>
+      </form>
+      {msg && <p className="mt-2 text-sm text-emerald-300">{msg}</p>}<Err m={err} />
+    </Section>
+  );
+}
+
+function NewWorkspace() {
+  const [name, setName] = useState(""); const [err, setErr] = useState("");
+  async function create(e: React.FormEvent) { e.preventDefault(); try { await api("/workspaces", { body: { name } }); window.location.reload(); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Workspaces" desc="Each workspace has its own members, vault and sessions. Nothing is shared between workspaces.">
+      <form onSubmit={create} className="flex max-w-md gap-2"><input className="input" placeholder="new workspace name" value={name} onChange={(e) => setName(e.target.value)} required /><button className="btn-ghost">Create</button></form>
+      <Err m={err} />
+    </Section>
+  );
+}
+
+export default function Settings() {
+  const { me } = useMe();
+  return (
+    <PasswordGate me={me}>
+      <div className="flex h-screen flex-col">
+        <TopBar me={me} />
+        <main className="min-h-0 flex-1 overflow-y-auto p-6">
+          <div className="mx-auto max-w-4xl space-y-5">
+            <h1 className="text-lg font-semibold text-slate-100">Settings &amp; vault</h1>
+            <Vault />
+            {me && <Members myRole={me.user.role} myId={me.user.id} />}
+            {me && <Account sso={me.user.sso} />}
+            <NewWorkspace />
+            <Section title="Coming next" desc="Planned in the roadmap and not built yet.">
+              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-400">
+                <li>Browser and viewport profiles (live run worker)</li>
+                <li>Jira project and field mapping, Push to Jira with screenshot and HAR</li>
+              </ul>
+            </Section>
+          </div>
+        </main>
+      </div>
+    </PasswordGate>
+  );
+}
