@@ -16,7 +16,7 @@ import { startForeverShop } from "./fixtures/forever-shop.ts";
 const BASE_DB = process.env.TEST_DATABASE_URL;
 const skip = BASE_DB ? false : "TEST_DATABASE_URL not set";
 const ACCOUNT = { name: "Areen", username: "areen.qa@example.test", password: "Test-Pass-123" };
-let base = "", server: http.Server, outRoot = "", shop: Awaited<ReturnType<typeof startForeverShop>>;
+let base = "", server: http.Server, outRoot = "", shop: Awaited<ReturnType<typeof startForeverShop>>, slowShop: Awaited<ReturnType<typeof startForeverShop>>;
 let mods: { db: typeof import("../src/app/db.ts"); jobs: typeof import("../src/app/jobs.ts"); bus: typeof import("../src/app/bus.ts") };
 let jar = "";
 async function call(method: string, p: string, body?: unknown) {
@@ -42,12 +42,13 @@ before(async () => {
   server = app.listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`; process.env.APP_ORIGIN = base;
   shop = await startForeverShop();
+  slowShop = await startForeverShop(0, { brokenProducts: true, loginDelayMs: 5000 }); // like the live site: a product-list error toast and a slow login API
   await call("POST", "/auth/bootstrap", { email: "owner@example.com", name: "Owner", password: "Owner-pass-2026", workspace: "QA" });
 });
-after(async () => { server?.close(); shop?.close(); await mods?.jobs.stopJobs(); await mods?.bus.closeBus(); await mods?.db.closeDb(); if (outRoot) fs.rmSync(outRoot, { recursive: true, force: true }); });
+after(async () => { server?.close(); shop?.close(); slowShop?.close(); await mods?.jobs.stopJobs(); await mods?.bus.closeBus(); await mods?.db.closeDb(); if (outRoot) fs.rmSync(outRoot, { recursive: true, force: true }); });
 
-async function run(credentials: Record<string, unknown>, signup: "yes" | "no") {
-  const s = await call("POST", "/sessions", { url: shop.url });
+async function run(credentials: Record<string, unknown>, signup: "yes" | "no", url = shop.url) {
+  const s = await call("POST", "/sessions", { url });
   assert.ok(s.json.intake.questions.some((q: { id: string }) => q.id === "signup"), "the intake asks about sign-up");
   const asked = new Set((s.json.intake.questions as { id: string }[]).map((q) => q.id));
   const all: Record<string, unknown> = { authorized: true, flows: ["auth"], credentials, signup, placeOrder: "no", expected: "" };
@@ -106,4 +107,15 @@ test("wrong password: never signs up, reports the site's message", { skip, timeo
   assert.equal(idx(t, /^Step 2 · The account is not registered/), -1, "a wrong password never triggers a sign-up");
   const d = ((await call("GET", `/sessions/${s.id}/defects`)).json as any[]).find((x) => /^Login with the test account failed/.test(x.title));
   assert.ok(d && /Invalid credentials/.test(d.title), JSON.stringify(d));
+});
+
+test("slow login API and an unrelated error toast already on screen: waits for the login's own answer", { skip, timeout: 240_000 }, async () => {
+  const s = await run({ mode: "new", label: "slow", name: "Slow", username: "slow@example.test", password: "Slow-Pass-123" }, "yes", slowShop.url);
+  const t = texts(s);
+  assert.ok(idx(t, /^Login did not succeed: "User doesn't exists"/) > 0, `the login API's answer (after 5 s), not the product-list toast:\n${t.join("\n")}`);
+  assert.ok(!t.some((x) => /Login did not succeed: "Operation/.test(x)), "the old toast is not taken as the login answer");
+  assert.ok(idx(t, /^Logged in with the new account/) > idx(t, /^Account created/), t.join("\n"));
+  assert.equal(s.run.login, "passed");
+  const net = (await call("GET", `/sessions/${s.id}/network`)).json as any[];
+  assert.ok(net.filter((n) => n.url.endsWith("/api/user/login")).every((n) => n.status === 200), "login requests completed, none aborted");
 });
