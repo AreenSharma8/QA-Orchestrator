@@ -38,6 +38,7 @@ before(async () => {
   process.env.DATABASE_URL = DB;
   process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex");
   process.env.QA_ALLOW_PRIVATE = "1"; // the probe target is a local test server
+  process.env.QA_WEB_WORKER = "0"; delete process.env.REDIS_URL; // these tests stop at "queued"; live runs are covered in app-run.test.ts
   oidc = await startMockOidc({
     "sso@example.com": { sub: "u-sso-1", email: "sso@example.com", name: "Sso User", email_verified: true },
     "stranger@example.com": { sub: "u-x", email: "stranger@example.com", name: "Stranger", email_verified: true },
