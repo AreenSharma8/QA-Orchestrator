@@ -3,6 +3,7 @@ import * as A from "./auth.ts";
 import { ssoCallback, ssoEnabled, ssoLabel, ssoStartUrl } from "./oidc.ts";
 import { deleteSecret, listVault, putSecret } from "./vault.ts";
 import * as I from "./intake.ts";
+import * as J from "./jira.ts";
 import { audit, db } from "./db.ts";
 import { passwordProblem } from "./security.ts";
 import fs from "node:fs";
@@ -140,6 +141,16 @@ export function appRouter(): express.Router {
     if (!fs.existsSync(f)) return res.status(404).json({ error: "not found" });
     res.setHeader("cache-control", "private, max-age=300"); res.type("png").sendFile(f);
   }));
+
+  // ---------- Jira: settings, drafts, push, exported log ----------
+  r.get("/settings/jira", A.requireUser(), h(async (req, res) => res.json(await J.getJiraSettings(req.user!.workspaceId))));
+  r.put("/settings/jira", A.requireUser("admin"), h(async (req, res) => res.json(await J.saveJiraSettings(req.user!, req.body ?? {}))));
+  r.post("/settings/jira/test", A.requireUser("admin"), h(async (req, res) => res.json(await J.testJira(req.user!.workspaceId))));
+  r.get("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.listDrafts(req.user!.workspaceId, String(req.params.id))); }));
+  r.post("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.createDrafts(req.user!.workspaceId, String(req.params.id))); }));
+  r.patch("/drafts/:id", A.requireUser(), h(async (req, res) => res.json(await J.updateDraft(req.user!, String(req.params.id), req.body ?? {}))));
+  r.post("/drafts/:id/push", A.requireUser(), h(async (req, res) => res.json(await J.pushDraft(req.user!, String(req.params.id)))));
+  r.get("/exports", A.requireUser(), h(async (req, res) => res.json(await J.exportsLog(req.user!.workspaceId))));
 
   // ---------- workspace settings ----------
   r.get("/settings/browser", A.requireUser(), h(async (req, res) => res.json({ profile: (await workspaceProfile(req.user!.workspaceId)).name, profiles: PROFILES })));

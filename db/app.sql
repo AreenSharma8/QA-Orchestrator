@@ -84,3 +84,25 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value        jsonb NOT NULL,
   PRIMARY KEY (workspace_id, key)
 );
+-- Week 4: Jira bug-report drafts and the exported-tickets log.
+CREATE TABLE IF NOT EXISTS app_drafts (
+  id           text PRIMARY KEY,
+  workspace_id text NOT NULL REFERENCES app_workspaces(id) ON DELETE CASCADE,
+  session_id   text NOT NULL REFERENCES app_test_sessions(id) ON DELETE CASCADE,
+  defect_id    text NOT NULL,
+  summary      text NOT NULL,
+  description  text NOT NULL,              -- plain text with "## " headings; converted to Atlassian Document Format on push
+  priority     text NOT NULL,
+  labels       jsonb NOT NULL DEFAULT '[]'::jsonb,
+  attach_png   boolean NOT NULL DEFAULT true,
+  attach_har   boolean NOT NULL DEFAULT true,
+  status       text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','exported','failed')),
+  jira_key     text,
+  jira_url     text,
+  error        text,
+  exported_by  text REFERENCES app_users(id) ON DELETE SET NULL,
+  exported_at  timestamptz,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (session_id, defect_id)
+);

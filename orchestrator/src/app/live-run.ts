@@ -135,8 +135,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const settled = Date.now() - t;
       if (!r) return r;
       const asked = new URL(url).pathname, now = new URL(page!.url()).pathname;
-      await scanErrorUi();
       step(`${label}: ${asked}${now !== asked ? ` → redirected to ${now}` : ""} (HTTP ${r.status()}, page ready in ${(dom / 1000).toFixed(1)} s, ${idle ? `network settled in ${(settled / 1000).toFixed(1)} s` : "network still busy after 15 s"})`, r.status() >= 400 ? "fail" : "pass");
+      await scanErrorUi(); // after the step, so reports list the navigation before the error it led to
       if (!idle || settled > SLOW_MS) {
         const slowest = net.filter((n) => Date.parse(n.startedAt) >= t).sort((a, b) => b.ms - a.ms)[0];
         await defect({ kind: "check_failed", title: `Slow page: ${now}`, requestId: slowest?.id,

@@ -122,6 +122,10 @@ async function main() {
       for (const [label, c] of [["approved", a], ["proposed", p]] as const) if (c) { console.log(`${label}: v${c.version} ${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)}, inventory ${c.inventoryHash.slice(0, 12)}`); for (const x of c.cases) console.log(`  ${x.id.padEnd(30)} ${x.mode.padEnd(12)} ${x.severity.padEnd(8)} ${x.feature}`); }
       if (!a && !p) console.log("no catalog yet");
     } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
+  } else if (cmd === "mock-jira") {
+    const { startMockJira } = await import("./app/mock-jira.ts");
+    const m = await startMockJira(Number(f.port ?? 8090), { email: process.env.MOCK_JIRA_EMAIL, token: process.env.MOCK_JIRA_TOKEN });
+    console.log(`mock Jira (REST v3) on ${m.url} — project QA, issue types Bug/Task; sign in as ${m.email} with token from MOCK_JIRA_TOKEN (default: mock-jira-token)`);
   } else if (cmd === "worker") {
     if (!process.env.REDIS_URL || !process.env.DATABASE_URL) throw new Error("worker needs REDIS_URL and DATABASE_URL");
     const { migrate } = await import("./app/db.ts");
