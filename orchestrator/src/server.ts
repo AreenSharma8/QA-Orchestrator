@@ -15,7 +15,8 @@ const timingSafe = (a: string, b: string) => { const x = Buffer.from(a), y = Buf
 
 export async function serve(port: number): Promise<void> {
   const key = process.env.QA_API_KEY;
-  if (!key || key.length < 16) throw new Error("QA_API_KEY (>=16 chars) is required to run the API");
+  const webApp = !!process.env.DATABASE_URL; // the workspace UI's API needs Postgres
+  if ((!key || key.length < 16) && !webApp) throw new Error("Set QA_API_KEY (>=16 chars) for the run API and/or DATABASE_URL for the web app");
   const workspaces = path.resolve(process.env.QA_WORKSPACES ?? "workspaces"); // repos must live under this root
   const outDir = path.resolve(process.env.QA_RUNS_DIR ?? "runs");
   const store = await openStore(path.resolve(process.env.QA_DATA_DIR ?? "data"));
@@ -34,10 +35,18 @@ export async function serve(port: number): Promise<void> {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "1mb" }));
+  app.set("trust proxy", "loopback"); // the Next.js dev server proxies /api from localhost
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
+  if (webApp) {
+    const { migrate } = await import("./app/db.ts");
+    const { appRouter } = await import("./app/routes.ts");
+    await migrate();
+    app.use("/api", appRouter());
+  }
+  // Legacy machine API (Bearer key). Everything below is disabled when QA_API_KEY is not set.
   app.use((req, res, next) => {
     const h = req.header("authorization") ?? "";
-    if (h.startsWith("Bearer ") && timingSafe(h.slice(7), key)) return next();
+    if (key && key.length >= 16 && h.startsWith("Bearer ") && timingSafe(h.slice(7), key)) return next();
     res.status(401).json({ error: "unauthorized" });
   });
 
@@ -61,5 +70,5 @@ export async function serve(port: number): Promise<void> {
     if (!fs.existsSync(dir)) return res.status(404).end();
     express.static(dir, { dotfiles: "deny" })(req, res, next);
   });
-  app.listen(port, () => console.log(`qa api listening on :${port} (queue: ${process.env.REDIS_URL ? "redis" : "memory"}, store: ${process.env.DATABASE_URL ? "postgres" : "file"})`));
+  app.listen(port, () => console.log(`qa api listening on :${port} (web app: ${webApp ? "on" : "off"}, run API: ${key ? "on" : "off"}, queue: ${process.env.REDIS_URL ? "redis" : "memory"}, store: ${process.env.DATABASE_URL ? "postgres" : "file"})`));
 }

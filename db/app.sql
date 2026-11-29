@@ -1,0 +1,78 @@
+-- Web application (workspace UI): users, workspaces, sessions, SSO, vault, intake sessions.
+CREATE TABLE IF NOT EXISTS app_users (
+  id            text PRIMARY KEY,
+  email         text NOT NULL UNIQUE,
+  name          text NOT NULL,
+  password_hash text,                      -- null for SSO-only users
+  sso_issuer    text,
+  sso_subject   text,
+  active        boolean NOT NULL DEFAULT true,
+  must_change_password boolean NOT NULL DEFAULT false,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (sso_issuer, sso_subject)
+);
+CREATE TABLE IF NOT EXISTS app_workspaces (
+  id         text PRIMARY KEY,
+  name       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS app_memberships (
+  user_id      text NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+  workspace_id text NOT NULL REFERENCES app_workspaces(id) ON DELETE CASCADE,
+  role         text NOT NULL CHECK (role IN ('owner','admin','member')),
+  PRIMARY KEY (user_id, workspace_id)
+);
+CREATE TABLE IF NOT EXISTS app_auth_sessions (
+  token_hash   text PRIMARY KEY,           -- sha256 of the cookie value; the raw token is never stored
+  user_id      text NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+  workspace_id text REFERENCES app_workspaces(id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_oidc_states (
+  state         text PRIMARY KEY,
+  nonce         text NOT NULL,
+  code_verifier text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+-- Encrypted credential vault (AES-256-GCM; key from QA_VAULT_KEY, never stored here).
+CREATE TABLE IF NOT EXISTS app_vault (
+  id           text PRIMARY KEY,
+  workspace_id text NOT NULL REFERENCES app_workspaces(id) ON DELETE CASCADE,
+  name         text NOT NULL,
+  kind         text NOT NULL,              -- username | password | token | other
+  iv           text NOT NULL,
+  ciphertext   text NOT NULL,
+  tag          text NOT NULL,
+  hint         text NOT NULL,              -- masked preview, e.g. "a•••@g•••.com"
+  created_by   text REFERENCES app_users(id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (workspace_id, name)
+);
+-- Test sessions created from the conversational intake.
+CREATE TABLE IF NOT EXISTS app_test_sessions (
+  id           text PRIMARY KEY,
+  workspace_id text NOT NULL REFERENCES app_workspaces(id) ON DELETE CASCADE,
+  created_by   text REFERENCES app_users(id) ON DELETE SET NULL,
+  target_url   text NOT NULL,
+  state        text NOT NULL,              -- idle | clarifying | ready | queued | running | defect_detected | completed | failed
+  intake       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS app_messages (
+  id         bigserial PRIMARY KEY,
+  session_id text NOT NULL REFERENCES app_test_sessions(id) ON DELETE CASCADE,
+  role       text NOT NULL CHECK (role IN ('ai','user','system')),
+  body       jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_messages_session ON app_messages(session_id, id);
+CREATE TABLE IF NOT EXISTS app_audit (
+  id           bigserial PRIMARY KEY,
+  workspace_id text,
+  user_id      text,
+  action       text NOT NULL,
+  detail       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  at           timestamptz NOT NULL DEFAULT now()
+);

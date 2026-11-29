@@ -1,0 +1,225 @@
+import dns from "node:dns/promises";
+import { db, audit } from "./db.ts";
+import type { AuthUser } from "./auth.ts";
+import { isPrivateHost } from "../scope.ts";
+import { putSecret, secretExists } from "./vault.ts";
+import { newId } from "./security.ts";
+
+/**
+ * Conversational intake (blueprint FR-01/FR-02): the user gives a URL, the server probes it once,
+ * and asks 2-4 targeted questions plus an authorization confirmation. States:
+ * idle -> clarifying -> ready -> queued -> running -> defect_detected | completed | failed.
+ * The questions are built deterministically from the probe; no model output decides what is asked.
+ */
+export type SessionState = "idle" | "clarifying" | "ready" | "queued" | "running" | "defect_detected" | "completed" | "failed";
+export interface Option { value: string; label: string }
+export type Question =
+  | { id: string; kind: "confirm"; prompt: string; required: true }
+  | { id: string; kind: "choice"; prompt: string; options: Option[]; required: boolean; default?: string }
+  | { id: string; kind: "multi"; prompt: string; options: Option[]; required: boolean; default?: string[] }
+  | { id: string; kind: "text"; prompt: string; required: false; placeholder?: string }
+  | { id: string; kind: "credential"; prompt: string; required: true };
+export interface Probe {
+  url: string; finalUrl: string; status: number; ms: number; title: string; spa: boolean;
+  hasLogin: boolean; hasSignup: boolean; hasCart: boolean; hasCheckout: boolean; payments: string[]; error?: string;
+}
+export type CredentialAnswer = { mode: "skip" } | { mode: "vault"; usernameId: string; passwordId: string };
+export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }
+export interface Plan { flows: string[]; credentials?: { usernameId: string; passwordId: string; label: string }; expected?: string; allowPlaceOrder: boolean; authorizedBy: string; host: string }
+
+const err = (status: number, m: string) => Object.assign(new Error(m), { status });
+const allowPrivate = () => process.env.QA_ALLOW_PRIVATE === "1";
+
+// ---------------- probe (SSRF-safe single fetch) ----------------
+export function normalizeTarget(raw: string): URL {
+  let u: URL;
+  try { u = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`); } catch { throw err(400, "That does not look like a website address"); }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw err(400, "Only http and https sites can be tested");
+  if (u.username || u.password) throw err(400, "Remove the user name or password from the address");
+  if (isPrivateHost(u.hostname) && !allowPrivate()) throw err(400, "Private and local addresses are blocked on this server (set QA_ALLOW_PRIVATE=1 to allow them)");
+  u.hash = "";
+  return u;
+}
+async function assertPublicDns(host: string) {
+  if (allowPrivate()) return;
+  const addrs = await dns.lookup(host, { all: true }).catch(() => { throw err(400, `Cannot resolve ${host}`); });
+  if (addrs.some((a) => isPrivateHost(a.address))) throw err(400, `${host} resolves to a private address; blocked`);
+}
+export async function probe(target: URL): Promise<Probe> {
+  const t0 = Date.now();
+  const base: Probe = { url: target.toString(), finalUrl: target.toString(), status: 0, ms: 0, title: "", spa: false, hasLogin: false, hasSignup: false, hasCart: false, hasCheckout: false, payments: [] };
+  try {
+    let url = target, res: Response | undefined;
+    for (let hop = 0; hop < 5; hop++) {
+      await assertPublicDns(url.hostname);
+      res = await fetch(url, { redirect: "manual", headers: { "user-agent": "AgenticQA-Probe/1.0", accept: "text/html" }, signal: AbortSignal.timeout(15_000) });
+      const loc = res.headers.get("location");
+      if (res.status >= 300 && res.status < 400 && loc) { url = normalizeTarget(new URL(loc, url).toString()); continue; }
+      break;
+    }
+    const reader = res!.body?.getReader(); let html = ""; const dec = new TextDecoder();
+    while (reader && html.length < 1_500_000) { const { done, value } = await reader.read(); if (done) break; html += dec.decode(value, { stream: true }); }
+    await reader?.cancel().catch(() => {});
+    const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const all = html.toLowerCase();
+    return {
+      ...base, finalUrl: url.toString(), status: res!.status, ms: Date.now() - t0,
+      title: (html.match(/<title[^>]*>([^<]{0,200})/i)?.[1] ?? "").trim(),
+      spa: text.length < 400 && /<div id="(root|app|__next)"/i.test(html),
+      hasLogin: /type=["']?password|\b(log ?in|sign ?in)\b/.test(all),
+      hasSignup: /\b(sign ?up|register|create account)\b/.test(all),
+      hasCart: /\b(cart|basket|bag)\b/.test(all), hasCheckout: /\b(checkout|place order|buy now)\b/.test(all),
+      payments: ["razorpay", "stripe", "paypal", "paytm"].filter((p) => all.includes(p)),
+    };
+  } catch (e) {
+    if ((e as { status?: number }).status) throw e;
+    return { ...base, ms: Date.now() - t0, error: (e as Error).message.slice(0, 200) };
+  }
+}
+
+// ---------------- questions ----------------
+export function buildQuestions(p: Probe): Question[] {
+  const host = new URL(p.finalUrl).host;
+  const auth = p.hasLogin || p.hasSignup || p.spa, shop = p.hasCart || p.hasCheckout || p.spa;
+  const flows: Option[] = [{ value: "public", label: "Public pages (load, links, console, network, layout)" }];
+  if (auth) flows.push({ value: "auth", label: "Sign-up and login forms" });
+  if (shop) flows.push({ value: "journey", label: "Shopping journey (product, cart, checkout form)" });
+  const q: Question[] = [
+    { id: "authorized", kind: "confirm", prompt: `I own ${host} or have the owner's written permission to test it.`, required: true },
+    { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: flows.map((f) => f.value) },
+  ];
+  if (auth) q.push({ id: "credentials", kind: "credential", prompt: "Logged-in pages need a test account. Pick one from the vault, add one (stored encrypted), or skip logged-in testing.", required: true });
+  if (shop) q.push({ id: "placeOrder", kind: "choice", prompt: "At checkout, may I place a Cash on Delivery test order? Card or UPI payments are never automated.", required: true, default: "no",
+    options: [{ value: "no", label: "No, stop before placing the order" }, { value: "cod", label: "Yes, Cash on Delivery only" }] });
+  q.push({ id: "expected", kind: "text", prompt: "Anything specific to check, or what counts as success? (optional)", required: false, placeholder: "e.g. the cart total must include shipping once" });
+  return q;
+}
+
+// ---------------- persistence ----------------
+async function addMessage(sid: string, role: "ai" | "user" | "system", body: Record<string, unknown>) {
+  await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,$2,$3)", [sid, role, JSON.stringify(body)]);
+}
+async function load(u: AuthUser, sid: string) {
+  const r = (await db().query("SELECT * FROM app_test_sessions WHERE id=$1 AND workspace_id=$2", [sid, u.workspaceId])).rows[0];
+  if (!r) throw err(404, "session not found");
+  return r as { id: string; state: SessionState; target_url: string; intake: Intake };
+}
+async function save(sid: string, state: SessionState, intake: Intake) {
+  await db().query("UPDATE app_test_sessions SET state=$2, intake=$3, updated_at=now() WHERE id=$1", [sid, state, JSON.stringify(intake)]);
+}
+export async function listSessions(ws: string) {
+  return (await db().query(
+    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by
+       FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by WHERE s.workspace_id=$1 ORDER BY s.created_at DESC LIMIT 200`, [ws])).rows;
+}
+export async function getSession(u: AuthUser, sid: string) {
+  const s = await load(u, sid);
+  const messages = (await db().query("SELECT id, role, body, created_at FROM app_messages WHERE session_id=$1 ORDER BY id", [sid])).rows;
+  return { id: s.id, target_url: s.target_url, state: s.state, intake: s.intake, messages };
+}
+
+function probeSummary(p: Probe): string {
+  if (p.error) return `I could not load ${p.url} (${p.error}). I can still prepare a plan, but checks will fail until the site responds.`;
+  const found = [p.hasLogin && "a login form", p.hasSignup && "sign-up", p.hasCart && "a cart", p.hasCheckout && "checkout", p.payments.length && `payment scripts (${p.payments.join(", ")})`].filter(Boolean);
+  const head = `I loaded ${p.finalUrl} (HTTP ${p.status}, ${p.ms} ms${p.title ? `, "${p.title}"` : ""}).`;
+  if (p.spa) return `${head} It is a client-rendered app, so most content appears only after JavaScript runs; I will confirm the flows in the browser.`;
+  return `${head} ${found.length ? `I found ${found.join(", ")}.` : "I found no login or shop features in the first page."}`;
+}
+
+export async function createSession(u: AuthUser, rawUrl: string) {
+  const target = normalizeTarget(rawUrl);
+  const p = await probe(target);
+  const intake: Intake = { probe: p, questions: buildQuestions(p), answers: {} };
+  const sid = newId("ts");
+  await db().query("INSERT INTO app_test_sessions(id, workspace_id, created_by, target_url, state, intake) VALUES ($1,$2,$3,$4,'clarifying',$5)", [sid, u.workspaceId, u.id, p.finalUrl, JSON.stringify(intake)]);
+  await addMessage(sid, "user", { text: `Test ${target.toString()}` });
+  await addMessage(sid, "ai", { text: `${probeSummary(p)} A few questions before I start:`, questions: intake.questions.map((q) => q.id) });
+  await audit(u.workspaceId, u.id, "session.create", { sid, url: p.finalUrl });
+  return getSession(u, sid);
+}
+
+/** Validates answers; new credentials go straight into the vault and only their ids are kept. */
+export async function answer(u: AuthUser, sid: string, raw: Record<string, unknown>) {
+  const s = await load(u, sid);
+  if (s.state !== "clarifying" && s.state !== "ready") throw err(409, `answers are closed (session is ${s.state})`);
+  const intake = s.intake, shown: string[] = [];
+  for (const [id, v] of Object.entries(raw ?? {})) {
+    const q = intake.questions.find((x) => x.id === id);
+    if (!q) throw err(400, `unknown question: ${id}`);
+    if (q.kind === "confirm") { if (v !== true) throw err(400, "Testing needs the authorization confirmation"); intake.answers[id] = true; shown.push("Authorization confirmed"); }
+    else if (q.kind === "choice") { if (!q.options.some((o) => o.value === v)) throw err(400, `${id}: invalid choice`); intake.answers[id] = v; shown.push(q.options.find((o) => o.value === v)!.label); }
+    else if (q.kind === "multi") {
+      const arr = Array.isArray(v) ? v.map(String) : [];
+      if (!arr.length || arr.some((x) => !q.options.some((o) => o.value === x))) throw err(400, `${id}: pick at least one listed option`);
+      intake.answers[id] = [...new Set(arr)]; shown.push(`Scope: ${arr.join(", ")}`);
+    } else if (q.kind === "text") { const t = String(v ?? "").trim().slice(0, 1000); intake.answers[id] = t; if (t) shown.push(`Expected: ${t}`); }
+    else if (q.kind === "credential") {
+      const c = (v ?? {}) as Record<string, string>;
+      if (c.mode === "skip") { intake.answers[id] = { mode: "skip" }; shown.push("No test account (public checks only)"); }
+      else if (c.mode === "vault") {
+        const a = await secretExists(u.workspaceId, c.usernameId), b = await secretExists(u.workspaceId, c.passwordId);
+        if (!a || !b) throw err(400, "pick a user name and a password from this workspace's vault");
+        intake.answers[id] = { mode: "vault", usernameId: a.id, passwordId: b.id }; shown.push(`Test account ${a.hint} (from vault)`);
+      } else if (c.mode === "new") {
+        const label = String(c.label ?? "").trim() || new URL(s.target_url).hostname.replace(/[^A-Za-z0-9]+/g, "-");
+        if (!c.username || !c.password) throw err(400, "user name and password are both required");
+        const a = await putSecret(u, `${label}.username`, "username", String(c.username));
+        const b = await putSecret(u, `${label}.password`, "password", String(c.password));
+        intake.answers[id] = { mode: "vault", usernameId: a.id, passwordId: b.id }; shown.push(`Test account ${a.hint} (saved to vault as ${label})`);
+      } else throw err(400, "credentials: mode must be skip, vault or new");
+    }
+  }
+  await addMessage(sid, "user", { text: shown.join(" · ") || "(no answers)" });
+  const missing = intake.questions.filter((q) => q.required && intake.answers[q.id] === undefined);
+  if (missing.length) {
+    await save(sid, "clarifying", intake);
+    await addMessage(sid, "ai", { text: `Still needed: ${missing.map((q) => q.prompt).join(" / ")}`, questions: missing.map((q) => q.id) });
+  } else {
+    intake.plan = await planFrom(u, s.target_url, intake);
+    await save(sid, "ready", intake);
+    await addMessage(sid, "ai", { text: describePlan(intake.plan), ready: true });
+  }
+  return getSession(u, sid);
+}
+async function planFrom(u: AuthUser, target: string, i: Intake): Promise<Plan> {
+  const c = i.answers.credentials as CredentialAnswer | undefined;
+  const flows = (i.answers.flows as string[]) ?? ["public"];
+  let credentials: Plan["credentials"];
+  if (c?.mode === "vault") { const a = await secretExists(u.workspaceId, c.usernameId); credentials = { usernameId: c.usernameId, passwordId: c.passwordId, label: a?.hint ?? "vault" }; }
+  return {
+    flows: credentials ? flows : flows.filter((f) => f !== "journey" || !i.questions.some((q) => q.id === "credentials")),
+    credentials, expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod",
+    authorizedBy: `${u.email} confirmed authorization in the intake chat`, host: new URL(target).host,
+  };
+}
+export function describePlan(p: Plan): string {
+  const names: Record<string, string> = { public: "public pages", auth: "sign-up and login", journey: "shopping journey" };
+  return [`Plan for ${p.host}: ${p.flows.map((f) => names[f] ?? f).join(", ")}.`,
+    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : "No test account: logged-in steps are skipped.",
+    p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
+    p.expected ? `Also checking: ${p.expected.replace(/[.!?]?$/, ".")}` : "",
+    "Press Start to queue the run."].filter(Boolean).join(" ");
+}
+
+/** Free text in the chat. Only QA-related input is accepted; everything else gets a fixed reply. */
+export async function say(u: AuthUser, sid: string, text: string) {
+  const s = await load(u, sid);
+  const t = String(text ?? "").trim().slice(0, 1000);
+  if (!t) throw err(400, "empty message");
+  const pendingText = s.intake.questions.find((q) => q.kind === "text" && s.intake.answers[q.id] === undefined);
+  if (s.state === "clarifying" && pendingText) return answer(u, sid, { [pendingText.id]: t });
+  await addMessage(sid, "user", { text: t });
+  const reply = s.state === "clarifying" ? "Please answer the questions above so I can build the plan." :
+    s.state === "ready" ? "The plan is ready. Press Start to queue it, or answer a question again to change the plan." :
+    `This session is ${s.state}. I only handle QA work for ${new URL(s.target_url).host} here.`;
+  await addMessage(sid, "ai", { text: reply });
+  return getSession(u, sid);
+}
+export async function start(u: AuthUser, sid: string) {
+  const s = await load(u, sid);
+  if (s.state !== "ready" || !s.intake.plan) throw err(409, `cannot start: session is ${s.state}`);
+  await save(sid, "queued", s.intake);
+  await addMessage(sid, "system", { text: "Run queued." });
+  await audit(u.workspaceId, u.id, "session.start", { sid });
+  return getSession(u, sid);
+}
