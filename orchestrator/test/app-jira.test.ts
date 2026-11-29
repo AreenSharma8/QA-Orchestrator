@@ -156,6 +156,22 @@ test("push: creates the issue (ADF), attaches PNG and a trimmed HAR, logs the ex
   assert.ok(audit.includes("jira.push") && audit.includes("settings.jira"));
 });
 
+test("PDF: one defect and the whole run in the QA Issue Report format, saved and recorded", { skip, timeout: 120_000 }, async () => {
+  const raw = async (c: Client, p: string) => { const r = await fetch(`${base}/api${p}`, { headers: { cookie: c.jar } }); return { status: r.status, type: r.headers.get("content-type") ?? "", disp: r.headers.get("content-disposition") ?? "", buf: Buffer.from(await r.arrayBuffer()) }; };
+  const d2 = ((await member.req("GET", `/sessions/${sid}/drafts`)).json as any[]).find((x) => x.defect_id === "D2");
+  const one = await raw(member, `/drafts/${d2.id}/pdf`);
+  assert.equal(one.status, 200); assert.match(one.type, /application\/pdf/); assert.equal(one.buf.subarray(0, 5).toString(), "%PDF-");
+  assert.match(one.disp, /attachment; filename="QA-\d{4}-0002\.pdf"/);
+  assert.ok(((await member.req("GET", `/sessions/${sid}/drafts`)).json as any[]).find((x) => x.id === d2.id).pdf_at, "the draft records that it was saved as PDF");
+  const all = await raw(member, `/sessions/${sid}/report.pdf`);
+  assert.equal(all.status, 200); assert.equal(all.buf.subarray(0, 5).toString(), "%PDF-"); assert.ok(all.buf.length > one.buf.length, "run PDF has the cover page and every report");
+  assert.ok(fs.readdirSync(path.join(outRoot, sid, "reports")).length >= 2, "PDFs are kept in the run folder");
+  // the text of the PDF carries the eight sections (Chromium keeps text selectable)
+  const { execFileSync } = await import("node:child_process");
+  let text = ""; try { text = execFileSync("python", ["-c", "import sys,pymupdf;d=pymupdf.open(sys.argv[1]);print(''.join(p.get_text() for p in d))", path.join(outRoot, sid, "reports", fs.readdirSync(path.join(outRoot, sid, "reports")).find((f) => f.startsWith("QA-report"))!)], { encoding: "utf8" }); } catch { /* PyMuPDF not installed: skip the text check */ }
+  if (text) for (const h of ["QA Test Report", "Issue Summary", "Environment", "Reproduction Steps", "Expected vs Actual Result", "Technical Evidence", "Screenshot & Trace", "Root Cause Analysis", "Suggested Fix", "POST /api/cart"]) assert.ok(text.includes(h), h);
+});
+
 test("push errors are recorded on the draft (bad project), and another workspace cannot see drafts", { skip }, async () => {
   await owner.req("PUT", "/settings/jira", { projectKey: "NOPE" });
   const d2 = ((await owner.req("GET", `/sessions/${sid}/drafts`)).json as any[]).find((x) => x.defect_id === "D2");
@@ -170,6 +186,8 @@ test("push errors are recorded on the draft (bad project), and another workspace
   assert.equal((await member.req("GET", `/sessions/${sid}/drafts`)).status, 404);
   assert.equal((await member.req("POST", `/drafts/${d2.id}/push`)).status, 404);
   assert.equal((await member.req("GET", "/exports")).json.length, 0);
+  const pdfOther = await fetch(`${base}/api/drafts/${d2.id}/pdf`, { headers: { cookie: member.jar } }); assert.equal(pdfOther.status, 404, "another workspace cannot get the PDF");
+  assert.equal((await fetch(`${base}/api/sessions/${sid}/report.pdf`, { headers: { cookie: member.jar } })).status, 404);
 });
 
 test("ADF conversion: headings, ordered and bullet lists, paragraphs", () => {
