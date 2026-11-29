@@ -6,6 +6,7 @@ import { liveBus } from "./bus.ts";
 import { revealForRun } from "./vault.ts";
 import { liveRun, PROFILES, type Profile, type RunSummary } from "./live-run.ts";
 import type { Intake } from "./intake.ts";
+import type { TestDatum } from "./agent.ts";
 
 /**
  * Web runs go through BullMQ (Redis) with retry for infrastructure failures and a hard time limit (NFR-03).
@@ -64,6 +65,10 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
     if (byId[plan.credentials.usernameId] && byId[plan.credentials.passwordId]) credentials = { username: byId[plan.credentials.usernameId], password: byId[plan.credentials.passwordId] };
     else { await say(sid, "The test account in the plan is no longer in the vault; continuing without logging in."); }
   }
+  // All saved test data of the workspace is available to the agent by name (values decrypted here, never sent to the model).
+  const items = (await db().query("SELECT id, name, kind FROM app_vault WHERE workspace_id=$1", [row.workspace_id])).rows as { id: string; name: string; kind: TestDatum["kind"] }[];
+  const plain = await revealForRun(row.workspace_id, items.map((i) => i.id));
+  const data: TestDatum[] = items.filter((i) => plain[i.name] !== undefined).map((i) => ({ name: i.name, kind: i.kind, value: plain[i.name] }));
   const outDir = path.join(runsDir(), sid);
   fs.rmSync(outDir, { recursive: true, force: true });
   await setState(sid, "running");
@@ -72,7 +77,7 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   let summary: RunSummary;
   try {
     summary = await liveRun({
-      target: row.target_url, plan, outDir, profile, credentials, deadline: Date.now() + RUN_LIMIT_MS,
+      target: row.target_url, plan, outDir, profile, credentials, data, deadline: Date.now() + RUN_LIMIT_MS,
       emit: (e) => bus.publish(sid, e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
     });

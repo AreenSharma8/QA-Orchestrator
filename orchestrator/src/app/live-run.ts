@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, type BrowserContext, type Page, type Request } from "playwright";
+import { chromium, type BrowserContext, type ElementHandle, type Page, type Request } from "playwright";
+import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
+import { agentModel, AgentUnavailable, planChecks, runGoal, summarize, type AgentContext, type AgentGoal, type AgentReport, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "../scope.ts";
 import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "./bus.ts";
@@ -22,27 +24,32 @@ export const PROFILES: Profile[] = [
 export interface RunInput {
   target: string; plan: Plan; outDir: string; profile: Profile;
   credentials?: { username: string; password: string };
+  data?: TestDatum[];
   isCancelled: () => Promise<boolean>; emit: (e: LiveEvent) => void; deadline: number;
 }
 export interface RunSummary {
   outcome: "completed" | "defect_detected" | "cancelled" | "failed"; startedAt: string; finishedAt: string; durationMs: number;
   pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string;
-  steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string;
+  steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string; agent?: AgentReport;
 }
 class Cancelled extends Error {}
 const BODY_LIMIT = 64 * 1024;
+const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
 const SLOW_MS = Number(process.env.QA_SLOW_PAGE_MS ?? 10_000); // page counts as slow when requests have not settled by then
 const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
 
 export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const t0 = Date.now(), startedAt = new Date().toISOString();
   fs.mkdirSync(path.join(inp.outDir, "shots"), { recursive: true });
-  const secrets = inp.credentials ? [inp.credentials.username, inp.credentials.password] : [];
+  const secrets = [...(inp.credentials ? [inp.credentials.username, inp.credentials.password] : []), ...(inp.data ?? []).map((d) => d.value)];
   const target = new URL(inp.target), site = target.hostname.replace(/^www\./, "");
   const allowPrivate = process.env.QA_ALLOW_PRIVATE === "1";
   const steps: RunSummary["steps"] = [], net: NetEntry[] = [], defects: Defect[] = [], pages = new Set<string>();
+  const loginFormMissing = (aiTried: boolean) => defect({ kind: "check_failed", title: "Login form not found", detail: `No password field on the start page, behind a login link, or at /login${aiTried ? "; the AI agent could not find one either" : ""}` });
+  let loginGap = false, journeyGap = false, guessing = false, agent: AgentReport | undefined; // guessing: a 404 on a URL we guessed is not a site defect
   const seen = new Set<string>(); let shots = 0, reqId = 0, lastFrame = 0, login: RunSummary["login"] = "skipped";
-  const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text, status, at: new Date().toISOString() }; steps.push(s); inp.emit({ type: "step", ...s }); };
+  // Step texts can quote page content (field values, "Welcome <email>"): the test account is removed before they are stored or streamed.
+  const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text: scrubText(text, secrets)!, status, at: new Date().toISOString() }; steps.push(s); inp.emit({ type: "step", ...s }); if (process.env.QA_DEBUG_STEPS) console.log("[step]", s.status, s.text); };
   const onSite = (u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === site || h.endsWith(`.${site}`); } catch { return false; } };
 
   const browser = await chromium.launch({ headless: true });
@@ -50,11 +57,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   let context: BrowserContext | undefined, page: Page | undefined;
   const checkpoint = async () => { if (Date.now() > inp.deadline) throw new Error("run exceeded its time limit"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); };
 
-  async function defect(d: Omit<Defect, "id" | "at" | "url"> & { url?: string }, shot = true) {
+  let lastClicked: ElementHandle | null = null; // element of the last click: highlighted when a request it caused fails
+  async function defect(d: Omit<Defect, "id" | "at" | "url"> & { url?: string }, shot = true, target?: ElementHandle | null) {
     const key = `${d.kind}|${d.title}`;
     if (seen.has(key)) return; seen.add(key);
     const full: Defect = { ...d, id: `D${defects.length + 1}`, at: new Date().toISOString(), url: d.url ?? page?.url() ?? inp.target };
-    if (shot && page && shots < 25) { const f = `shots/${full.id}.png`; await page.screenshot({ path: path.join(inp.outDir, f) }).then(() => { full.screenshot = f; shots++; }).catch(() => {}); }
+    if (shot && page && shots < 25) {
+      const f = `shots/${full.id}.png`;
+      const a = await annotatedScreenshot(page, path.join(inp.outDir, f), full.title, target).catch(() => ({ highlighted: false }));
+      if (fs.existsSync(path.join(inp.outDir, f))) { full.screenshot = f; full.highlighted = a.highlighted; shots++; }
+    }
     defects.push(full); inp.emit({ type: "defect", defect: full });
     fs.appendFileSync(path.join(inp.outDir, "defects.jsonl"), JSON.stringify(full) + "\n");
   }
@@ -95,13 +107,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       net.push(e); inp.emit({ type: "net", entry: e });
       fs.appendFileSync(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); // lets a viewer who reloads mid-run catch up
       const where = `${e.method} ${new URL(r.url()).pathname}`;
-      if (status >= 500) await defect({ kind: "http_5xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id });
-      else if (status >= 400 && (type === "document" || (api && status !== 401))) await defect({ kind: "http_4xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id });
+      if (status >= 500) await defect({ kind: "http_5xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, lastClicked);
+      else if (status >= 400 && !(guessing && type === "document" && status === 404) && (type === "document" || (api && status !== 401))) await defect({ kind: "http_4xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, lastClicked);
       else if (!resp && failure && !/BLOCKED_BY_CLIENT|ERR_ABORTED/.test(failure)) await defect({ kind: "request_failed", title: `Request failed: ${where}`, detail: failure, requestId: e.id }, false);
     };
     page.on("requestfinished", (r) => void record(r));
     page.on("requestfailed", (r) => void record(r, r.failure()?.errorText ?? "failed"));
-    page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text())) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, false); });
+    page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text()) && !(guessing && /Failed to load resource/.test(m.text()))) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, false); });
     page.on("pageerror", (err) => void defect({ kind: "page_error", title: `Uncaught exception: ${err.message.slice(0, 120)}`, detail: (err.stack ?? err.message).slice(0, 2000) }));
     page.on("framenavigated", (f) => { if (f === page!.mainFrame()) { pages.add(f.url()); inp.emit({ type: "nav", url: scrubText(f.url(), secrets)! }); } });
 
@@ -123,6 +135,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const settled = Date.now() - t;
       if (!r) return r;
       const asked = new URL(url).pathname, now = new URL(page!.url()).pathname;
+      await scanErrorUi();
       step(`${label}: ${asked}${now !== asked ? ` → redirected to ${now}` : ""} (HTTP ${r.status()}, page ready in ${(dom / 1000).toFixed(1)} s, ${idle ? `network settled in ${(settled / 1000).toFixed(1)} s` : "network still busy after 15 s"})`, r.status() >= 400 ? "fail" : "pass");
       if (!idle || settled > SLOW_MS) {
         const slowest = net.filter((n) => Date.parse(n.startedAt) >= t).sort((a, b) => b.ms - a.ms)[0];
@@ -130,6 +143,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           detail: `Opening ${url} took ${(settled / 1000).toFixed(1)} s until network requests settled (${idle ? "settled" : "still loading"}; limit ${SLOW_MS / 1000} s). Page ready (DOMContentLoaded) after ${(dom / 1000).toFixed(1)} s.${slowest ? ` Slowest request: ${slowest.method} ${slowest.url} (${(slowest.ms / 1000).toFixed(1)} s, HTTP ${slowest.status}).` : ""}` }, false);
       }
       return r;
+    };
+    /** An error message the user can see (alert, error toast, inline error) is a defect, highlighted on the screenshot. */
+    const scanErrorUi = async () => {
+      const ui = await findErrorUi(page!);
+      if (ui) await defect({ kind: "ui_error", title: `Error shown on ${new URL(page!.url()).pathname}: "${scrubText(ui.text, secrets)!.slice(0, 90)}"`, detail: scrubText(ui.text, secrets)! }, true, ui.handle);
     };
     const scrollThrough = async () => {
       for (let i = 0; i < 40; i++) {
@@ -140,20 +158,39 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       }
       await page!.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
       const broken = await page!.evaluate(() => Array.from(document.images).filter((im) => im.complete && im.naturalWidth === 0 && im.src && !im.src.startsWith("data:")).map((im) => im.currentSrc || im.src).slice(0, 5)).catch(() => [] as string[]);
-      if (broken.length) await defect({ kind: "check_failed", title: `Broken image on ${new URL(page!.url()).pathname}`, detail: broken.join("\n") });
+      if (broken.length) {
+        const img = await page!.evaluateHandle(() => Array.from(document.images).find((im) => im.complete && im.naturalWidth === 0 && im.src && !im.src.startsWith("data:")) ?? null).then((h) => h.asElement(), () => null);
+        await defect({ kind: "check_failed", title: `Broken image on ${new URL(page!.url()).pathname}`, detail: broken.join("\n") }, true, img as ElementHandle | null);
+      }
       await page!.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
     };
     const safeClick = async (loc: ReturnType<Page["locator"]>, what: string) => {
       const text = ((await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || (await loc.getAttribute("value").catch(() => "")) || "").trim();
       if (isIrreversible(text)) { step(`Did not click "${text}" (${what}): looks irreversible`, "warn"); return false; }
+      lastClicked = await loc.elementHandle().catch(() => null);
       await loc.click({ timeout: 10_000 });
       await page!.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+      await scanErrorUi();
       return true;
     };
 
+    const phase = (p: "plan" | "act" | "verify" | "report") => inp.emit({ type: "phase", phase: p });
     const home = await open(inp.target, "Opened the target");
     if (!home) throw new Error("the target did not load");
     if (home.status() >= 400) await defect({ kind: "http_4xx", title: `Target returned HTTP ${home.status()}`, detail: "" });
+
+    // ---- PLAN: the model proposes extra read-only checks for this site (guarded); fixed rules cover the rest ----
+    const model = agentModel();
+    agent = { used: false, model, calls: 0, dropped: [], plannedChecks: [], goals: [] };
+    const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; } };
+    phase("plan");
+    if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
+    else {
+      step(`AI agent (${model}) planning extra checks`);
+      try { agent.plannedChecks = await planChecks(actx, inp.plan.flows); agent.used = true; step(agent.plannedChecks.length ? `AI planned ${agent.plannedChecks.length} check(s): ${agent.plannedChecks.map((x) => `"${x}"`).join(", ")}` : "AI planned no extra checks", "info"); }
+      catch (e) { agent.note = e instanceof AgentUnavailable ? `AI agent unavailable: ${e.message}` : `AI planning failed: ${(e as Error).message.slice(0, 120)}`; step(agent.note, "warn"); }
+    }
+    phase("act");
 
     if (inp.plan.flows.includes("public")) {
       step("Scrolling the home page and checking images");
@@ -178,9 +215,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       await open(inp.target, "Back to the start page");
       const loginLink = page.locator("a[href*='login' i], a[href*='signin' i], a:has-text('Login'), a:has-text('Log in'), a:has-text('Sign in')").first();
       if (!(await page.locator("input[type=password]").count()) && await loginLink.count()) await safeClick(loginLink, "login link").catch(() => {});
-      if (!(await page.locator("input[type=password]").count())) await open(new URL("/login", target).toString(), "Tried /login");
+      if (!(await page.locator("input[type=password]").count())) { guessing = true; await open(new URL("/login", target).toString(), "Tried /login (a guess)"); guessing = false; }
       const pw = page.locator("input[type=password]").first();
-      if (!(await pw.count())) { step("No login form found", "fail"); await defect({ kind: "check_failed", title: "Login form not found", detail: "No password field on the start page, behind a login link, or at /login" }); login = "failed"; }
+      if (!(await pw.count())) {
+        loginGap = true; login = "failed";
+        // With the agent available the defect waits until it has also looked (sites name login "Enter", "Account", ...).
+        if (agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) step("No login form found by the fixed rules; the AI agent will look", "warn");
+        else { step("No login form found", "fail"); await loginFormMissing(false); }
+      }
       else {
         step("Login form found", "pass");
         if (!inp.credentials) step("No test account in the plan: login not attempted");
@@ -196,7 +238,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           await page.waitForTimeout(2500); await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
           const stillForm = await page.locator("input[type=password]").isVisible().catch(() => false);
           if (!stillForm || page.url() !== before) { login = "passed"; step(`Logged in with the test account (now at ${new URL(page.url()).pathname})`, "pass"); }
-          else { login = "failed"; step("Login with the test account did not succeed", "fail"); await defect({ kind: "check_failed", title: "Login with the test account failed", detail: `Still on ${page.url()} with the password field visible after submitting.` }); }
+          else { login = "failed"; loginGap = true; step("Login with the test account did not succeed", "fail"); await defect({ kind: "check_failed", title: "Login with the test account failed", detail: `Still on ${page.url()} with the password field visible after submitting.` }, true, await pw.elementHandle().catch(() => null)); }
         }
       }
     }
@@ -207,17 +249,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       else {
         await open(inp.target, "Back to the start page");
         const product = page.locator("a[href*='product' i], a[href*='/p/'], a[href*='item' i]").first();
-        if (!(await product.count())) step("No product link found on the start page", "warn");
+        if (!(await product.count())) { step("No product link found on the start page", "warn"); journeyGap = true; }
         else {
           await safeClick(product, "product"); step(`Opened a product: ${new URL(page.url()).pathname}`, "pass");
           const size = page.locator("button").filter({ hasText: /^\s*(XS|S|M|L|XL|XXL|\d{1,2})\s*$/ }).first();
           if (await size.count()) { await safeClick(size, "size"); step(`Selected size ${(await size.innerText()).trim()}`, "pass"); }
           const add = page.locator("button").filter({ hasText: /add to (cart|bag)/i }).first();
-          if (!(await add.count())) step("No Add to cart button", "warn");
+          if (!(await add.count())) { step("No Add to cart button", "warn"); journeyGap = true; }
           else {
             await safeClick(add, "add to cart"); await page.waitForTimeout(1500); step("Clicked Add to cart", "pass");
             const cart = page.locator("a[href*='cart' i]").first();
-            if (await cart.count()) await safeClick(cart, "cart"); else await open(new URL("/cart", target).toString(), "Opened /cart");
+            if (await cart.count()) await safeClick(cart, "cart"); else { guessing = true; await open(new URL("/cart", target).toString(), "Tried /cart (a guess)"); guessing = false; }
             const hasTotal = await page.getByText(/total|subtotal/i).first().isVisible().catch(() => false);
             step(hasTotal ? "Cart shows a total" : "Cart page has no visible total", hasTotal ? "pass" : "fail");
             if (!hasTotal) await defect({ kind: "check_failed", title: "Cart has no visible total after Add to cart", detail: page.url() });
@@ -226,7 +268,73 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         }
       }
     }
-    if (inp.plan.expected) step(`Noted for the AI agent (Week 3): "${inp.plan.expected}"`, "info");
+    // ---- ACT (fallback): where the fixed selectors found nothing, the agent tries the same goal its own way ----
+    // ---- VERIFY: the user's expectation and the AI-planned checks, judged from the page and a screenshot ----
+    const agentOk = () => !!model && !(agent!.note ?? "").startsWith("AI agent unavailable");
+    let stop = false;
+    const runOne = async (g: AgentGoal) => {
+      if (stop || !agentOk()) return undefined;
+      await checkpoint();
+      step(`AI ${g.kind === "task" ? "task" : "check"}: ${g.text}`);
+      try { const r = await runGoal(actx, g); agent!.goals.push(r); return r; }
+      catch (e) { if (e instanceof AgentUnavailable) { agent!.note = `AI agent unavailable: ${e.message}`; step(agent!.note, "warn"); stop = true; return undefined; } throw e; }
+    };
+    /** A task's result is decided by a fixed check, not by the model: "done" must be confirmed, and a task that ran out of steps still counts if the check passes. */
+    const confirmTask = async (r: Awaited<ReturnType<typeof runOne>>, check: () => Promise<boolean>, what: string) => {
+      if (!r) return false;
+      const ok = await check().catch(() => false);
+      if (r.outcome !== "done") {
+        if (ok) { r.reason = `${what} confirmed by a fixed check (the agent did not say done: ${r.reason})`; r.outcome = "done"; step(`AI task reached its goal, confirmed by a fixed check: ${what}`, "pass"); return true; }
+        step(`AI task not completed (${r.outcome}): ${r.reason}`, "warn"); return false;
+      }
+      if (!ok) { r.outcome = "gave_up"; r.reason = `the agent said done, but ${what} could not be confirmed`; }
+      step(ok ? `AI task done and confirmed: ${what}` : `AI task claimed done, not confirmed: ${what}`, ok ? "pass" : "warn");
+      return ok;
+    };
+    let aiLogin = false;
+    if (agentOk()) {
+      agent.used = true;
+      if (loginGap && inp.credentials) {
+        await open(inp.target, "Back to the start page for the AI login");
+        const before = page!.url();
+        const r = await runOne({ id: "G-login", kind: "task", origin: "fallback", text: "Log in with the test account: open the login form if needed, fill it with {{username}} and {{password}} and submit it." });
+        aiLogin = await confirmTask(r, async () => { await page!.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {}); return !(await page!.locator("input[type=password]").isVisible().catch(() => false)) && page!.url() !== before; }, "signed in (password field gone)");
+        if (aiLogin) login = "passed";
+        else if (!(await page!.locator("input[type=password]").count().catch(() => 0))) await loginFormMissing(true);
+      } else if (loginGap) {
+        await open(inp.target, "Back to the start page to find the login form");
+        const r = await runOne({ id: "G-login-form", kind: "task", origin: "fallback", text: "Find and open the page with the login form (email or username and password). Do not fill it or submit it." });
+        const found = await confirmTask(r, async () => page!.locator("input[type=password]").first().isVisible(), "login form shown (password field visible)");
+        if (found) step(`Login form found by the AI agent at ${new URL(page!.url()).pathname}`, "pass"); else await loginFormMissing(true);
+      }
+      // Order under the time budget: the user's own expectation first, then the journey fallback, then the AI-planned checks.
+      const verify = async (g: AgentGoal) => {
+        if (stop) return;
+        phase("verify");
+        await open(inp.target, `Back to the start page for the check "${g.text.slice(0, 60)}"`);
+        const r = await runOne(g); if (!r) return;
+        step(`AI check ${r.outcome}: "${g.text}" — ${r.reason}`, r.outcome === "pass" ? "pass" : r.outcome === "fail" ? "fail" : "warn");
+        if (r.outcome === "fail") {
+          const h = r.evidenceIndex ? await page!.locator(`[data-qa-i="${r.evidenceIndex}"]`).first().elementHandle().catch(() => null) : null;
+          await defect({ kind: "expectation_failed", source: "ai", title: `${g.origin === "user" ? "Expectation" : "AI check"} not met: ${g.text.slice(0, 100)}`, detail: `${r.reason} (verdict by ${model}; review before filing)` }, true, h);
+        }
+      };
+      if (inp.plan.expected) await verify({ id: "G-user", kind: "verify", origin: "user", text: inp.plan.expected });
+      if (!stop && inp.plan.flows.includes("journey") && (journeyGap || aiLogin) && (login === "passed" || !inp.credentials)) {
+        phase("act");
+        await open(inp.target, "Back to the start page");
+        const r = await runOne({ id: "G-journey", kind: "task", origin: "fallback", text: "Open any product, choose a size if one is required, add it to the cart, then open the cart page. Do not check out." });
+        await confirmTask(r, async () => /cart|basket|bag/i.test(page!.url()) || await page!.getByText(/total|subtotal/i).first().isVisible(), "cart page with a total");
+      }
+      for (const [i, t] of agent.plannedChecks.entries()) await verify({ id: `G-plan-${i + 1}`, kind: "verify", origin: "plan", text: t });
+    } else {
+      if (loginGap || journeyGap || inp.plan.expected) step(`AI goals skipped: ${agent.note ?? "agent unavailable"}`, "info");
+      if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
+    }
+
+    // ---- REPORT ----
+    phase("report");
+    if (agent.used) await summarize(agent, { host: target.host, pages: pages.size, requests: net.length, defects: defects.map((d) => ({ title: d.title, detail: d.detail.slice(0, 200) })) });
     await page.screenshot({ path: path.join(inp.outDir, "final.png") }).catch(() => {});
     await cdp.send("Page.stopScreencast").catch(() => {});
     return await finish(defects.length ? "defect_detected" : "completed");
@@ -251,7 +359,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const s: RunSummary = {
       outcome, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: [...pages].map((p) => scrubText(p, secrets)!),
       requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
-      har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name,
+      har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent,
     };
     fs.writeFileSync(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
     return s;

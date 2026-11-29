@@ -83,13 +83,13 @@ export function buildQuestions(p: Probe): Question[] {
   const host = new URL(p.finalUrl).host;
   const auth = p.hasLogin || p.hasSignup || p.spa, shop = p.hasCart || p.hasCheckout || p.spa;
   const flows: Option[] = [{ value: "public", label: "Public pages (load, links, console, network, layout)" }];
-  if (auth) flows.push({ value: "auth", label: "Sign-up and login forms" });
-  if (shop) flows.push({ value: "journey", label: "Shopping journey (product, cart, checkout form)" });
+  flows.push({ value: "auth", label: `Sign-up and login forms${auth ? "" : " (not detected on the first page)"}` });
+  flows.push({ value: "journey", label: `Shopping journey (product, cart; stops before checkout)${shop ? "" : " (not detected on the first page)"}` });
   const q: Question[] = [
     { id: "authorized", kind: "confirm", prompt: `I own ${host} or have the owner's written permission to test it.`, required: true },
-    { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: flows.map((f) => f.value) },
+    { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: ["public", ...(auth ? ["auth"] : []), ...(shop ? ["journey"] : [])] },
   ];
-  if (auth) q.push({ id: "credentials", kind: "credential", prompt: "Logged-in pages need a test account. Pick one from the vault, add one (stored encrypted), or skip logged-in testing.", required: true });
+  q.push({ id: "credentials", kind: "credential", prompt: "Login and logged-in pages need a test account. Pick one from the vault, add one (stored encrypted), or skip logged-in testing.", required: true });
   if (shop) q.push({ id: "placeOrder", kind: "choice", prompt: "At checkout, may I place a Cash on Delivery test order? Card or UPI payments are never automated.", required: true, default: "no",
     options: [{ value: "no", label: "No, stop before placing the order" }, { value: "cod", label: "Yes, Cash on Delivery only" }] });
   q.push({ id: "expected", kind: "text", prompt: "Anything specific to check, or what counts as success? (optional)", required: false, placeholder: "e.g. the cart total must include shipping once" });
