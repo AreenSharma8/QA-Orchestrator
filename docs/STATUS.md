@@ -169,6 +169,21 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - "Related source file" is the bundled script and line the browser reports; the original source file needs the site's source maps, which are not read.
 - Server logs are not read (no server access); the report gives the request IDs and time to find them.
 
+## Login with sign-up fallback, readable ticket page (2026-11-30)
+
+**Verified (executed):**
+- `app-signup.test.ts` (4 tests, real browser, a local shop built like the Forever storefront):
+  - an unregistered account goes login → "User doesn't exists" → sign up with the saved name, email and password → log in again → home page, with no defects and no account values in the stored run;
+  - the same account later logs in directly without a second sign-up;
+  - with sign-up not allowed, the failed login is reported with the site's message and a hint;
+  - a wrong password never triggers a sign-up.
+- Shown in the workspace with the saved `kana.*` account on that local shop: the four steps ran in about 12 s and the account was created; the live viewport, network inspector (`POST /api/user/login`, `/register`, `/login`) and step log followed along.
+- The mock Jira ticket page was rebuilt and checked in the browser (report card, inline screenshots, console and HAR panels).
+
+**Not verified:**
+- Not run against foreverfrontend-sigma.vercel.app with the account: the run types a password into the live site, so it is started by the owner from the workspace. Its backend currently times out on database queries, so login and sign-up there are expected to fail with that error until the database is reachable.
+- Sign-up forms with extra required fields (phone, terms checkbox, captcha) are not filled; such a sign-up is reported as failed with the site's message.
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
