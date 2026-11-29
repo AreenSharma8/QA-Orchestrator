@@ -156,6 +156,19 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - No real Jira Cloud site has been used. The client follows the documented REST v3 calls, but field rules differ per project (for example a required component). A push without the priority field is retried once; other required fields would show as a Jira error on the draft.
 - Drafts are written from the run's facts by fixed rules, not by the AI; only AI-verdict defects carry model text (their reason).
 
+## Jira report format v2: QA Issue Report (2026-11-30)
+
+**Verified (executed):**
+- `app-jira.test.ts` (5 tests) checks the eight sections in order, the issue ID, the environment lines (browser version, scan time, build ID), the network evidence with the response body and initiator, console lines limited to the 30 s around the failure, server request IDs without cookies, the screenshot and trace lines, the rules-based root cause and fix, AI analysis refused when no model is set, and a push with 5 attachments (3 PNGs, HAR, console log) and ADF code blocks and headings.
+- `evidence.test.ts` (3 tests) checks the request linked to an on-page error, request IDs, the database-timeout root cause, a null-data JavaScript error pointing at the bundle line, and that the panel views highlight the failing request and say how they were made.
+- `app-run.test.ts` with a real browser checks that the Console and Network images are written for the 500, `console.log` holds the console error and no password, the trace is dropped when the test account was typed and kept (a valid zip) when not, and the browser version, build line and initiator are recorded.
+
+**Not verified / limits:**
+- The Console and Network images are drawn from captured data, not photographs of DevTools (a headless browser has none). They show the same facts.
+- Jira descriptions list the images in section 6; they are attachments, not inline images (inline images need Jira media IDs that the REST attachment call does not return).
+- "Related source file" is the bundled script and line the browser reports; the original source file needs the site's source maps, which are not read.
+- Server logs are not read (no server access); the report gives the request IDs and time to find them.
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
