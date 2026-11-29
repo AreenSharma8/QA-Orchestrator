@@ -184,6 +184,15 @@ Verified locally (headless, demo app): one session recording (`session.webm`), t
 - Not run against foreverfrontend-sigma.vercel.app with the account: the run types a password into the live site, so it is started by the owner from the workspace. Its backend currently times out on database queries, so login and sign-up there are expected to fail with that error until the database is reachable.
 - Sign-up forms with extra required fields (phone, terms checkbox, captcha) are not filled; such a sign-up is reported as failed with the site's message.
 
+## PDF reports (2026-11-30)
+
+**Verified (executed):**
+- `app-jira.test.ts` checks a per-defect PDF (valid `%PDF`, file name from the issue ID, the draft records it), a whole-run PDF (bigger, with a cover page), PDFs kept in the run folder, the eight section titles and the request found in the PDF text (via PyMuPDF when installed), and 404 for another workspace.
+- Sample from the real run on foreverfrontend-sigma.vercel.app: 9 pages, 958 KB, made in about 3 s. Pages were rendered to images and checked: cover with counts and the issue list, then each report with sections 1-8, full-width screenshots (failure, Console, Network), the console log and the HAR table.
+
+**Limits:**
+- Printing is done by headless Chromium on the server; external links in the PDF point to the live site and to this app (the trace link needs a signed-in user).
+
 ## Known gaps / honest limitations
 
 - Embeddings are a lexical feature-hashing stand-in, not a semantic model.
