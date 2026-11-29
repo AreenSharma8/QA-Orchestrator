@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium, type BrowserContext, type ElementHandle, type Page, type Request } from "playwright";
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
+import { renderPanels } from "./panels.ts";
+import type { ConsoleMsg } from "./evidence.ts";
 import { agentModel, AgentUnavailable, planChecks, runGoal, summarize, type AgentContext, type AgentGoal, type AgentReport, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "../scope.ts";
 import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
@@ -31,6 +33,7 @@ export interface RunSummary {
   outcome: "completed" | "defect_detected" | "cancelled" | "failed"; startedAt: string; finishedAt: string; durationMs: number;
   pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string;
   steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string; agent?: AgentReport;
+  browser?: string; appBuild?: string; trace?: string; traceNote?: string; console?: string;
 }
 class Cancelled extends Error {}
 const BODY_LIMIT = 64 * 1024;
@@ -46,6 +49,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const allowPrivate = process.env.QA_ALLOW_PRIVATE === "1";
   const steps: RunSummary["steps"] = [], net: NetEntry[] = [], defects: Defect[] = [], pages = new Set<string>();
   const loginFormMissing = (aiTried: boolean) => defect({ kind: "check_failed", title: "Login form not found", detail: `No password field on the start page, behind a login link, or at /login${aiTried ? "; the AI agent could not find one either" : ""}` });
+  const consoleMsgs: ConsoleMsg[] = [], initiators = new Map<string, string>();
+  let typedSecret = false, browserVersion = "", appBuild = "";
   let loginGap = false, journeyGap = false, guessing = false, agent: AgentReport | undefined; // guessing: a 404 on a URL we guessed is not a site defect
   const seen = new Set<string>(); let shots = 0, reqId = 0, lastFrame = 0, login: RunSummary["login"] = "skipped";
   // Step texts can quote page content (field values, "Welcome <email>"): the test account is removed before they are stored or streamed.
@@ -76,6 +81,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       viewport: { width: inp.profile.width, height: inp.profile.height }, isMobile: inp.profile.mobile, hasTouch: inp.profile.mobile,
       locale: "en-US", timezoneId: "UTC", recordHar: { path: harTmp, content: "embed", mode: "full" },
     });
+    browserVersion = `Chromium ${browser.version()} (headless)`;
+    await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
     await context.addInitScript(NAME_SHIM);
     await context.route("**/*", (route) => {
       const r = route.request(); let host = "";
@@ -93,6 +100,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const resp = await r.response().catch(() => null);
       const type = r.resourceType(), status = resp?.status() ?? 0, mime = resp?.headers()["content-type"] ?? "";
       const e: NetEntry = { id: ++reqId, method: r.method(), url: scrubText(r.url(), secrets)!, status, type, ms: Date.now() - (started.get(r) ?? Date.now()), startedAt: new Date(started.get(r) ?? Date.now()).toISOString(), mime };
+      const ini = initiators.get(r.url()); if (ini) e.initiator = scrubText(ini, secrets);
       if (failure) e.failure = failure;
       started.delete(r);
       const api = type === "xhr" || type === "fetch";
@@ -113,7 +121,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     };
     page.on("requestfinished", (r) => void record(r));
     page.on("requestfailed", (r) => void record(r, r.failure()?.errorText ?? "failed"));
+    page.on("console", (m) => {
+      const t = m.type(), loc = m.location();
+      if ((t === "error" || t === "warning") && consoleMsgs.length < 1000 && !(guessing && /Failed to load resource/.test(m.text())))
+        consoleMsgs.push({ type: t, text: scrubText(m.text(), secrets)!.slice(0, 2000), at: new Date().toISOString(), source: loc?.url ? scrubText(`${loc.url}:${(loc.lineNumber ?? 0) + 1}`, secrets) : undefined });
+    });
     page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text()) && !(guessing && /Failed to load resource/.test(m.text()))) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, false); });
+    page.on("pageerror", (err) => { if (consoleMsgs.length < 1000) consoleMsgs.push({ type: "exception", text: scrubText(`Uncaught ${err.stack ?? err.message}`, secrets)!.slice(0, 2000), at: new Date().toISOString(), source: /\((https?:[^)]+)\)/.exec(err.stack ?? "")?.[1] }); });
     page.on("pageerror", (err) => void defect({ kind: "page_error", title: `Uncaught exception: ${err.message.slice(0, 120)}`, detail: (err.stack ?? err.message).slice(0, 2000) }));
     page.on("framenavigated", (f) => { if (f === page!.mainFrame()) { pages.add(f.url()); inp.emit({ type: "nav", url: scrubText(f.url(), secrets)! }); } });
 
@@ -123,6 +137,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const now = Date.now(); if (now - lastFrame < 120) return; lastFrame = now; // ~8 fps is enough to watch
       inp.emit({ type: "frame", data: f.data });
     });
+    // Which script made each request (Network panel "Initiator" column).
+    cdp.on("Network.requestWillBeSent", (ev: { request: { url: string }; initiator?: { url?: string; lineNumber?: number; stack?: { callFrames?: { url: string; lineNumber: number }[] } } }) => {
+      const f = ev.initiator?.stack?.callFrames?.find((c) => c.url), at = f ? `${f.url}:${f.lineNumber + 1}` : ev.initiator?.url ? `${ev.initiator.url}${ev.initiator.lineNumber !== undefined ? `:${ev.initiator.lineNumber + 1}` : ""}` : "";
+      if (at) initiators.set(ev.request.url, at);
+    });
+    await cdp.send("Network.enable").catch(() => {});
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 1280, maxHeight: 900, everyNthFrame: 1 });
 
     // ---------------- steps ----------------
@@ -178,11 +198,20 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const home = await open(inp.target, "Opened the target");
     if (!home) throw new Error("the target did not load");
     if (home.status() >= 400) await defect({ kind: "http_4xx", title: `Target returned HTTP ${home.status()}`, detail: "" });
+    // Build / commit ID, if the site exposes one (meta tags, Next.js build id, a global version), else the main bundle name.
+    appBuild = await page.evaluate(() => {
+      const meta = Array.from(document.querySelectorAll<HTMLMetaElement>("meta[name]")).find((m) => /^(version|app-version|build|build-id|commit|git-commit|release)$/i.test(m.name))?.content;
+      const w = window as unknown as Record<string, unknown>, next = (w.__NEXT_DATA__ as { buildId?: string } | undefined)?.buildId;
+      const glob = ["__APP_VERSION__", "APP_VERSION", "__BUILD__", "__COMMIT__"].map((k) => w[k]).find((v) => typeof v === "string") as string | undefined;
+      if (meta || next || glob) return `${meta ?? next ?? glob}${next && !meta ? " (Next.js build id)" : ""}`;
+      const bundle = Array.from(document.scripts).map((s) => s.src).find((s) => /\/(index|main|app)[-.][A-Za-z0-9_-]{6,}\.js$/.test(s));
+      return bundle ? `not exposed by the site; front-end bundle ${bundle.split("/").pop()}` : "not exposed by the site";
+    }).catch(() => "not exposed by the site");
 
     // ---- PLAN: the model proposes extra read-only checks for this site (guarded); fixed rules cover the rest ----
     const model = agentModel();
     agent = { used: false, model, calls: 0, dropped: [], plannedChecks: [], goals: [] };
-    const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; } };
+    const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, onSecretTyped: () => { typedSecret = true; }, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; } };
     phase("plan");
     if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
     else {
@@ -230,6 +259,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           const form = page.locator("form").filter({ has: pw }).first();
           const scope = (await form.count()) ? form : page.locator("body");
           const user = scope.locator("input[type=email], input[name*=email i], input[autocomplete=username], input[type=text]").first();
+          typedSecret = true;
           await user.fill(inp.credentials.username); await pw.fill(inp.credentials.password);
           step("Filled the test account (values hidden)");
           const before = page.url();
@@ -346,7 +376,18 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   }
 
   async function finish(outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
-    await context?.close().catch(() => {}); await browser.close().catch(() => {});
+    // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
+    let trace: string | undefined, traceNote: string | undefined;
+    if (context) {
+      if (typedSecret) { await context.tracing.stop().catch(() => {}); traceNote = "not kept: this run typed test-account values, which a Playwright trace stores in plain text (use the HAR, screenshots and step log)"; }
+      else if (await context.tracing.stop({ path: path.join(inp.outDir, "trace.zip") }).then(() => true, () => false)) trace = "trace.zip";
+    }
+    await context?.close().catch(() => {});
+    // Console log file and DevTools-style Console / Network images for each defect.
+    fs.writeFileSync(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));
+    fs.writeFileSync(path.join(inp.outDir, "console.log"), consoleMsgs.map((m) => `${m.at} [${m.type}] ${m.text}${m.source ? `  (${m.source})` : ""}`).join("\n") + "\n");
+    for (const d of defects.slice(0, 15)) Object.assign(d, await renderPanels(browser, inp.outDir, d, consoleMsgs, net).catch(() => ({})));
+    await browser.close().catch(() => {});
     let har: string | undefined;
     if (fs.existsSync(harTmp)) {
       const raw = JSON.parse(fs.readFileSync(harTmp, "utf8"));
@@ -360,6 +401,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       outcome, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: [...pages].map((p) => scrubText(p, secrets)!),
       requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
       har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent,
+      browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
     };
     fs.writeFileSync(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
     return s;

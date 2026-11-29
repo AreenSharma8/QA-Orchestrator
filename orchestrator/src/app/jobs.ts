@@ -91,6 +91,6 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}`, { run: true });
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
-  if (summary.defects) await (await import("./jira.ts")).createDrafts(row.workspace_id, sid).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
+  if (summary.defects) await (await import("./jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   return summary;
 }

@@ -108,6 +108,8 @@ export interface AgentContext {
   page: Page; target: URL; onSite: (u: string) => boolean; credentials?: { username: string; password: string };
   /** The workspace's saved test data (vault). The model only sees names and kinds; values are filled in here. */
   data?: TestDatum[];
+  /** Told when a test-account or saved value is typed (the run then keeps no Playwright trace, which would store it in plain text). */
+  onSecretTyped?: () => void;
   step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; checkpoint: () => Promise<void>;
   deadline: number; report: AgentReport; lastTarget: (h: ElementHandle | null) => void;
 }
@@ -197,6 +199,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       else if ("error" in resolveFill(v, el.type, c)) reject((resolveFill(v, el.type, c) as { error: string }).error);
       else {
         const real = (resolveFill(v, el.type, c) as { value: string }).value;
+        if (/\{\{/.test(v)) c.onSecretTyped?.();
         const ok = await elementAt(c.page, el.i).fill(real, { timeout: 8000 }).then(() => true, () => false);
         if (ok) accept(`fill [${el.i}] ${el.desc} with ${/^\{\{/.test(v) ? v : `"${v}"`}`); else reject("field could not be filled");
       }

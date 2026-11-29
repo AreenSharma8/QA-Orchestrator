@@ -5,8 +5,9 @@ import { Redis } from "ioredis";
 export interface NetEntry {
   id: number; method: string; url: string; status: number; type: string; ms: number; failure?: string; startedAt: string;
   requestHeaders?: Record<string, string>; requestBody?: string; responseHeaders?: Record<string, string>; responseBody?: string; mime?: string;
+  initiator?: string; // script (file:line) that made the request, from the DevTools protocol
 }
-export interface Defect { id: string; kind: "http_5xx" | "http_4xx" | "request_failed" | "console_error" | "page_error" | "check_failed" | "ui_error" | "expectation_failed"; title: string; detail: string; url: string; at: string; screenshot?: string; highlighted?: boolean; requestId?: number; step?: string; source?: "rules" | "ai" }
+export interface Defect { id: string; kind: "http_5xx" | "http_4xx" | "request_failed" | "console_error" | "page_error" | "check_failed" | "ui_error" | "expectation_failed"; title: string; detail: string; url: string; at: string; screenshot?: string; consoleShot?: string; networkShot?: string; highlighted?: boolean; requestId?: number; step?: string; source?: "rules" | "ai" }
 export type LiveEvent =
   | { type: "frame"; data: string }
   | { type: "nav"; url: string }

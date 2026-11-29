@@ -106,3 +106,6 @@ CREATE TABLE IF NOT EXISTS app_drafts (
   updated_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (session_id, defect_id)
 );
+-- Report format v2: a readable issue ID per workspace (QA-<year>-<0000>) and the root-cause analysis used in the report.
+ALTER TABLE app_drafts ADD COLUMN IF NOT EXISTS issue_no integer;
+ALTER TABLE app_drafts ADD COLUMN IF NOT EXISTS rca jsonb;

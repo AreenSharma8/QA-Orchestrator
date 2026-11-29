@@ -136,10 +136,12 @@ export function appRouter(): express.Router {
   }));
   r.get("/sessions/:id/files/:name", A.requireUser(), h(async (req, res) => {
     const name = String(req.params.name);
-    if (!/^(final\.png|D\d{1,3}\.png)$/.test(name)) return res.status(400).json({ error: "bad file name" });
-    const f = path.join(await runDir(req), name === "final.png" ? "" : "shots", name);
+    if (!/^(final\.png|D\d{1,3}(-console|-network)?\.png|trace\.zip|console\.log)$/.test(name)) return res.status(400).json({ error: "bad file name" });
+    const f = path.join(await runDir(req), /^D\d/.test(name) ? "shots" : "", name);
     if (!fs.existsSync(f)) return res.status(404).json({ error: "not found" });
-    res.setHeader("cache-control", "private, max-age=300"); res.type("png").sendFile(f);
+    res.setHeader("cache-control", "private, max-age=300");
+    if (name === "trace.zip") res.setHeader("content-disposition", `attachment; filename="${String(req.params.id)}-trace.zip"`);
+    res.type(name.endsWith(".png") ? "png" : name.endsWith(".zip") ? "application/zip" : "text/plain").sendFile(f);
   }));
 
   // ---------- Jira: settings, drafts, push, exported log ----------
@@ -149,6 +151,7 @@ export function appRouter(): express.Router {
   r.get("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.listDrafts(req.user!.workspaceId, String(req.params.id))); }));
   r.post("/sessions/:id/drafts", A.requireUser(), h(async (req, res) => { await I.getSession(req.user!, String(req.params.id)); res.json(await J.createDrafts(req.user!.workspaceId, String(req.params.id))); }));
   r.patch("/drafts/:id", A.requireUser(), h(async (req, res) => res.json(await J.updateDraft(req.user!, String(req.params.id), req.body ?? {}))));
+  r.post("/drafts/:id/ai", A.requireUser(), h(async (req, res) => res.json(await J.aiAnalyseDraft(req.user!, String(req.params.id)))));
   r.post("/drafts/:id/push", A.requireUser(), h(async (req, res) => res.json(await J.pushDraft(req.user!, String(req.params.id)))));
   r.get("/exports", A.requireUser(), h(async (req, res) => res.json(await J.exportsLog(req.user!.workspaceId))));
 
