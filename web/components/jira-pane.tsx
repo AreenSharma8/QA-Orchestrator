@@ -122,7 +122,7 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
     if (!list) return;
     const L = list.ordered ? "ol" : "ul";
     out.push(<L key={out.length} className={`${list.ordered ? "list-decimal" : "list-disc"} space-y-0.5 pl-5 text-slate-200`}>{list.items.map((it, i) => {
-      const m = /^([A-Z][\w /()-]{1,40}):\s(.*)$/.exec(it);
+      const m = /^([A-Z][^:]{1,70}):\s(.*)$/.exec(it);
       return <li key={i}>{m ? <><span className="text-slate-400">{m[1]}:</span> {m[2]}</> : it}</li>;
     })}</L>);
     list = undefined;

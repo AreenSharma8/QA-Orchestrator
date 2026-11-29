@@ -37,9 +37,10 @@ function CredentialField({ value, onChange }: { value: Answers; onChange: (v: An
       {mode === "new" && (
         <div className="space-y-1.5">
           <input className="input" placeholder="Label (e.g. staging-admin)" value={(value.label as string) ?? ""} onChange={(e) => onChange({ ...value, mode, label: e.target.value })} />
-          <input className="input" placeholder="Test user name or email" autoComplete="off" value={(value.username as string) ?? ""} onChange={(e) => onChange({ ...value, mode, username: e.target.value })} />
+          <input className="input" placeholder="Name (used if the site needs a sign-up)" autoComplete="off" value={(value.name as string) ?? ""} onChange={(e) => onChange({ ...value, mode, name: e.target.value })} />
+          <input className="input" placeholder="Test email or user name" autoComplete="off" value={(value.username as string) ?? ""} onChange={(e) => onChange({ ...value, mode, username: e.target.value })} />
           <input className="input" type="password" placeholder="Test password" autoComplete="new-password" value={(value.password as string) ?? ""} onChange={(e) => onChange({ ...value, mode, password: e.target.value })} />
-          <p className="text-[11px] text-slate-500">Saved encrypted (AES-256-GCM) in this workspace's vault. Use a test account, never a real one.</p>
+          <p className="text-[11px] text-slate-500">Saved encrypted (AES-256-GCM) in this workspace's vault as label.name / label.username / label.password. Use a test account, never a real one.</p>
         </div>
       )}
       {mode === "vault" && (
@@ -91,7 +92,7 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
     setBusy(true); setErr("");
     try { onSession(await fn()); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
-  const pending = session ? session.intake.questions.filter((q) => (q.required || q.kind === "text") && session.intake.answers[q.id] === undefined) : [];
+  const pending = session ? session.intake.questions.filter((q) => session.intake.answers[q.id] === undefined) : [];
   const lastAsk = session ? [...session.messages].reverse().find((m) => m.role === "ai") : undefined;
 
   return (
