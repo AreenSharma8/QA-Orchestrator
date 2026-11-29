@@ -76,3 +76,11 @@ CREATE TABLE IF NOT EXISTS app_audit (
   detail       jsonb NOT NULL DEFAULT '{}'::jsonb,
   at           timestamptz NOT NULL DEFAULT now()
 );
+-- Week 2: run results per session and per-workspace settings (browser profile).
+ALTER TABLE app_test_sessions ADD COLUMN IF NOT EXISTS run jsonb;
+CREATE TABLE IF NOT EXISTS app_settings (
+  workspace_id text NOT NULL REFERENCES app_workspaces(id) ON DELETE CASCADE,
+  key          text NOT NULL,
+  value        jsonb NOT NULL,
+  PRIMARY KEY (workspace_id, key)
+);

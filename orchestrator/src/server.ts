@@ -42,6 +42,7 @@ export async function serve(port: number): Promise<void> {
     const { appRouter } = await import("./app/routes.ts");
     await migrate();
     app.use("/api", appRouter());
+    if (process.env.QA_WEB_WORKER !== "0") (await import("./app/jobs.ts")).startWorker(); // BullMQ consumer for web runs
   }
   // Legacy machine API (Bearer key). Everything below is disabled when QA_API_KEY is not set.
   app.use((req, res, next) => {

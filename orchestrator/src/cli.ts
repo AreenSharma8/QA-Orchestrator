@@ -122,6 +122,12 @@ async function main() {
       for (const [label, c] of [["approved", a], ["proposed", p]] as const) if (c) { console.log(`${label}: v${c.version} ${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)}, inventory ${c.inventoryHash.slice(0, 12)}`); for (const x of c.cases) console.log(`  ${x.id.padEnd(30)} ${x.mode.padEnd(12)} ${x.severity.padEnd(8)} ${x.feature}`); }
       if (!a && !p) console.log("no catalog yet");
     } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
+  } else if (cmd === "worker") {
+    if (!process.env.REDIS_URL || !process.env.DATABASE_URL) throw new Error("worker needs REDIS_URL and DATABASE_URL");
+    const { migrate } = await import("./app/db.ts");
+    await migrate();
+    (await import("./app/jobs.ts")).startWorker();
+    console.log("web-run worker started (BullMQ)");
   } else if (cmd === "serve") {
     const { serve } = await import("./server.ts");
     await serve(Number(f.port ?? process.env.PORT ?? 8080));

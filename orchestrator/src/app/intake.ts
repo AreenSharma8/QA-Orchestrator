@@ -4,6 +4,7 @@ import type { AuthUser } from "./auth.ts";
 import { isPrivateHost } from "../scope.ts";
 import { putSecret, secretExists } from "./vault.ts";
 import { newId } from "./security.ts";
+import { enqueueRun } from "./jobs.ts";
 
 /**
  * Conversational intake (blueprint FR-01/FR-02): the user gives a URL, the server probes it once,
@@ -115,7 +116,7 @@ export async function listSessions(ws: string) {
 export async function getSession(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   const messages = (await db().query("SELECT id, role, body, created_at FROM app_messages WHERE session_id=$1 ORDER BY id", [sid])).rows;
-  return { id: s.id, target_url: s.target_url, state: s.state, intake: s.intake, messages };
+  return { id: s.id, target_url: s.target_url, state: s.state, intake: s.intake, run: (s as { run?: unknown }).run ?? null, messages };
 }
 
 function probeSummary(p: Probe): string {
@@ -221,5 +222,15 @@ export async function start(u: AuthUser, sid: string) {
   await save(sid, "queued", s.intake);
   await addMessage(sid, "system", { text: "Run queued." });
   await audit(u.workspaceId, u.id, "session.start", { sid });
+  await enqueueRun(sid);
+  return getSession(u, sid);
+}
+/** Stops a queued or running session; the runner checks the flag between steps. */
+export async function cancel(u: AuthUser, sid: string) {
+  const s = await load(u, sid);
+  if (s.state !== "queued" && s.state !== "running") throw err(409, `nothing to cancel (session is ${s.state})`);
+  await db().query("UPDATE app_test_sessions SET intake = intake || '{\"cancel\": true}'::jsonb, updated_at=now() WHERE id=$1", [sid]);
+  if (s.state === "queued") { await save(sid, "failed", { ...s.intake, cancel: true } as Intake); await addMessage(sid, "system", { text: "Run cancelled before it started." }); }
+  await audit(u.workspaceId, u.id, "session.cancel", { sid });
   return getSession(u, sid);
 }

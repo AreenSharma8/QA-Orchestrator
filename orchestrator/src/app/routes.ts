@@ -5,6 +5,11 @@ import { deleteSecret, listVault, putSecret } from "./vault.ts";
 import * as I from "./intake.ts";
 import { audit, db } from "./db.ts";
 import { passwordProblem } from "./security.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { liveBus, type LiveEvent } from "./bus.ts";
+import { runsDir, workspaceProfile } from "./jobs.ts";
+import { PROFILES } from "./live-run.ts";
 
 type H = (req: Request, res: Response) => Promise<unknown>;
 const h = (fn: H) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
@@ -98,6 +103,52 @@ export function appRouter(): express.Router {
   r.post("/sessions/:id/answers", A.requireUser(), h(async (req, res) => res.json(await I.answer(req.user!, String(req.params.id), req.body?.answers ?? {}))));
   r.post("/sessions/:id/messages", A.requireUser(), h(async (req, res) => res.json(await I.say(req.user!, String(req.params.id), String(req.body?.text ?? "")))));
   r.post("/sessions/:id/start", A.requireUser(), h(async (req, res) => res.json(await I.start(req.user!, String(req.params.id)))));
+
+  r.post("/sessions/:id/cancel", A.requireUser(), h(async (req, res) => res.json(await I.cancel(req.user!, String(req.params.id)))));
+
+  // ---------- live run: stream, network log, HAR, screenshots ----------
+  const runDir = async (req: Request) => { await I.getSession(req.user!, String(req.params.id)); return path.join(runsDir(), String(req.params.id)); }; // getSession enforces the workspace
+  /** Final JSON when the run is over; while it runs, the append-only .jsonl the runner writes as it goes. */
+  const readJson = (f: string, dflt: unknown) => {
+    try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { /* not finished yet */ }
+    try { return fs.readFileSync(f.replace(/\.json$/, ".jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { return dflt; }
+  };
+  r.get("/sessions/:id/stream", A.requireUser(), h(async (req, res) => {
+    const sid = String(req.params.id), s = await I.getSession(req.user!, sid), dir = path.join(runsDir(), sid);
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+    const send = (e: LiveEvent | { type: string; [k: string]: unknown }) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const live = ["queued", "running"].includes(s.state);
+    // Subscribe first so nothing is lost between the snapshot and live events (the client de-duplicates by request id).
+    const unsub = await liveBus().subscribe(sid, (e) => send(e));
+    send({ type: "snapshot", state: s.state, network: readJson(path.join(dir, "network.json"), []), defects: readJson(path.join(dir, "defects.json"), []), live });
+    const frame = await liveBus().lastFrame(sid); if (frame && live) send({ type: "frame", data: frame });
+    const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
+    req.on("close", () => { clearInterval(ping); unsub(); });
+  }));
+  r.get("/sessions/:id/network", A.requireUser(), h(async (req, res) => res.json(readJson(path.join(await runDir(req), "network.json"), []))));
+  r.get("/sessions/:id/defects", A.requireUser(), h(async (req, res) => res.json(readJson(path.join(await runDir(req), "defects.json"), []))));
+  r.get("/sessions/:id/har", A.requireUser(), h(async (req, res) => {
+    const f = path.join(await runDir(req), "network.har");
+    if (!fs.existsSync(f)) return res.status(404).json({ error: "no HAR for this session yet" });
+    res.setHeader("content-disposition", `attachment; filename="${String(req.params.id)}.har"`);
+    res.type("application/json").sendFile(f);
+  }));
+  r.get("/sessions/:id/files/:name", A.requireUser(), h(async (req, res) => {
+    const name = String(req.params.name);
+    if (!/^(final\.png|D\d{1,3}\.png)$/.test(name)) return res.status(400).json({ error: "bad file name" });
+    const f = path.join(await runDir(req), name === "final.png" ? "" : "shots", name);
+    if (!fs.existsSync(f)) return res.status(404).json({ error: "not found" });
+    res.setHeader("cache-control", "private, max-age=300"); res.type("png").sendFile(f);
+  }));
+
+  // ---------- workspace settings ----------
+  r.get("/settings/browser", A.requireUser(), h(async (req, res) => res.json({ profile: (await workspaceProfile(req.user!.workspaceId)).name, profiles: PROFILES })));
+  r.put("/settings/browser", A.requireUser("admin"), h(async (req, res) => {
+    const name = str(req.body?.profile, 20); if (!PROFILES.some((p) => p.name === name)) throw bad("unknown profile");
+    await db().query("INSERT INTO app_settings(workspace_id,key,value) VALUES ($1,'browserProfile',$2) ON CONFLICT (workspace_id,key) DO UPDATE SET value=EXCLUDED.value", [req.user!.workspaceId, JSON.stringify(name)]);
+    await audit(req.user!.workspaceId, req.user!.id, "settings.browser", { profile: name });
+    res.json({ profile: name });
+  }));
 
   // ---------- audit (admins) ----------
   r.get("/audit", A.requireUser("admin"), h(async (req, res) => {
