@@ -1,0 +1,138 @@
+/**
+ * A presentable HTML view of a QA Issue Report (Atlassian Document Format + attachments): numbered sections,
+ * boxed evidence, screenshots inline, the console log as coloured lines and the HAR as a request table.
+ * Used by the mock Jira's ticket page; real Jira renders the same ADF and attachments in its own UI.
+ */
+export interface ReportAttachment { id: string; filename: string; mimeType: string; size: number; data?: Buffer; url: string }
+export interface ReportIssue { key: string; summary: string; priority?: string; type: string; labels: string[]; created: string; project: string; description: unknown; attachments: ReportAttachment[] }
+
+const esc = (s: string) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+interface Node { type: string; text?: string; attrs?: { level?: number }; content?: Node[] }
+const textOf = (n?: Node): string => (!n ? "" : n.type === "text" ? n.text ?? "" : (n.content ?? []).map(textOf).join(""));
+const kb = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+function listItem(t: string) {
+  const m = /^([A-Z][^:]{1,70}):\s([\s\S]*)$/.exec(t);
+  return m ? `<li><span class="k">${esc(m[1])}</span> ${linkify(m[2])}</li>` : `<li>${linkify(t)}</li>`;
+}
+const linkify = (t: string) => esc(t).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>').replace(/`([^`]+)`/g, "<code>$1</code>");
+
+function block(n: Node): string {
+  switch (n.type) {
+    case "paragraph": return `<p>${linkify(textOf(n))}</p>`;
+    case "bulletList": return `<ul>${(n.content ?? []).map((li) => listItem(textOf(li))).join("")}</ul>`;
+    case "orderedList": return `<ol>${(n.content ?? []).map((li) => `<li>${linkify(textOf(li))}</li>`).join("")}</ol>`;
+    case "codeBlock": return `<pre>${esc(textOf(n))}</pre>`;
+    default: return `<p>${linkify(textOf(n))}</p>`;
+  }
+}
+
+function gallery(atts: ReportAttachment[]) {
+  const imgs = atts.filter((a) => a.mimeType.startsWith("image/"));
+  if (!imgs.length) return "";
+  const label = (f: string) => (/console/.test(f) ? "Browser Console" : /network/.test(f) ? "Network tab" : "Failure screenshot (element boxed in red)");
+  return `<div class="gallery">${imgs.map((a) => `<figure><a href="${a.url}" target="_blank" rel="noreferrer"><img src="${a.url}" alt="${esc(label(a.filename))}"></a><figcaption>${esc(label(a.filename))}<span>${esc(a.filename)}</span></figcaption></figure>`).join("")}</div>`;
+}
+function consoleView(a: ReportAttachment) {
+  const lines = (a.data?.toString("utf8") ?? "").split("\n").filter(Boolean).slice(0, 60);
+  const body = lines.length ? lines.map((l) => {
+    const t = /\[(error|exception)\]/.test(l) ? "err" : /\[warning\]/.test(l) ? "warn" : "info";
+    const m = /^(\S+)\s+\[(\w+)\]\s+([\s\S]*)$/.exec(l);
+    return `<div class="cl ${t}"><span class="ico">${t === "err" ? "✖" : t === "warn" ? "⚠" : "ℹ"}</span><span class="msg">${esc(m ? m[3] : l)}</span><span class="ts">${esc(m ? m[1].slice(11, 19) : "")}</span></div>`;
+  }).join("") : `<div class="cl info"><span class="msg">No console messages.</span></div>`;
+  return `<div class="panel"><div class="ph">Console log <span>${esc(a.filename)} · ${kb(a.size)}</span><a href="${a.url}" download>Download</a></div><div class="console">${body}</div></div>`;
+}
+function harView(a: ReportAttachment) {
+  let entries: { request: { method: string; url: string }; response: { status: number }; time?: number; startedDateTime?: string }[] = [];
+  try { entries = JSON.parse(a.data?.toString("utf8") ?? "{}").log?.entries ?? []; } catch { /* not a HAR */ }
+  const bad = entries.filter((e) => e.response.status >= 400 || e.response.status === 0);
+  const slow = [...entries].sort((x, y) => (y.time ?? 0) - (x.time ?? 0)).slice(0, 5);
+  const rows = [...bad, ...slow.filter((s) => !bad.includes(s))].slice(0, 10);
+  const path = (u: string) => { try { const x = new URL(u); return x.host + x.pathname; } catch { return u; } };
+  return `<div class="panel"><div class="ph">Network recording (HAR) <span>${esc(a.filename)} · ${entries.length} requests · ${kb(a.size)}</span><a href="${a.url}" download>Download</a></div>
+    <table class="har"><thead><tr><th>Method</th><th>Request</th><th>Status</th><th>Time</th></tr></thead><tbody>
+    ${rows.map((e) => `<tr class="${e.response.status >= 500 || e.response.status === 0 ? "s5" : e.response.status >= 400 ? "s4" : ""}"><td>${esc(e.request.method)}</td><td class="u" title="${esc(e.request.url)}">${esc(path(e.request.url))}</td><td>${e.response.status || "failed"}</td><td>${e.time ? `${(e.time / 1000).toFixed(2)} s` : "-"}</td></tr>`).join("") || `<tr><td colspan="4">No requests recorded.</td></tr>`}
+    </tbody></table><p class="hint">Failing and slowest requests shown. Open the file in Chrome DevTools → Network → Import HAR for the full recording.</p></div>`;
+}
+
+export function reportHtml(i: ReportIssue, homeUrl = "/"): string {
+  const doc = (i.description ?? { content: [] }) as Node;
+  const nodes = doc.content ?? [];
+  let issueId = "", out = "", section = "", sub = "";
+  const closeSub = () => { if (sub) { section += `<div class="ev">${sub}</div>`; sub = ""; } };
+  const closeSection = () => { closeSub(); if (section) { out += `<section>${section}</section>`; section = ""; } };
+  let inSub = false;
+  for (const n of nodes) {
+    const t = textOf(n);
+    if (n.type === "heading" && (n.attrs?.level ?? 3) <= 2) continue; // "QA Issue Report" is the card header
+    if (n.type === "paragraph" && /^Issue ID:/.test(t)) { issueId = /Issue ID:\s*([^·]+)/.exec(t)?.[1].trim() ?? ""; continue; }
+    if (n.type === "heading" && n.attrs?.level === 3) {
+      closeSection(); inSub = false;
+      const m = /^(\d+)\.\s*(.*)$/.exec(t);
+      section = `<h3>${m ? `<span class="num">${m[1]}</span>${esc(m[2])}` : esc(t)}</h3>`;
+      if (m?.[1] === "6") section += gallery(i.attachments);
+      continue;
+    }
+    if (n.type === "heading" && (n.attrs?.level ?? 0) >= 4) { closeSub(); inSub = true; sub = `<h4>${esc(t)}</h4>`; continue; }
+    if (inSub) sub += block(n); else section += block(n);
+  }
+  closeSection();
+  const pr = (i.priority ?? "Medium").toLowerCase();
+  const others = i.attachments.filter((a) => !a.mimeType.startsWith("image/"));
+  const extra = others.map((a) => (/\.log$|text\/plain/.test(a.filename + a.mimeType) ? consoleView(a) : /\.har$/.test(a.filename) ? harView(a) : `<div class="panel"><div class="ph">${esc(a.filename)} <span>${kb(a.size)}</span><a href="${a.url}" download>Download</a></div></div>`)).join("");
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(i.key)} · ${esc(i.summary)}</title>
+<style>
+:root{--bg:#f4f5f7;--ink:#172b4d;--mut:#5e6c84;--line:#dfe1e6;--card:#0f172a;--card2:#1e293b;--cline:#334155;--ctext:#e2e8f0;--cmut:#94a3b8;--brand:#2563eb;--red:#ef4444}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
+a{color:var(--brand)}code,pre,.u{font-family:"JetBrains Mono",Consolas,monospace}
+.top{background:#fff;border-bottom:1px solid var(--line);padding:10px 28px;font-size:13px;color:var(--mut)}.top a{text-decoration:none}
+.wrap{max-width:1240px;margin:0 auto;padding:20px 28px 60px;display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:24px}
+h1{font-size:22px;line-height:1.3;margin:4px 0 14px;font-weight:600}
+.card{background:var(--card);color:var(--ctext);border-radius:12px;padding:22px 24px;box-shadow:0 4px 18px rgba(15,23,42,.18)}
+.card .hd{display:flex;align-items:flex-start;gap:12px;border-bottom:1px solid var(--cline);padding-bottom:14px;margin-bottom:6px}
+.card .hd b{font-size:17px}.card .hd small{display:block;color:var(--cmut);font-size:12px;margin-top:2px}
+.pill{margin-left:auto;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600}
+.pill.highest,.pill.high{background:rgba(239,68,68,.15);color:#fca5a5;border:1px solid rgba(239,68,68,.4)}.pill.medium{background:rgba(245,158,11,.15);color:#fcd34d;border:1px solid rgba(245,158,11,.4)}.pill.low,.pill.lowest{background:rgba(34,197,94,.12);color:#86efac;border:1px solid rgba(34,197,94,.35)}
+section{padding:14px 0;border-bottom:1px solid var(--cline)}section:last-child{border-bottom:0}
+h3{display:flex;align-items:center;gap:10px;font-size:15px;margin:0 0 8px;color:#fff}
+.num{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:7px;background:var(--brand);font-size:12px}
+section p{margin:4px 0}section ul,section ol{margin:4px 0;padding-left:22px}section li{margin:3px 0}
+.k{color:var(--cmut);font-weight:600;margin-right:2px}.card a{color:#93c5fd;word-break:break-all}
+.card code{background:var(--card2);border:1px solid var(--cline);border-radius:4px;padding:0 4px;font-size:12px}
+pre{background:#020617;border:1px solid var(--cline);border-radius:8px;padding:10px 12px;color:#cbd5e1;font-size:12px;white-space:pre-wrap;word-break:break-all;margin:6px 0}
+.ev{border:1px solid var(--cline);border-radius:10px;background:var(--card2);padding:10px 14px;margin:8px 0}
+.ev h4{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--cmut)}
+.gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:8px 0 10px}
+figure{margin:0;background:var(--card2);border:1px solid var(--cline);border-radius:10px;overflow:hidden}
+figure img{display:block;width:100%;height:150px;object-fit:cover;object-position:top;border-bottom:1px solid var(--cline);transition:transform .15s}figure a:hover img{transform:scale(1.02)}
+figcaption{padding:7px 10px;font-size:12px;font-weight:600}figcaption span{display:block;font-weight:400;color:var(--cmut);font-family:Consolas,monospace;font-size:11px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px;margin-top:18px;overflow:hidden}
+.ph{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-weight:600}.ph span{color:var(--mut);font-weight:400;font-size:12px}.ph a{margin-left:auto;font-size:12px;font-weight:600;text-decoration:none;border:1px solid var(--line);border-radius:6px;padding:3px 10px}
+.console{background:#202124;font:12px/1.5 Consolas,monospace;max-height:320px;overflow:auto}
+.cl{display:flex;gap:10px;padding:4px 12px;border-bottom:1px solid #2d2e31;color:#e8eaed}.cl.err{background:#290000;color:#f28b82;border-color:#5c1f1f}.cl.warn{background:#332b00;color:#fdd663;border-color:#4d3b0e}
+.cl .msg{flex:1;white-space:pre-wrap;word-break:break-all}.cl .ts{color:#9aa0a6}
+table.har{width:100%;border-collapse:collapse;font-size:12px}table.har th{text-align:left;color:var(--mut);font-weight:600;padding:7px 12px;border-bottom:1px solid var(--line);background:#fafbfc}
+table.har td{padding:6px 12px;border-bottom:1px solid #f0f1f3}table.har .u{max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+tr.s5 td{color:#b91c1c;background:#fef2f2}tr.s4 td{color:#b45309;background:#fffbeb}.hint{color:var(--mut);font-size:12px;padding:6px 12px;margin:0}
+aside .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+aside dt{color:var(--mut);font-size:12px;margin-top:10px}aside dt:first-child{margin-top:0}aside dd{margin:2px 0 0;font-weight:600}
+.lab{display:inline-block;background:#e9f2ff;color:#0c66e4;border-radius:4px;padding:1px 7px;margin:2px 4px 0 0;font-size:12px;font-weight:600}
+.att{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px solid #f0f1f3}.att:last-child{border:0}
+@media (max-width:900px){.wrap{grid-template-columns:1fr}.gallery{grid-template-columns:1fr}}
+@media print{.top,aside{display:none}.wrap{display:block}.card{box-shadow:none}}
+</style>
+<div class="top"><a href="${esc(homeUrl)}">Mock Jira</a> / ${esc(i.project)} / <b>${esc(i.key)}</b></div>
+<div class="wrap"><main>
+  <h1>${esc(i.summary)}</h1>
+  <div class="card"><div class="hd"><div><b>QA Issue Report</b><small>Issue ID: ${esc(issueId || i.key)} · Jira ${esc(i.key)}</small></div><span class="pill ${esc(pr)}">${esc(i.priority ?? "Medium")}</span></div>${out}</div>
+  ${extra}
+</main>
+<aside>
+  <div class="box"><dl>
+    <dt>Type</dt><dd>${esc(i.type)}</dd><dt>Priority</dt><dd>${esc(i.priority ?? "-")}</dd><dt>Status</dt><dd>To Do</dd>
+    <dt>Labels</dt><dd>${i.labels.map((l) => `<span class="lab">${esc(l)}</span>`).join("") || "-"}</dd>
+    <dt>Reporter</dt><dd>AI QA Orchestrator</dd><dt>Created</dt><dd>${esc(i.created.replace("T", " ").slice(0, 19))} UTC</dd>
+  </dl></div>
+  <div class="box"><b>Attachments (${i.attachments.length})</b>${i.attachments.map((a) => `<div class="att"><a href="${a.url}" target="_blank" rel="noreferrer">${esc(a.filename)}</a><span>${kb(a.size)}</span></div>`).join("")}</div>
+</aside></div></html>`;
+}

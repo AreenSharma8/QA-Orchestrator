@@ -1,5 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { reportHtml } from "./report-html.ts";
 
 /**
  * Mock Jira Cloud (REST API v3) for local use and tests: the calls the orchestrator makes, with Jira's auth and
@@ -58,11 +59,8 @@ export async function startMockJira(port = 0, o: MockJiraOptions = {}) {
     const browse = /^\/browse\/([A-Z]+-\d+)$/.exec(u.pathname);
     if (req.method === "GET" && browse) {
       const i = issues.find((x) => x.key === browse[1]); if (!i) return send(404, "not found", "text/plain");
-      return send(200, `<!doctype html><meta charset=utf-8><title>${i.key}</title><body style="font:14px system-ui;max-width:980px;margin:24px auto">
-        <p><a href="/">Mock Jira</a> / ${i.fields.project.key} / <b>${i.key}</b></p><h1>${esc(i.fields.summary)}</h1>
-        <p>Type: ${esc(i.fields.issuetype.name)} · Priority: ${esc(i.fields.priority?.name ?? "-")} · Labels: ${esc((i.fields.labels ?? []).join(", ") || "-")} · Created ${i.created}</p>
-        <pre style="white-space:pre-wrap;background:#f4f5f7;padding:12px;border-radius:6px">${esc(adfText(i.fields.description))}</pre>
-        <h3>Attachments (${i.attachments.length})</h3>${i.attachments.map((a) => `<p><a href="/attachment/${a.id}">${esc(a.filename)}</a> (${a.mimeType}, ${a.size} bytes)</p>${a.mimeType.startsWith("image/") ? `<img src="/attachment/${a.id}" style="max-width:100%;border:1px solid #ddd">` : ""}`).join("")}</body>`, "text/html");
+      return send(200, reportHtml({ key: i.key, summary: i.fields.summary, priority: i.fields.priority?.name, type: i.fields.issuetype.name, labels: i.fields.labels ?? [], created: i.created, project: i.fields.project.key,
+        description: i.fields.description, attachments: i.attachments.map((a) => ({ ...a, url: `/attachment/${a.id}` })) }), "text/html");
     }
     const att = /^\/attachment\/(\d+)$/.exec(u.pathname);
     if (req.method === "GET" && att) {
