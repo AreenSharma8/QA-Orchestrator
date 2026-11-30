@@ -71,5 +71,9 @@ export async function serve(port: number): Promise<void> {
     if (!fs.existsSync(dir)) return res.status(404).end();
     express.static(dir, { dotfiles: "deny" })(req, res, next);
   });
-  app.listen(port, () => console.log(`qa api listening on :${port} (web app: ${webApp ? "on" : "off"}, run API: ${key ? "on" : "off"}, queue: ${process.env.REDIS_URL ? "redis" : "memory"}, store: ${process.env.DATABASE_URL ? "postgres" : "file"})`));
+  // Express 5 calls this with an error when the port is taken: stop instead of running on as a second worker without the port.
+  app.listen(port, (e?: Error) => {
+    if (e) { console.error(`qa api could not listen on :${port}: ${e.message}${/EADDRINUSE/.test(e.message) ? " (another server is already running on this port; stop it first)" : ""}`); process.exit(1); }
+    console.log(`qa api listening on :${port} (web app: ${webApp ? "on" : "off"}, run API: ${key ? "on" : "off"}, queue: ${process.env.REDIS_URL ? "redis" : "memory"}, store: ${process.env.DATABASE_URL ? "postgres" : "file"})`);
+  });
 }
