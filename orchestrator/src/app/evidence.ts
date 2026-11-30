@@ -98,3 +98,36 @@ export function rulesRca(d: Defect, r: NetEntry | undefined, consoleLines: Conso
       fix: "Confirm the expected behaviour with the product owner, then adjust the page or the expectation.", verifyTest: `Re-run the check "${d.title.replace(/^(Expectation|AI check) not met:\s*/, "")}".` };
   return { by: "rules", confidence: "Low", cause: d.detail.slice(0, 300) || d.title, sourceFile: "Not identified.", fix: "Investigate with the evidence below.", verifyTest: `Re-run the run's check on ${pathOf(d.url)}.` };
 }
+
+/** "Login page", "Home page", "Collection page"... from a URL path. */
+export function pageName(u: string): string {
+  let p = "/"; try { p = new URL(u).pathname; } catch { /* keep "/" */ }
+  if (p === "/" || p === "") return "Home page";
+  if (/login|signin|sign-in/i.test(p)) return "Login page";
+  if (/register|signup|sign-up/i.test(p)) return "Sign-up page";
+  if (/place-?order|checkout/i.test(p)) return "Checkout page";
+  if (/cart|basket|bag/i.test(p)) return "Cart page";
+  if (/orders?$/i.test(p)) return "Orders page";
+  if (/product|item|\/p\//i.test(p)) return "Product page";
+  const seg = p.split("/").filter(Boolean)[0] ?? "";
+  return `${seg.charAt(0).toUpperCase()}${seg.slice(1).replace(/[-_]/g, " ")} page`;
+}
+const quote = (s: string, n = 70) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+/** A title a person understands at a glance: where it happens and what goes wrong (details stay in the report). */
+export function plainTitle(d: Defect, r?: NetEntry): string {
+  const page = pageName(d.url), msg = (/:\s(.+)$/.exec(d.title)?.[1] ?? "").replace(/^"|"$/g, "");
+  if (/^Login with the test account failed|^Login after sign-up failed/.test(d.title)) return `${page}: login does not work${msg ? ` — the site shows "${quote(msg)}"` : ""}`;
+  if (/^Sign-up/.test(d.title)) return `Sign-up: the account cannot be created${msg ? ` — the site shows "${quote(msg)}"` : ""}`;
+  if (/^Login form not found/.test(d.title)) return `${page}: the login form cannot be found`;
+  if (d.kind === "ui_error") return `${page}: an error message is shown to users ("${quote(d.detail, 60)}")`;
+  if (d.kind === "http_5xx") return `${page}: server error (HTTP ${r?.status ?? 500}) when loading ${r ? pathOf(r.url) : "data"}`;
+  if (d.kind === "http_4xx") return `${page}: a request fails (HTTP ${r?.status ?? "4xx"}) for ${r ? pathOf(r.url) : pathOf(d.url)}`;
+  if (d.kind === "request_failed") return `${page}: a request cannot be completed (${r ? pathOf(r.url) : "network"})`;
+  if (d.kind === "console_error") return `${page}: JavaScript error in the browser console`;
+  if (d.kind === "page_error") return `${page}: the page hits an uncaught JavaScript error`;
+  if (/^Slow page/.test(d.title)) return `${page}: loads slowly${r ? ` (waits ${(r.ms / 1000).toFixed(1)} s for ${pathOf(r.url)})` : ""}`;
+  if (/Broken image/.test(d.title)) return `${page}: some images do not load`;
+  if (/Cart has no visible total/.test(d.title)) return "Cart page: no total is shown after adding a product";
+  if (d.kind === "expectation_failed") return `${page}: expectation not met — ${quote(d.title.replace(/^(Expectation|AI check) not met:\s*/, ""), 90)}`;
+  return d.title;
+}

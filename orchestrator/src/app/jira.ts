@@ -6,7 +6,7 @@ import { decryptSecret, encryptSecret, newId } from "./security.ts";
 import { isPrivateHost } from "../scope.ts";
 import { runsDir } from "./jobs.ts";
 import type { Defect, NetEntry } from "./bus.ts";
-import { consoleAround, pathOf, relatedRequest, rulesRca, serverRequestIds, type ConsoleMsg, type Rca } from "./evidence.ts";
+import { consoleAround, pathOf, plainTitle, relatedRequest, rulesRca, serverRequestIds, type ConsoleMsg, type Rca } from "./evidence.ts";
 import { agentModel, chatJson } from "./agent.ts";
 import { guardText } from "../guardrails.ts";
 
@@ -175,7 +175,7 @@ export function buildDraft(d: Defect, ctx: ReportCtx, s?: Pick<JiraSettings, "pr
   lines.push(ctx.trace ? `- Playwright trace: ${appOrigin}/api/sessions/${ctx.sessionId}/files/trace.zip (open with: npx playwright show-trace trace.zip)` : `- Playwright trace: ${ctx.traceNote ?? "not recorded for this run"}`);
   lines.push(...rcaSections(rca, ctx.model));
   return {
-    summary: `[${ctx.issueId}] ${sum}`.replace(/\s+/g, " ").slice(0, 250), description: lines.join("\n"), priority, rca,
+    summary: `[${ctx.issueId}] ${plainTitle(d, r)}`.replace(/\s+/g, " ").slice(0, 250), description: lines.join("\n"), priority, rca,
     labels: [...(s?.labels ?? ["qa-orchestrator"]), d.kind.replace(/_/g, "-"), ...(d.source === "ai" ? ["ai-verdict"] : [])],
   };
 }

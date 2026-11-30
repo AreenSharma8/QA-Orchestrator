@@ -162,22 +162,65 @@ export function reportHtml(i: ReportIssue, homeUrl = "/"): string {
 </aside></div></html>`;
 }
 
-export interface PdfCover { title: string; target: string; runId: string; startedAt?: string; browser?: string; environment?: string; requests?: number; pages?: number; durationMs?: number }
-/** A printable document: an optional cover page with the issue list, then one QA Issue Report per page group. Images must be data: URLs. */
-export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover): string {
+export interface PdfCover { title: string; target: string; runId: string; startedAt?: string; browser?: string; environment?: string; requests?: number; pages?: number; durationMs?: number; steps?: { text: string; status: string }[] }
+export interface PdfSecurity { findings: { id: string; risk: string; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }[]; zapNote: string; checked: string[] }
+export interface PdfUiPage { label: string; url: string; desktop?: string; mobile?: string; checks: { name: string; status: string; detail: string }[]; suggestions: string[]; suggestionsBy: string[] }
+
+const riskClass = (r: string) => r.toLowerCase();
+/** Security findings section: one table, ordered by risk, with what it means and how to fix it. */
+function securityHtml(s: PdfSecurity) {
+  const rows = s.findings.map((f) => `<tr class="srow"><td><span class="dot ${esc(riskClass(f.risk))}">${esc(f.risk)}</span></td>
+    <td><b>${esc(f.title)}</b><div class="sd">${esc(f.description)}</div><div class="sfix"><b>Fix:</b> ${esc(f.solution)}</div></td>
+    <td class="sw">${f.where.map((w) => `<div>${esc(w)}</div>`).join("")}<div class="src">${esc(f.source)}${f.cwe ? ` · CWE-${esc(f.cwe)}` : ""}</div></td></tr>`).join("");
+  return `<div class="report"><h1>Security findings</h1>
+    <div class="meta"><span>${esc(s.zapNote)}</span></div>
+    <p class="lead">Checked: ${esc(s.checked.join(" · "))}. This is a passive baseline (no attacks); review each item and file the ones that apply.</p>
+    ${s.findings.length ? `<table class="sec"><thead><tr><th>Risk</th><th>Finding, impact and fix</th><th>Where / source</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="lead">No security findings.</p>`}</div>`;
+}
+/** UI & UX review: per page, desktop and mobile screenshots, the measured checks and the improvement suggestions. */
+function uiHtml(pages: PdfUiPage[]) {
+  const pageHtml = pages.map((p) => `<div class="uipage"><h2>${esc(p.label)}</h2><div class="uurl">${esc(p.url)}</div>
+    <div class="shots">${p.desktop ? `<figure class="d"><img src="${p.desktop}" alt="Desktop"><figcaption>Desktop</figcaption></figure>` : ""}${p.mobile ? `<figure class="m"><img src="${p.mobile}" alt="Mobile"><figcaption>Mobile (390 px)</figcaption></figure>` : ""}</div>
+    <table class="uic"><tbody>${p.checks.map((c) => `<tr><td class="st ${esc(c.status)}">${c.status === "issue" ? "Improve" : c.status === "ok" ? "OK" : "Info"}</td><td><b>${esc(c.name)}</b></td><td>${esc(c.detail)}</td></tr>`).join("")}</tbody></table>
+    ${p.suggestions.length ? `<div class="sugg"><b>Suggested improvements</b><ul>${p.suggestions.map((s, i) => `<li>${esc(s)}${p.suggestionsBy[i] && p.suggestionsBy[i] !== "rules" ? ` <span class="ai">AI suggestion (${esc(p.suggestionsBy[i])}), review</span>` : ""}</li>`).join("")}</ul></div>` : ""}</div>`).join("");
+  return `<div class="report"><h1>UI &amp; UX review</h1><p class="lead">Animations, layout stability, loading, accessibility basics and the mobile layout of the pages the test went through. These are improvements to consider, not functional defects.</p>${pageHtml}</div>`;
+}
+const EXTRA_CSS = `.lead{color:var(--mut);margin:0 0 10px}
+table.sec{width:100%;border-collapse:collapse;font-size:11.5px}table.sec th{text-align:left;color:var(--mut);border-bottom:1px solid var(--line);padding:6px 8px}
+table.sec td{border-bottom:1px solid #eceef1;padding:8px;vertical-align:top}.srow{break-inside:avoid}.sd{color:#334155;margin-top:3px}.sfix{margin-top:4px;color:#0f5132}
+.sw{width:30%;font-family:Consolas,monospace;font-size:10.5px;color:#475569;word-break:break-all}.src{margin-top:4px;color:var(--mut);font-family:Inter,"Segoe UI",sans-serif}
+.dot.info{background:#e2e8f0;color:#334155}
+.uipage{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 14px}.uipage h2{font-size:15px;margin:0}.uipage+.uipage{break-before:page}.uipage h2,.uurl{break-after:avoid}.shots,table.uic tr,.sugg li{break-inside:avoid}.sugg>b{break-after:avoid}.uurl{color:var(--mut);font-size:11px;margin-bottom:8px;word-break:break-all}
+.shots{display:grid;grid-template-columns:3fr 1fr;gap:10px;align-items:start}.shots figure{margin:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}.shots img{display:block;width:100%;height:auto;max-height:none;object-fit:contain}.shots figcaption{font-size:10.5px;color:var(--mut);padding:4px 8px;font-weight:600}
+table.uic{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}table.uic td{border-bottom:1px solid #eceef1;padding:5px 6px;vertical-align:top}
+.st{width:62px;font-weight:700;font-size:10.5px}.st.issue{color:#b45309}.st.ok{color:#15803d}.st.info{color:#64748b}
+.sugg{margin-top:8px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:8px 12px}.sugg ul{margin:4px 0 0;padding-left:18px}.ai{color:#6d28d9;font-size:10px;font-weight:600}
+.flow{margin:0 0 8mm;font-size:11.5px}.flow li{margin:2px 0}.flow .pass{color:#15803d}.flow .fail{color:#b91c1c}.flow .warn{color:#b45309}`;
+
+/**
+ * One document for the whole run: cover with every defect and security finding, the QA Issue Report for each
+ * functional defect, then Security findings and the UI & UX review. Images must be data: URLs.
+ */
+export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[] } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
+  const secRows = (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");
+  const allHigh = reports.filter((r) => /high/i.test(r.priority ?? "")).length + secRows.filter((f) => f.risk === "High").length;
+  const keySteps = (cover?.steps ?? []).filter((s) => /^Step \d ·|^(Account created|Logged in|Login did not succeed|Sign-up did not succeed|The site says the account already exists)/.test(s.text));
   const coverHtml = cover ? `<div class="cover">
     <div class="brand"><span class="logo">QA</span>AI QA Orchestrator</div>
     <h1>${esc(cover.title)}</h1><div class="sub">${esc(cover.target)} · run ${esc(cover.runId)}${cover.startedAt ? ` · ${esc(cover.startedAt.replace("T", " ").slice(0, 19))} UTC` : ""}</div>
-    <div class="kpis"><div class="kpi"><b>${reports.length}</b><span>issues reported</span></div><div class="kpi"><b>${reports.filter((r) => /high/i.test(r.priority ?? "")).length}</b><span>high priority</span></div>
+    <div class="kpis"><div class="kpi"><b>${reports.length + secRows.length}</b><span>defects and findings</span></div><div class="kpi"><b>${allHigh}</b><span>high priority</span></div>
       <div class="kpi"><b>${cover.requests ?? "-"}</b><span>requests checked</span></div><div class="kpi"><b>${cover.durationMs ? `${Math.round(cover.durationMs / 1000)} s` : "-"}</b><span>run time</span></div></div>
-    <table class="idx"><thead><tr><th>Issue ID</th><th>Summary</th><th>Priority</th></tr></thead><tbody>
+    ${keySteps.length ? `<div class="flow"><b>What the test did</b><ol>${keySteps.map((s) => `<li class="${esc(s.status)}">${esc(s.text)}</li>`).join("")}</ol></div>` : ""}
+    <table class="idx"><thead><tr><th>ID</th><th>Defect</th><th>Priority</th></tr></thead><tbody>
       ${parts.map((p) => `<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.i.summary.replace(/^\[[^\]]+\]\s*/, ""))}</td><td><span class="dot ${esc((p.i.priority ?? "medium").toLowerCase())}">${esc(p.i.priority ?? "Medium")}</span></td></tr>`).join("")}
+      ${secRows.map((f) => `<tr><td><b>${esc(f.id)}</b></td><td>Security: ${esc(f.title)}</td><td><span class="dot ${esc(riskClass(f.risk))}">${esc(f.risk)}</span></td></tr>`).join("")}
+      ${!parts.length && !secRows.length ? `<tr><td colspan="3">No defects found in this run.</td></tr>` : ""}
     </tbody></table>
-    <div class="note">Environment: ${esc(cover.environment ?? "-")} · Browser: ${esc(cover.browser ?? "-")}. Screenshots are real captures; the Console and Network views are drawn from data captured during the run. Root-cause analysis is a hypothesis from the evidence; review it before acting.</div>
+    <div class="note">Environment: ${esc(cover.environment ?? "-")} · Browser: ${esc(cover.browser ?? "-")}. Screenshots are real captures; the Console and Network views are drawn from data captured during the run. Root-cause analysis is a hypothesis from the evidence; review it before acting. Security results come from a passive baseline, not a penetration test.</div>
   </div>` : "";
   const body = parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
     <div class="meta"><span>Type <b>${esc(p.i.type)}</b></span><span>Priority <b>${esc(p.i.priority ?? "-")}</b></span><span>Labels <b>${esc(p.i.labels.join(", ") || "-")}</b></span><span>Reported <b>${esc(p.i.created.replace("T", " ").slice(0, 19))} UTC</b></span></div>
     ${p.card}${p.extra}</div>`).join("");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}</style><div class="doc">${coverHtml}${body}</div></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}</div></html>`;
 }

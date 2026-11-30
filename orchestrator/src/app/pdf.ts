@@ -7,7 +7,9 @@ import type { Defect } from "./bus.ts";
 import { consoleAround, type ConsoleMsg } from "./evidence.ts";
 import { harAround, toAdf } from "./jira.ts";
 import { runsDir } from "./jobs.ts";
-import { reportPdfHtml, type ReportAttachment, type ReportIssue } from "./report-html.ts";
+import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
+import type { UiPage } from "./uireview.ts";
+import type { SecResult } from "./websec.ts";
 
 /**
  * QA Issue Reports as PDF (same eight sections as the Jira report): one defect, or a whole run with a cover page.
@@ -74,11 +76,16 @@ export async function draftPdf(u: AuthUser, draftId: string): Promise<{ file: st
 export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; name: string }> {
   const { s, dir, defects, consoleMsgs } = await sessionFacts(u.workspaceId, sid);
   const drafts = (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY issue_no NULLS LAST, defect_id", [u.workspaceId, sid])).rows as DraftRow[];
-  if (!drafts.length) throw err(409, defects.length ? "drafts are not created yet; open the run in the workspace first" : "this run has no defects to report");
+  const sec = readJson<SecResult | null>(path.join(dir, "security.json"), null), ui = readJson<UiPage[]>(path.join(dir, "ui.json"), []);
+  if (!drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
+  if (!drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");
+  const dataUrl = (rel?: string) => (rel && fs.existsSync(path.join(dir, rel)) ? `data:image/png;base64,${fs.readFileSync(path.join(dir, rel)).toString("base64")}` : undefined);
+  const security: PdfSecurity | undefined = sec ? { findings: sec.findings, zapNote: sec.zap.note, checked: sec.checked } : undefined;
+  const uiPages: PdfUiPage[] = ui.map((p) => ({ label: p.label, url: p.url, desktop: dataUrl(p.desktopShot), mobile: dataUrl(p.mobileShot), checks: p.checks, suggestions: p.suggestions, suggestionsBy: p.suggestionsBy }));
   const issues = drafts.map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
   const run = s.run ?? {};
-  const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs,
-    environment: (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined });
+  const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
+    environment: (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined }, { security, ui: uiPages });
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, file = path.join(dir, "reports", name);
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);
