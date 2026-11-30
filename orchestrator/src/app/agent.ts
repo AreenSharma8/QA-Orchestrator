@@ -31,14 +31,14 @@ export function agentModel(): string | undefined {
   if (process.env.QA_WEB_AGENT === "0" || llmProvider() !== "openai-compatible") return undefined;
   return process.env.QA_LLM_MODEL;
 }
-export async function chatJson<T>(system: string, user: string, schema: object, image?: string): Promise<T> {
+export async function chatJson<T>(system: string, user: string, schema: object, image?: string, imageType = "image/jpeg"): Promise<T> {
   const base = process.env.QA_LLM_BASE_URL!.replace(/\/$/, "");
   const body = {
     model: process.env.QA_LLM_MODEL, temperature: 0, max_tokens: 500,
     ...(process.env.QA_LLM_REASONING_EFFORT ? { reasoning_effort: process.env.QA_LLM_REASONING_EFFORT } : {}),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
     messages: [{ role: "system", content: system },
-      { role: "user", content: image ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } }] : user }],
+      { role: "user", content: image ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:${imageType};base64,${image}` } }] : user }],
   };
   let r: Response;
   try {

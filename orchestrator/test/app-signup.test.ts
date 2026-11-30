@@ -16,7 +16,7 @@ import { startForeverShop } from "./fixtures/forever-shop.ts";
 const BASE_DB = process.env.TEST_DATABASE_URL;
 const skip = BASE_DB ? false : "TEST_DATABASE_URL not set";
 const ACCOUNT = { name: "Areen", username: "areen.qa@example.test", password: "Test-Pass-123" };
-let base = "", server: http.Server, outRoot = "", shop: Awaited<ReturnType<typeof startForeverShop>>, slowShop: Awaited<ReturnType<typeof startForeverShop>>;
+let base = "", server: http.Server, outRoot = "", shop: Awaited<ReturnType<typeof startForeverShop>>, slowShop: Awaited<ReturnType<typeof startForeverShop>>, liveShop: Awaited<ReturnType<typeof startForeverShop>>, downShop: Awaited<ReturnType<typeof startForeverShop>>;
 let mods: { db: typeof import("../src/app/db.ts"); jobs: typeof import("../src/app/jobs.ts"); bus: typeof import("../src/app/bus.ts") };
 let jar = "";
 async function call(method: string, p: string, body?: unknown) {
@@ -43,9 +43,11 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`; process.env.APP_ORIGIN = base;
   shop = await startForeverShop();
   slowShop = await startForeverShop(0, { brokenProducts: true, loginDelayMs: 5000 }); // like the live site: a product-list error toast and a slow login API
+  liveShop = await startForeverShop(0, { liveLike: true, registerTimeouts: 1 }); // the live front end: inputs without name attributes; backend DB waking up
+  downShop = await startForeverShop(0, { liveLike: true, registerTimeouts: 99 });
   await call("POST", "/auth/bootstrap", { email: "owner@example.com", name: "Owner", password: "Owner-pass-2026", workspace: "QA" });
 });
-after(async () => { server?.close(); shop?.close(); slowShop?.close(); await mods?.jobs.stopJobs(); await mods?.bus.closeBus(); await mods?.db.closeDb(); if (outRoot) fs.rmSync(outRoot, { recursive: true, force: true }); });
+after(async () => { server?.close(); shop?.close(); slowShop?.close(); liveShop?.close(); downShop?.close(); await mods?.jobs.stopJobs(); await mods?.bus.closeBus(); await mods?.db.closeDb(); if (outRoot) fs.rmSync(outRoot, { recursive: true, force: true }); });
 
 async function run(credentials: Record<string, unknown>, signup: "yes" | "no" | "first", url = shop.url, flows = ["auth"]) {
   const s = await call("POST", "/sessions", { url });
@@ -141,4 +143,30 @@ test("create the account first (Create account on the login page) -> log in -> h
   assert.equal(r.status, 200); const pdf = Buffer.from(await r.arrayBuffer()).toString("latin1");
   assert.ok(pdf.startsWith("%PDF") && (pdf.match(/\/Type\s*\/Page[^s]/g) ?? []).length >= 3);
   assert.ok(!JSON.stringify(s).includes(acc.password), "no password in the stored run");
+});
+
+test("live-like site (fields without name attributes): sign-up times out once, the retry works, then login and home page", { skip, timeout: 240_000 }, async () => {
+  const acc = { name: "Areen", username: "retry.qa@example.test", password: "Retry-Pass-123" };
+  const s = await run({ mode: "new", label: "retry", ...acc }, "first", liveShop.url);
+  const t = texts(s);
+  const order = [/^Step 1 · Create the account/, /^Sign-up form found/, /server did not answer the sign-up properly \("Operation `users\.findOne\(\)` buffering timed out/, /^Account created/,
+    /^Step 2 · Log in with the account/, /^Logged in \(now at \/\)/, /^Step 3 · Home page after login/, /^Opened the home page/];
+  let last = -1;
+  for (const re of order) { const k = idx(t, re); assert.ok(k > last, `${re} after the previous step:\n${t.join("\n")}`); last = k; }
+  assert.equal(s.run.login, "passed");
+  assert.deepEqual(liveShop.users.get(acc.username), { name: acc.name, password: acc.password });
+  const drafts = (await call("POST", `/sessions/${s.id}/drafts`)).json as any[];
+  assert.ok(drafts.some((d) => /Sign-up fails at times — the site's server timed out \("Operation `users\.findOne\(\)`/.test(d.summary)), JSON.stringify(drafts.map((d) => d.summary)));
+});
+
+test("sign-up keeps failing: the failure shows the site's message, and step 2 really logs in (not a second sign-up)", { skip, timeout: 240_000 }, async () => {
+  const acc = { name: "Down", username: "down.qa@example.test", password: "Down-Pass-1234" };
+  const s = await run({ mode: "new", label: "down", ...acc }, "first", downShop.url);
+  const t = texts(s);
+  assert.ok(idx(t, /^Sign-up did not succeed: "Operation `users\.findOne\(\)` buffering timed out/) > 0, t.join("\n"));
+  const k = idx(t, /^Step 2 · Log in with the account/);
+  assert.ok(k > 0 && t.slice(k).some((x) => /^Login did not succeed: "User doesn't exists"/.test(x)), `the login form was used:\n${t.join("\n")}`);
+  const afterStep2 = downShop.calls.slice(downShop.calls.lastIndexOf("POST /api/user/register") + 1);
+  assert.ok(afterStep2.includes("POST /api/user/login"), `a login request was sent after the sign-up attempts: ${downShop.calls.join(", ")}`);
+  assert.equal(downShop.calls.filter((c) => c === "POST /api/user/register").length, 2, "one sign-up and one retry, no sign-up during the login step");
 });

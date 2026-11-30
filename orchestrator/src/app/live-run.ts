@@ -11,7 +11,7 @@ export async function typeInto(loc: Locator, value: string) {
 }
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
 import { renderPanels } from "./panels.ts";
-import { reviewPage, type UiPage } from "./uireview.ts";
+import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, type SecResult } from "./websec.ts";
 import type { ConsoleMsg } from "./evidence.ts";
 import { agentModel, AgentUnavailable, planChecks, runGoal, summarize, type AgentContext, type AgentGoal, type AgentReport, type TestDatum } from "./agent.ts";
@@ -216,7 +216,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const uiReview = async (label: string) => {
       if (uiPages.some((x) => x.label === label) || uiPages.length >= 6) return;
       try {
-        const r = await reviewPage(page!, label, inp.outDir, uiPages.length + 1, secrets, { ai: !!agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable"), deadline: Math.min(inp.deadline, Date.now() + 120_000) });
+        const r = await reviewPage(page!, label, inp.outDir, uiPages.length + 1, secrets, { ai: false, deadline: inp.deadline }); // AI ideas come after the flow
         uiPages.push(r);
         const issues = r.checks.filter((c) => c.status === "issue").length;
         step(`UI review · ${label}: ${issues ? `${issues} point(s) to improve` : "no issues found"}${r.suggestions.length ? `, ${r.suggestions.length} suggestion(s)` : ""}`, issues ? "warn" : "pass");
@@ -241,7 +241,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (resp) {
         status = resp.status();
         const body = await resp.text().catch(() => "");
-        try { const j = JSON.parse(body); apiMsg = String(j.message ?? j.error ?? j.msg ?? j.detail ?? "").trim(); } catch { /* not JSON */ }
+        try {
+          const j = JSON.parse(body) as Record<string, unknown>;
+          // Sites misspell the key ("mesaage" on the Forever backend): take message-like keys in a fixed order.
+          const key = ["message", "error", "msg", "detail"].find((k) => typeof j[k] === "string") ?? Object.keys(j).find((k) => /^m[es]+a+ge?s?$|^err|^msg/i.test(k) && typeof j[k] === "string");
+          apiMsg = key ? String(j[key]).trim() : "";
+        } catch { /* not JSON */ }
       }
       await page!.waitForTimeout(600); // let the page render its own message
       const fresh = (await visibleMessages()).find((t) => !before.includes(t)) ?? "";
@@ -265,15 +270,31 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (await target.count()) { lastClicked = await target.elementHandle().catch(() => null); await target.click({ timeout: 10_000 }).catch(() => {}); }
       else await scope.locator("input[type=password]").last().press("Enter").catch(() => {});
     };
+    const nameField = () => page!.locator("input[name*=name i]:not([name*=user i]):not([type=email]):not([type=password]), input[placeholder*=name i]:not([type=email]):not([type=password])").first();
+    const pwVisible = () => page!.locator("input[type=password]").first().isVisible().catch(() => false);
+    /** A form with a name field next to the password is the sign-up form, not the login form. */
+    const onSignupForm = async () => (await pwVisible()) && (await nameField().isVisible().catch(() => false));
+    /** Gets the login form on screen in login mode (a sign-up form left open from step 1 also has a password field). */
     const openLoginForm = async () => {
-      if (await page!.locator("input[type=password]").first().isVisible().catch(() => false) && !(await page!.locator("input[name*=name i]:not([type=email]):not([type=password])").first().isVisible().catch(() => false))) return;
-      const back = page!.getByText(/^\s*(log ?in( here)?|sign ?in( here)?|already have an account\??.*)\s*$/i).first();
-      if (await back.count()) { await back.click({ timeout: 5000 }).catch(() => {}); await page!.waitForTimeout(800); }
-      if (!(await page!.locator("input[type=password]").first().isVisible().catch(() => false))) await open(new URL("/login", target).toString(), "Opened /login");
+      if ((await pwVisible()) && !(await onSignupForm())) return;
+      if (await onSignupForm()) {
+        const back = page!.getByText(/^\s*(log ?in( here)?|sign ?in( here)?|already have an account\??.*)\s*$/i);
+        for (let i = 0; i < Math.min(await back.count(), 4); i++) {
+          if (!(await back.nth(i).isVisible().catch(() => false))) continue;
+          await back.nth(i).click({ timeout: 5000 }).catch(() => {}); await page!.waitForTimeout(800);
+          if (!(await onSignupForm())) { step("Switched the form back to Login"); return; }
+        }
+      }
+      // Still on the sign-up form (or no form): a fresh load of /login starts in login mode.
+      await open(new URL("/login", target).toString(), "Opened /login");
+      if (await onSignupForm()) step("The login page still shows the sign-up form", "warn");
     };
-    async function attemptLogin(cred: { username: string; password: string }): Promise<{ ok: boolean; message: string }> {
+    /** Server-side trouble worth one more try (slow backends, cold starts, databases that are waking up). */
+    const TEMPORARY = /timed? ?out|buffering|ECONN|ETIMEDOUT|temporar|try again|service unavailable|bad gateway|gateway time/i;
+    async function attemptLogin(cred: { username: string; password: string }, retried = false): Promise<{ ok: boolean; message: string }> {
       const pw = page!.locator("input[type=password]").first();
       if (!(await pw.count())) return { ok: false, message: "" };
+      if (await onSignupForm()) return { ok: false, message: "The page still shows the sign-up form, so the login form could not be used" };
       const form = page!.locator("form").filter({ has: pw }).first();
       const scope = (await form.count()) ? form : page!.locator("body");
       const user = scope.locator("input[type=email], input[name*=email i], input[autocomplete=username], input[name*=user i], input[type=text]").first();
@@ -283,10 +304,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const before = page!.url();
       const ans = await submitAndWait(scope, /^\s*(log ?in|sign ?in|continue|submit)\s*$/i);
       const stillForm = await page!.locator("input[type=password]").first().isVisible().catch(() => false);
-      return { ok: !stillForm || (page!.url() !== before && !/login|signin/i.test(new URL(page!.url()).pathname)), message: ans.message };
+      const ok = !stillForm || (page!.url() !== before && !/login|signin/i.test(new URL(page!.url()).pathname));
+      if (!ok && !retried && (TEMPORARY.test(ans.message) || ans.status >= 500)) {
+        step(`The site's server did not answer the login properly ("${ans.message || `HTTP ${ans.status}`}"); waiting 5 s and trying once more`, "warn");
+        await page!.waitForTimeout(5000); await openLoginForm();
+        const again = await attemptLogin(cred, true);
+        if (again.ok) await defect({ kind: "check_failed", title: `Server timed out on login: ${ans.message.slice(0, 80)}`, detail: `The first login attempt failed with "${ans.message}" (HTTP ${ans.status}); the second attempt 5 s later worked. Users hit this error.` }, false);
+        return again;
+      }
+      return { ok, message: ans.message };
     }
-    async function attemptSignup(cred: { username: string; password: string; name?: string }): Promise<{ ok: boolean; signedIn: boolean; message: string }> {
-      const nameField = () => page!.locator("input[name*=name i]:not([name*=user i]):not([type=email]):not([type=password]), input[placeholder*=name i]:not([type=email]):not([type=password])").first();
+    async function attemptSignup(cred: { username: string; password: string; name?: string }, retried = false): Promise<{ ok: boolean; signedIn: boolean; message: string }> {
       // 1) a "Create account" / "Sign up" switch on the login page, 2) a sign-up link, 3) common sign-up URLs
       const toggle = page!.getByText(/^\s*(create (an )?account|sign ?up( here| now)?|register( here| now)?|new (user|customer)\??.*)\s*$/i).first();
       if (await toggle.count()) { await toggle.click({ timeout: 5000 }).catch(() => {}); await page!.waitForTimeout(800); }
@@ -300,8 +328,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       }
       const pws = page!.locator("input[type=password]");
       if (!(await pws.count())) return { ok: false, signedIn: false, message: "No sign-up form found" };
-      step("Sign-up form found", "pass");
-      await uiReview("Sign-up form");
+      if (!retried) { step("Sign-up form found", "pass"); await uiReview("Sign-up form"); }
       const form = page!.locator("form").filter({ has: pws.first() }).first();
       const scope = (await form.count()) ? form : page!.locator("body");
       typedSecret = true;
@@ -316,6 +343,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const failed = /already|exist|invalid|error|fail|required|weak|must|timed? ?out/i.test(message) && !/success|created|welcome|registered successfully/i.test(message);
       const api = [...net].reverse().find((n) => n.id > since && n.method === "POST" && /register|signup|sign-up|user|account/i.test(n.url));
       const apiOk = !!api && api.status >= 200 && api.status < 300 && !/"success"\s*:\s*false/.test(api.responseBody ?? "");
+      if (!apiOk && !retried && (TEMPORARY.test(message) || (api?.status ?? 0) >= 500)) {
+        step(`The site's server did not answer the sign-up properly ("${message || `HTTP ${api?.status}`}"); waiting 5 s and trying once more`, "warn");
+        await page!.waitForTimeout(5000);
+        const again = await attemptSignup(cred, true);
+        if (again.ok) await defect({ kind: "check_failed", title: `Server timed out on sign-up: ${message.slice(0, 80)}`, detail: `The first sign-up attempt failed with "${message}"; the second attempt 5 s later worked. Users hit this error.` }, false);
+        return again;
+      }
       if (failed && !apiOk) return { ok: false, signedIn: false, message };
       const ok = apiOk || formGone || page!.url() !== before || /success|created|welcome/i.test(message);
       return { ok, signedIn: ok && formGone, message };
@@ -547,6 +581,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     } else {
       if (loginGap || journeyGap || inp.plan.expected) step(`AI goals skipped: ${agent.note ?? "agent unavailable"}`, "info");
       if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
+    }
+
+    // ---- UI review: the vision model's ideas for the pages reviewed above (kept out of the login flow: slow on small models) ----
+    if (uiPages.length && agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) {
+      const until = Math.min(inp.deadline - (inp.plan.flows.includes("security") ? 240_000 : 60_000), Date.now() + 300_000);
+      if (Date.now() < until) {
+        step(`UI review · asking ${agentModel()} for improvement ideas on ${uiPages.length} page(s)`);
+        let n = 0;
+        for (const p of uiPages) { if (Date.now() > until) break; const before = p.suggestions.length; await aiSuggestions(p, inp.outDir, secrets, until); n += p.suggestions.length - before; }
+        step(`UI review · ${n} AI suggestion(s) added (marked "AI suggestion, review" in the report)`, "info");
+      }
     }
 
     // ---- SECURITY: OWASP ZAP baseline (passive) + header / cookie / traffic checks ----

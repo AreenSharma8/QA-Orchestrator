@@ -116,6 +116,8 @@ const quote = (s: string, n = 70) => { const t = s.replace(/\s+/g, " ").trim(); 
 /** A title a person understands at a glance: where it happens and what goes wrong (details stay in the report). */
 export function plainTitle(d: Defect, r?: NetEntry): string {
   const page = pageName(d.url), msg = (/:\s(.+)$/.exec(d.title)?.[1] ?? "").replace(/^"|"$/g, "");
+  const timeout = /^Server timed out on (sign-up|login)/.exec(d.title);
+  if (timeout) return `${timeout[1] === "login" ? `${page}: login` : "Sign-up"} fails at times — the site's server timed out ("${quote(msg)}"), the second try worked`;
   if (/^Login with the test account failed|^Login after sign-up failed/.test(d.title)) return `${page}: login does not work${msg ? ` — the site shows "${quote(msg)}"` : ""}`;
   if (/^Sign-up/.test(d.title)) return `Sign-up: the account cannot be created${msg ? ` — the site shows "${quote(msg)}"` : ""}`;
   if (/^Login form not found/.test(d.title)) return `${page}: the login form cannot be found`;

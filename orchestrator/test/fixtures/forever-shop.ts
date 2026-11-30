@@ -6,7 +6,7 @@ import http from "node:http";
  * {"success":false,"message":"User doesn't exists"} for an unknown email and "Invalid credentials" for a wrong password;
  * after login or sign-up the page stores a token and goes to the home page. Messages appear as toasts.
  */
-export function startForeverShop(port = 0, o: { brokenProducts?: boolean; loginDelayMs?: number } = {}): Promise<{ url: string; users: Map<string, { name: string; password: string }>; calls: string[]; close: () => void }> {
+export function startForeverShop(port = 0, o: { brokenProducts?: boolean; loginDelayMs?: number; liveLike?: boolean; registerTimeouts?: number } = {}): Promise<{ url: string; users: Map<string, { name: string; password: string }>; calls: string[]; close: () => void }> {
   const users = new Map<string, { name: string; password: string }>(), calls: string[] = [];
   const layout = (title: string, body: string) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
 <style>body{font-family:system-ui,sans-serif;margin:0;color:#333}header{display:flex;gap:24px;align-items:center;padding:16px 40px;border-bottom:1px solid #eee}
@@ -28,6 +28,8 @@ form{display:flex;flex-direction:column;gap:12px;width:340px;margin:40px auto}in
   $('f').onsubmit=async(e)=>{e.preventDefault();const body=mode==='Login'?{email:$('email').value,password:$('password').value}:{name:$('name').value,email:$('email').value,password:$('password').value};
     const r=await fetch(mode==='Login'?'/api/user/login':'/api/user/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
     if(r.success){localStorage.setItem('token',r.token);location.href='/'}else{toast(r.message,'error')}};</script>`);
+  const loginPage = o.liveLike ? login.replace(/ name="[^"]*"/g, "") : login;
+  let registerTimeouts = o.registerTimeouts ?? 0;
   const home = layout("Home", `<h1>LATEST COLLECTIONS</h1><div class="grid" id="g"></div><p id="who"></p>
   <script>fetch('/api/product/list').then(r=>r.json()).then(j=>{if(!j.success){toast(j.message,'error');return}g.innerHTML=j.products.map(p=>'<div class="card"><div style="height:120px;background:#f3f3f3"></div><p>'+p.name+'</p><b>₹'+p.price+'</b></div>').join('')});
   who.textContent=localStorage.getItem('token')?'Signed in':'Guest';</script>`);
@@ -39,7 +41,7 @@ form{display:flex;flex-direction:column;gap:12px;width:340px;margin:40px auto}in
     if (req.method === "POST") { let b = ""; for await (const c of req) b += c; try { body = JSON.parse(b || "{}"); } catch { /* ignore */ } }
     calls.push(`${req.method} ${u.pathname}`);
     if (u.pathname === "/") return html(home);
-    if (u.pathname === "/login") return html(login);
+    if (u.pathname === "/login") return html(loginPage);
     if (u.pathname === "/collection" || u.pathname === "/about") return html(layout(u.pathname.slice(1), `<h1>${u.pathname.slice(1).toUpperCase()}</h1>`));
     if (u.pathname === "/api/product/list" && o.brokenProducts) return json({ success: false, message: "Operation `products.find()` buffering timed out after 10000ms" });
     if (u.pathname === "/api/product/list") return json({ success: true, products: [{ name: "Women Round Neck Cotton Top", price: 100 }, { name: "Men Slim Fit Shirt", price: 150 }, { name: "Kids Hoodie", price: 120 }] });
@@ -51,6 +53,8 @@ form{display:flex;flex-direction:column;gap:12px;width:340px;margin:40px auto}in
       return json({ success: true, token: "tok-" + Buffer.from(String(body.email)).toString("base64url") });
     }
     if (u.pathname === "/api/user/register" && req.method === "POST") {
+      // Like the live backend while its database is waking up (note its misspelled "mesaage" key).
+      if (registerTimeouts > 0) { registerTimeouts--; return json({ success: false, mesaage: "Operation `users.findOne()` buffering timed out after 10000ms" }); }
       const email = String(body.email ?? "").toLowerCase();
       if (users.has(email)) return json({ success: false, message: "User already exists" });
       if (!body.name || !email || String(body.password ?? "").length < 8) return json({ success: false, message: "Please enter a strong password" });
