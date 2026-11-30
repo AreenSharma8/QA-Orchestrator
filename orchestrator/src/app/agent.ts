@@ -177,7 +177,12 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       else { accept("done"); return { goal, outcome: "done", reason: reason || "task reported done", steps }; }
     } else if (a.type === "verdict") {
       // Small models sometimes put pass/fail in "value" instead of "verdict"; accept either, nothing else.
-      const v = [a.verdict, a.value].map((x) => String(x ?? "").trim().toLowerCase()).find((x) => ["pass", "fail", "unclear"].includes(x)) as "pass" | "fail" | "unclear" | undefined;
+      // ...and some write "passed", "PASS", "failed" or true/false; map those, nothing else.
+      const norm = (x: unknown): "pass" | "fail" | "unclear" | undefined => {
+        const t = String(x ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");
+        return /^(pass|passed|passes|ok|true|yes|success)$/.test(t) ? "pass" : /^(fail|failed|fails|false|no|failure)$/.test(t) ? "fail" : /^(unclear|unknown|inconclusive)$/.test(t) ? "unclear" : undefined;
+      };
+      const v = [a.verdict, a.value].map(norm).find(Boolean);
       if (goal.kind !== "verify") reject("verdict is only for checks");
       else if (!v) reject("verdict needs pass, fail or unclear");
       else { accept(`verdict: ${v}`); return { goal, outcome: v, reason: reason || `verdict ${v}`, steps, evidenceIndex: el?.i }; }
@@ -200,7 +205,8 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       else {
         const real = (resolveFill(v, el.type, c) as { value: string }).value;
         if (/\{\{/.test(v)) c.onSecretTyped?.();
-        const ok = await elementAt(c.page, el.i).fill(real, { timeout: 8000 }).then(() => true, () => false);
+        const field = elementAt(c.page, el.i);
+        const ok = await (process.env.QA_WEB_WATCH === "1" ? field.fill("", { timeout: 8000 }).then(() => field.pressSequentially(real, { delay: 90 })) : field.fill(real, { timeout: 8000 })).then(() => true, () => false);
         if (ok) accept(`fill [${el.i}] ${el.desc} with ${/^\{\{/.test(v) ? v : `"${v}"`}`); else reject("field could not be filled");
       }
     } else if (a.type === "scroll") {

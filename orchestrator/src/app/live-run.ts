@@ -1,8 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, type BrowserContext, type ElementHandle, type Page, type Request } from "playwright";
+import { chromium, type BrowserContext, type ElementHandle, type Locator, type Page, type Request } from "playwright";
+
+/** QA_WEB_WATCH=1: runs in a visible, maximized Chrome window, slowed down, typing each field key by key so a person can follow along. */
+const WATCH = process.env.QA_WEB_WATCH === "1";
+export async function typeInto(loc: Locator, value: string) {
+  if (!WATCH) return loc.fill(value);
+  await loc.click({ timeout: 5000 }).catch(() => {}); await loc.fill("");
+  await loc.pressSequentially(value, { delay: 90 });
+}
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
 import { renderPanels } from "./panels.ts";
+import { reviewPage, type UiPage } from "./uireview.ts";
+import { securityCheck, type SecResult } from "./websec.ts";
 import type { ConsoleMsg } from "./evidence.ts";
 import { agentModel, AgentUnavailable, planChecks, runGoal, summarize, type AgentContext, type AgentGoal, type AgentReport, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "../scope.ts";
@@ -34,6 +44,7 @@ export interface RunSummary {
   pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string;
   steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string; agent?: AgentReport;
   browser?: string; appBuild?: string; trace?: string; traceNote?: string; console?: string;
+  uiPages?: number; security?: { findings: number; high: number; medium: number; zapRan: boolean; note: string };
 }
 class Cancelled extends Error {}
 const BODY_LIMIT = 64 * 1024;
@@ -54,13 +65,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const loginFormMissing = (aiTried: boolean) => defect({ kind: "check_failed", title: "Login form not found", detail: `No password field on the start page, behind a login link, or at /login${aiTried ? "; the AI agent could not find one either" : ""}` });
   const consoleMsgs: ConsoleMsg[] = [], initiators = new Map<string, string>();
   let typedSecret = false, browserVersion = "", appBuild = "";
+  const uiPages: UiPage[] = []; let sec: SecResult | undefined;
   let loginGap = false, journeyGap = false, guessing = false, agent: AgentReport | undefined; // guessing: a 404 on a URL we guessed is not a site defect
   const seen = new Set<string>(); let shots = 0, reqId = 0, lastFrame = 0, login: RunSummary["login"] = "skipped";
   // Step texts can quote page content (field values, "Welcome <email>"): the test account is removed before they are stored or streamed.
   const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text: scrubText(text, secrets)!, status, at: new Date().toISOString() }; steps.push(s); inp.emit({ type: "step", ...s }); if (process.env.QA_DEBUG_STEPS) console.log("[step]", s.status, s.text); };
   const onSite = (u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === site || h.endsWith(`.${site}`); } catch { return false; } };
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = WATCH
+    ? await chromium.launch({ headless: false, channel: "chrome", slowMo: 200, args: ["--start-maximized"] }).catch(() => chromium.launch({ headless: false, slowMo: 200, args: ["--start-maximized"] }))
+    : await chromium.launch({ headless: true });
   const harTmp = path.join(inp.outDir, "network.raw.har");
   let context: BrowserContext | undefined, page: Page | undefined;
   const checkpoint = async () => { if (Date.now() > inp.deadline) throw new Error("run exceeded its time limit"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); };
@@ -84,7 +98,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       viewport: { width: inp.profile.width, height: inp.profile.height }, isMobile: inp.profile.mobile, hasTouch: inp.profile.mobile,
       locale: "en-US", timezoneId: "UTC", recordHar: { path: harTmp, content: "embed", mode: "full" },
     });
-    browserVersion = `Chromium ${browser.version()} (headless)`;
+    browserVersion = `Chromium ${browser.version()} (${WATCH ? "visible window" : "headless"})`;
     await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
     await context.addInitScript(NAME_SHIM);
     await context.route("**/*", (route) => {
@@ -198,6 +212,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     };
 
     const phase = (p: "plan" | "act" | "verify" | "report") => inp.emit({ type: "phase", phase: p });
+    /** UI & UX review of the current page (once per label). */
+    const uiReview = async (label: string) => {
+      if (uiPages.some((x) => x.label === label) || uiPages.length >= 6) return;
+      try {
+        const r = await reviewPage(page!, label, inp.outDir, uiPages.length + 1, secrets, { ai: !!agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable"), deadline: Math.min(inp.deadline, Date.now() + 120_000) });
+        uiPages.push(r);
+        const issues = r.checks.filter((c) => c.status === "issue").length;
+        step(`UI review · ${label}: ${issues ? `${issues} point(s) to improve` : "no issues found"}${r.suggestions.length ? `, ${r.suggestions.length} suggestion(s)` : ""}`, issues ? "warn" : "pass");
+      } catch (e) { step(`UI review · ${label} skipped: ${(e as Error).message.split("\n")[0]}`, "warn"); }
+    };
     // ---------------- login / sign-up helpers ----------------
     const authSteps: string[] = [];
     const loginStepsUsed = () => (steps.some((s) => s.text.startsWith("Step 3 ·")) ? 4 : steps.some((s) => s.text.startsWith("Step 2 ·")) ? 3 : 2);
@@ -254,7 +278,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const scope = (await form.count()) ? form : page!.locator("body");
       const user = scope.locator("input[type=email], input[name*=email i], input[autocomplete=username], input[name*=user i], input[type=text]").first();
       typedSecret = true;
-      await user.fill(cred.username); await pw.fill(cred.password);
+      await typeInto(user, cred.username); await typeInto(pw, cred.password);
       step("Filled email and password (values hidden)");
       const before = page!.url();
       const ans = await submitAndWait(scope, /^\s*(log ?in|sign ?in|continue|submit)\s*$/i);
@@ -277,13 +301,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const pws = page!.locator("input[type=password]");
       if (!(await pws.count())) return { ok: false, signedIn: false, message: "No sign-up form found" };
       step("Sign-up form found", "pass");
+      await uiReview("Sign-up form");
       const form = page!.locator("form").filter({ has: pws.first() }).first();
       const scope = (await form.count()) ? form : page!.locator("body");
       typedSecret = true;
       const name = cred.name?.trim() || cred.username.split("@")[0];
-      if (await nameField().isVisible().catch(() => false)) await nameField().fill(name);
-      await scope.locator("input[type=email], input[name*=email i], input[placeholder*=email i]").first().fill(cred.username).catch(() => {});
-      for (let i = 0; i < Math.min(await pws.count(), 2); i++) await pws.nth(i).fill(cred.password).catch(() => {}); // password and confirm-password
+      if (await nameField().isVisible().catch(() => false)) await typeInto(nameField(), name);
+      await typeInto(scope.locator("input[type=email], input[name*=email i], input[placeholder*=email i]").first(), cred.username).catch(() => {});
+      for (let i = 0; i < Math.min(await pws.count(), 2); i++) await typeInto(pws.nth(i), cred.password).catch(() => {}); // password and confirm-password
       step(`Filled name${cred.name ? "" : " (from the email, no saved name)"}, email and password (values hidden)`);
       const before = page!.url(), since = reqId;
       const { message } = await submitAndWait(scope, /^\s*(sign ?up|create( an)? account|register|continue|submit)\s*$/i);
@@ -324,6 +349,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     if (inp.plan.flows.includes("public")) {
       step("Scrolling the home page and checking images");
       await scrollThrough();
+      await uiReview(`Start page (${new URL(page.url()).pathname})`);
       const links = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLAnchorElement>("header a[href], nav a[href], footer a[href], a[href]")).map((a) => ({ href: a.href, text: (a.innerText || "").trim() }))).catch(() => []);
       const picks = [...new Map(links.filter((l) => onSite(l.href) && !/log ?out|sign ?out|delete|unsubscribe/i.test(l.text + l.href) && !/\.(pdf|zip|png|jpe?g)$/i.test(l.href))
         .map((l) => { const u = new URL(l.href); u.hash = ""; return [u.pathname, u.toString()] as const; })).entries()]
@@ -354,45 +380,73 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       }
       else {
         step("Login form found", "pass");
+        await uiReview("Login page");
         if (!inp.credentials) step("No test account in the plan: login not attempted");
         else {
           const cred = inp.credentials;
-          // ---- Step 1: log in with the saved account ----
-          step("Step 1 · Log in with the saved test account");
-          let r = await attemptLogin(cred);
-          if (r.ok) { login = "passed"; step(`Logged in (now at ${new URL(page.url()).pathname})`, "pass"); }
-          else {
-            const notRegistered = NOT_REGISTERED.test(r.message) && !WRONG_PASSWORD.test(r.message);
-            step(`Login did not succeed${r.message ? `: "${r.message}"` : ""}`, notRegistered && inp.plan.allowSignup ? "info" : "fail");
-            if (notRegistered && inp.plan.allowSignup) {
-              // ---- Step 2: the site says the account does not exist: create it ----
-              step("Step 2 · The account is not registered: creating it on the sign-up page");
-              const su = await attemptSignup(cred);
-              if (!su.ok) {
-                login = "failed";
-                step(`Sign-up did not succeed${su.message ? `: "${su.message}"` : ""}`, "fail");
-                await defect({ kind: "check_failed", title: `Sign-up with the test account failed${su.message ? `: ${su.message.slice(0, 80)}` : ""}`, detail: su.message || `No confirmation after submitting the sign-up form on ${page.url()}.` }, true, await page.locator("form").first().elementHandle().catch(() => null));
+          if (inp.plan.signupFirst) {
+            // ---- Step 1: create the account from the login page ("Create account") ----
+            step("Step 1 · Create the account (Create account on the login page)");
+            const su = await attemptSignup(cred);
+            const exists = /already|exist|registered/i.test(su.message) && !/not (be(en)? )?regist|doesn'?t exist/i.test(su.message);
+            if (su.ok) step(`Account created${su.message ? ` ("${su.message}")` : ""}`, "pass");
+            else if (exists) step(`The site says the account already exists ("${su.message}"); going on to log in with it`, "info");
+            else {
+              step(`Sign-up did not succeed${su.message ? `: "${su.message}"` : ""}`, "fail");
+              await defect({ kind: "check_failed", title: `Sign-up with the test account failed${su.message ? `: ${su.message.slice(0, 80)}` : ""}`, detail: su.message || `No confirmation after submitting the sign-up form on ${page.url()}.` }, true, await page.locator("form").first().elementHandle().catch(() => null));
+            }
+            if (su.signedIn) {
+              step(`The site signed the new account in directly (now at ${new URL(page.url()).pathname}); clearing the session to log in with the same details`);
+              await context!.clearCookies().catch(() => {});
+              await page.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage blocked */ } }).catch(() => {});
+            }
+            // ---- Step 2: back to the login page, log in with the same email and password ----
+            step("Step 2 · Log in with the account");
+            await openLoginForm();
+            const r = await attemptLogin(cred);
+            if (r.ok) { login = "passed"; step(`Logged in (now at ${new URL(page.url()).pathname})`, "pass"); }
+            else {
+              login = "failed"; step(`Login did not succeed${r.message ? `: "${r.message}"` : ""}`, "fail");
+              await defect({ kind: "check_failed", title: `Login with the test account failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`, detail: `${r.message ? `The site answered: "${r.message}". ` : ""}Still on ${page.url()} with the password field visible after submitting.` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null));
+            }
+          } else {
+            // ---- Step 1: log in with the saved account ----
+            step("Step 1 · Log in with the saved test account");
+            let r = await attemptLogin(cred);
+            if (r.ok) { login = "passed"; step(`Logged in (now at ${new URL(page.url()).pathname})`, "pass"); }
+            else {
+              const notRegistered = NOT_REGISTERED.test(r.message) && !WRONG_PASSWORD.test(r.message);
+              step(`Login did not succeed${r.message ? `: "${r.message}"` : ""}`, notRegistered && inp.plan.allowSignup ? "info" : "fail");
+              if (notRegistered && inp.plan.allowSignup) {
+                // ---- Step 2: the site says the account does not exist: create it ----
+                step("Step 2 · The account is not registered: creating it on the sign-up page");
+                const su = await attemptSignup(cred);
+                if (!su.ok) {
+                  login = "failed";
+                  step(`Sign-up did not succeed${su.message ? `: "${su.message}"` : ""}`, "fail");
+                  await defect({ kind: "check_failed", title: `Sign-up with the test account failed${su.message ? `: ${su.message.slice(0, 80)}` : ""}`, detail: su.message || `No confirmation after submitting the sign-up form on ${page.url()}.` }, true, await page.locator("form").first().elementHandle().catch(() => null));
+                } else {
+                  step(`Account created${su.message ? ` ("${su.message}")` : ""}`, "pass");
+                  // ---- Step 3: log in with the same account (unless the site already signed us in) ----
+                  if (su.signedIn) {
+                    // Prove the new account works: clear the site's session, then log in with the same details.
+                    step(`The site signed the new account in directly (now at ${new URL(page.url()).pathname}); clearing the session to log in with the same details`);
+                    await context!.clearCookies().catch(() => {});
+                    await page.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage blocked */ } }).catch(() => {});
+                  }
+                  {
+                    step("Step 3 · Log in with the new account");
+                    await openLoginForm();
+                    r = await attemptLogin(cred);
+                    if (r.ok) { login = "passed"; step(`Logged in with the new account (now at ${new URL(page.url()).pathname})`, "pass"); }
+                    else { login = "failed"; step(`Login after sign-up did not succeed${r.message ? `: "${r.message}"` : ""}`, "fail"); await defect({ kind: "check_failed", title: `Login after sign-up failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`, detail: r.message || `Still on ${page.url()} after submitting.` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null)); }
+                  }
+                }
               } else {
-                step(`Account created${su.message ? ` ("${su.message}")` : ""}`, "pass");
-                // ---- Step 3: log in with the same account (unless the site already signed us in) ----
-                if (su.signedIn) {
-                  // Prove the new account works: clear the site's session, then log in with the same details.
-                  step(`The site signed the new account in directly (now at ${new URL(page.url()).pathname}); clearing the session to log in with the same details`);
-                  await context!.clearCookies().catch(() => {});
-                  await page.evaluate(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage blocked */ } }).catch(() => {});
-                }
-                {
-                  step("Step 3 · Log in with the new account");
-                  await openLoginForm();
-                  r = await attemptLogin(cred);
-                  if (r.ok) { login = "passed"; step(`Logged in with the new account (now at ${new URL(page.url()).pathname})`, "pass"); }
-                  else { login = "failed"; step(`Login after sign-up did not succeed${r.message ? `: "${r.message}"` : ""}`, "fail"); await defect({ kind: "check_failed", title: `Login after sign-up failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`, detail: r.message || `Still on ${page.url()} after submitting.` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null)); }
-                }
+                login = "failed"; loginGap = !r.message; // a message from the site means the form worked; only a silent failure is worth an AI retry
+                await defect({ kind: "check_failed", title: `Login with the test account failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`,
+                  detail: `${r.message ? `The site answered: "${r.message}". ` : ""}Still on ${page.url()} with the password field visible after submitting.${notRegistered && !inp.plan.allowSignup ? " The account seems not to be registered; allow sign-up in the intake to create it." : ""}` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null));
               }
-            } else {
-              login = "failed"; loginGap = !r.message; // a message from the site means the form worked; only a silent failure is worth an AI retry
-              await defect({ kind: "check_failed", title: `Login with the test account failed${r.message ? `: ${r.message.slice(0, 80)}` : ""}`,
-                detail: `${r.message ? `The site answered: "${r.message}". ` : ""}Still on ${page.url()} with the password field visible after submitting.${notRegistered && !inp.plan.allowSignup ? " The account seems not to be registered; allow sign-up in the intake to create it." : ""}` }, true, await page.locator("input[type=password]").first().elementHandle().catch(() => null));
             }
           }
           // ---- Step 4: the home page as a signed-in user ----
@@ -400,6 +454,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             step(`Step ${loginStepsUsed()} · Home page after login`);
             await open(inp.target, "Opened the home page");
             await scrollThrough();
+            await uiReview("Home page (signed in)");
           }
         }
       }
@@ -494,6 +549,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
     }
 
+    // ---- SECURITY: OWASP ZAP baseline (passive) + header / cookie / traffic checks ----
+    if (inp.plan.flows.includes("security")) {
+      await checkpoint();
+      step("Security check · OWASP ZAP baseline (passive scan, about 2 minutes) and header, cookie and traffic checks");
+      const tokenKeys = await page.evaluate(() => { try { return Object.keys(localStorage).filter((k) => /token|jwt|auth|session|access/i.test(k)); } catch { return []; } }).catch(() => [] as string[]);
+      const loginPost = [...net].reverse().find((n) => n.method === "POST" && /login|signin|auth/i.test(n.url));
+      sec = await securityCheck(inp.target, inp.outDir, net, { tokenKeys, loginPostUrl: loginPost?.url }, { zapTimeoutMs: Math.max(60_000, Math.min(300_000, inp.deadline - Date.now() - 30_000)) });
+      const hi = sec.findings.filter((f) => f.risk === "High").length, med = sec.findings.filter((f) => f.risk === "Medium").length;
+      step(`Security check done: ${sec.findings.length} finding(s) (${hi} high, ${med} medium). ${sec.zap.note}`, hi ? "fail" : med ? "warn" : "pass");
+    }
+
     // ---- REPORT ----
     phase("report");
     if (agent.used) await summarize(agent, { host: target.host, pages: pages.size, requests: net.length, defects: defects.map((d) => ({ title: d.title, detail: d.detail.slice(0, 200) })) });
@@ -517,6 +583,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     await context?.close().catch(() => {});
     // Console log file and DevTools-style Console / Network images for each defect.
     fs.writeFileSync(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));
+    fs.writeFileSync(path.join(inp.outDir, "ui.json"), JSON.stringify(uiPages, null, 2));
     fs.writeFileSync(path.join(inp.outDir, "console.log"), consoleMsgs.map((m) => `${m.at} [${m.type}] ${m.text}${m.source ? `  (${m.source})` : ""}`).join("\n") + "\n");
     for (const d of defects.slice(0, 15)) Object.assign(d, await renderPanels(browser, inp.outDir, d, consoleMsgs, net).catch(() => ({})));
     await browser.close().catch(() => {});
@@ -534,6 +601,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
       har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent,
       browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
+      uiPages: uiPages.length || undefined,
+      security: sec ? { findings: sec.findings.length, high: sec.findings.filter((f) => f.risk === "High").length, medium: sec.findings.filter((f) => f.risk === "Medium").length, zapRan: sec.zap.ran, note: sec.zap.note } : undefined,
     };
     fs.writeFileSync(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
     return s;
