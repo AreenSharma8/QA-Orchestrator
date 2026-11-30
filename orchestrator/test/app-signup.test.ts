@@ -31,7 +31,7 @@ before(async () => {
   const admin = new pg.Client({ connectionString: BASE_DB }); await admin.connect();
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end(); u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_AGENT: "0", QA_WEB_QUEUE: `qa-web-signup-${process.pid}` });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_AGENT: "0", QA_ZAP: "0", QA_WEB_QUEUE: `qa-web-signup-${process.pid}` });
   delete process.env.REDIS_URL; delete process.env.QA_WEB_WORKER;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-signup-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot;
   mods = { db: await import("../src/app/db.ts"), jobs: await import("../src/app/jobs.ts"), bus: await import("../src/app/bus.ts") };
@@ -47,11 +47,11 @@ before(async () => {
 });
 after(async () => { server?.close(); shop?.close(); slowShop?.close(); await mods?.jobs.stopJobs(); await mods?.bus.closeBus(); await mods?.db.closeDb(); if (outRoot) fs.rmSync(outRoot, { recursive: true, force: true }); });
 
-async function run(credentials: Record<string, unknown>, signup: "yes" | "no", url = shop.url) {
+async function run(credentials: Record<string, unknown>, signup: "yes" | "no" | "first", url = shop.url, flows = ["auth"]) {
   const s = await call("POST", "/sessions", { url });
   assert.ok(s.json.intake.questions.some((q: { id: string }) => q.id === "signup"), "the intake asks about sign-up");
   const asked = new Set((s.json.intake.questions as { id: string }[]).map((q) => q.id));
-  const all: Record<string, unknown> = { authorized: true, flows: ["auth"], credentials, signup, placeOrder: "no", expected: "" };
+  const all: Record<string, unknown> = { authorized: true, flows, credentials, signup, placeOrder: "no", expected: "" };
   const a = await call("POST", `/sessions/${s.json.id}/answers`, { answers: Object.fromEntries(Object.entries(all).filter(([k]) => asked.has(k))) });
   assert.equal(a.json.state, "ready", JSON.stringify(a.json.messages?.at(-1)));
   await call("POST", `/sessions/${s.json.id}/start`);
@@ -118,4 +118,27 @@ test("slow login API and an unrelated error toast already on screen: waits for t
   assert.equal(s.run.login, "passed");
   const net = (await call("GET", `/sessions/${s.id}/network`)).json as any[];
   assert.ok(net.filter((n) => n.url.endsWith("/api/user/login")).every((n) => n.status === 200), "login requests completed, none aborted");
+});
+
+test("create the account first (Create account on the login page) -> log in -> home page; UI review, security check, one PDF", { skip, timeout: 240_000 }, async () => {
+  const acc = { name: "Areen", username: "first.qa@example.test", password: "First-Pass-123" };
+  const s = await run({ mode: "new", label: "first", ...acc }, "first", shop.url, ["auth", "security"]);
+  const t = texts(s);
+  const order = [/^Login form found/, /^Step 1 · Create the account/, /^Sign-up form found/, /^Account created/, /^Step 2 · Log in with the account/, /^Logged in \(now at \/\)/, /^Step 3 · Home page after login/, /^Opened the home page/, /^Security check done/];
+  let last = -1;
+  for (const re of order) { const k = idx(t, re); assert.ok(k > last, `${re} after the previous step:\n${t.join("\n")}`); last = k; }
+  assert.equal(s.run.login, "passed");
+  assert.deepEqual(shop.users.get(acc.username), { name: acc.name, password: acc.password });
+  assert.match(s.messages.find((m: any) => /Plan for/.test(m.body.text)).body.text, /create the account first/);
+  // UI review of the login page, sign-up form and home page; security results with the header check (ZAP off in tests)
+  assert.ok(t.some((x) => /^UI review · Login page/.test(x)) && t.some((x) => /^UI review · Home page \(signed in\)/.test(x)), t.join("\n"));
+  const dir = path.join(outRoot, s.id), ui = JSON.parse(fs.readFileSync(path.join(dir, "ui.json"), "utf8")), sec = JSON.parse(fs.readFileSync(path.join(dir, "security.json"), "utf8"));
+  assert.ok(ui.length >= 2 && ui.every((p: any) => p.checks.length && fs.existsSync(path.join(dir, p.desktopShot))));
+  assert.equal(sec.zap.ran, false); assert.ok(sec.findings.some((f: any) => /Content Security Policy/.test(f.title)), JSON.stringify(sec.findings.map((f: any) => f.title)));
+  assert.equal(s.run.security.findings, sec.findings.length);
+  // everything in one PDF
+  const r = await fetch(`${base}/api/sessions/${s.id}/report.pdf`, { headers: { cookie: jar } });
+  assert.equal(r.status, 200); const pdf = Buffer.from(await r.arrayBuffer()).toString("latin1");
+  assert.ok(pdf.startsWith("%PDF") && (pdf.match(/\/Type\s*\/Page[^s]/g) ?? []).length >= 3);
+  assert.ok(!JSON.stringify(s).includes(acc.password), "no password in the stored run");
 });

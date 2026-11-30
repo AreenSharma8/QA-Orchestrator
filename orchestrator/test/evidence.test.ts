@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { relatedRequest, rulesRca, serverRequestIds, consoleAround, type ConsoleMsg } from "../src/app/evidence.ts";
+import { relatedRequest, rulesRca, serverRequestIds, consoleAround, pageName, plainTitle, type ConsoleMsg } from "../src/app/evidence.ts";
+import { trafficChecks } from "../src/app/websec.ts";
 import { consoleHtml, networkHtml } from "../src/app/panels.ts";
 import type { Defect, NetEntry } from "../src/app/bus.ts";
 
@@ -37,4 +38,25 @@ test("console lines are limited to 30 s around the defect; panel views highlight
   assert.match(n, /outline:3px solid #EF4444/); assert.match(n, /buffering timed out/); assert.match(n, /x-vercel-id/); assert.match(n, /12\.16 s/);
   assert.ok(!n.includes("set-cookie: [redacted]") || n.includes("[redacted]"), "secrets stay redacted");
   assert.match(consoleHtml(ui, []), /No console errors or warnings were logged within 30 seconds/);
+});
+
+test("plain defect titles: page name and what goes wrong, no error codes", () => {
+  assert.equal(pageName("https://shop.test/"), "Home page"); assert.equal(pageName("https://shop.test/login"), "Login page");
+  assert.equal(pageName("https://shop.test/place-order"), "Checkout page"); assert.equal(pageName("https://shop.test/collection"), "Collection page");
+  const login: Defect = { id: "D2", kind: "check_failed", title: 'Login with the test account failed: "Invalid credentials"', detail: "", url: "https://shop.test/login", at };
+  assert.equal(plainTitle(login), 'Login page: login does not work — the site shows "Invalid credentials"');
+  const signup: Defect = { id: "D3", kind: "check_failed", title: 'Sign-up did not succeed: "Email already used"', detail: "", url: "https://shop.test/login", at };
+  assert.equal(plainTitle(signup), 'Sign-up: the account cannot be created — the site shows "Email already used"');
+  assert.match(plainTitle(ui), /^Login page: an error message is shown to users \("Operation/);
+  assert.equal(plainTitle({ ...ui, kind: "http_5xx", title: "HTTP 503 on /api/product/list" }, { ...net[1], status: 503 }), "Login page: server error (HTTP 503) when loading /api/product/list");
+});
+
+test("security traffic checks: internal errors, HTTP 200 failures, secrets in URLs, token in localStorage", () => {
+  const f = trafficChecks("https://shop.test/", [...net, { id: 3, method: "GET", url: "https://api.shop.test/api/reset?token=abc", status: 200, type: "fetch", ms: 20, startedAt: at }], { tokenKeys: ["token"] });
+  const titles = f.map((x) => `${x.risk}: ${x.title}`);
+  assert.ok(titles.includes("Medium: Internal error details exposed to users (database / stack messages)"), titles.join("\n"));
+  assert.ok(titles.includes("Low: API reports failures with HTTP 200"));
+  assert.ok(titles.includes("High: Secrets sent in the URL"));
+  assert.ok(titles.includes("Low: Session token stored in localStorage"));
+  assert.equal(trafficChecks("https://shop.test/", [net[0]], { tokenKeys: [] }).length, 0, "nothing on clean traffic");
 });

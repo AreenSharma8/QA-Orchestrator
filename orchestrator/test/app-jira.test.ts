@@ -98,8 +98,8 @@ test("drafts: the 8-section QA Issue Report with environment, evidence, root cau
   assert.equal(d.length, 2);
   const d1 = d.find((x) => x.defect_id === "D1"), d2 = d.find((x) => x.defect_id === "D2");
   const year = new Date().toISOString().slice(0, 4);
-  assert.equal(d1.summary, `[QA-${year}-0001] POST /api/cart returns HTTP 500 on /shirts/blue`);
-  assert.match(d2.summary, new RegExp(`^\\[QA-${year}-0002\\] Expectation not met on /: Product prices are shown`));
+  assert.equal(d1.summary, `[QA-${year}-0001] Shirts page: server error (HTTP 500) when loading /api/cart`, "plain title: where and what");
+  assert.match(d2.summary, new RegExp(`^\\[QA-${year}-0002\\] Home page: expectation not met — Product prices are shown`));
   assert.equal(d1.priority, "High"); assert.equal(d1.attach_png, true);
   const sections = ["# QA Issue Report", "## 1. Issue Summary", "## 2. Environment", "## 3. Reproduction Steps", "## 4. Expected vs Actual Result", "## 5. Technical Evidence", "### Network", "### Browser Console", "### Server Log", "## 6. Screenshot & Trace", "## 7. Root Cause Analysis", "## 8. Suggested Fix"];
   let pos = -1; for (const h of sections) { const k = d1.description.indexOf(h + "\n"); assert.ok(k > pos, `${h} in order`); pos = k; }
