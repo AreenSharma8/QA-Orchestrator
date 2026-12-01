@@ -3,17 +3,21 @@ import { useEffect, useRef, useState } from "react";
 import type { Defect, NetEntry, Step, TestSession } from "@/lib/api";
 
 export type Phase = "plan" | "act" | "verify" | "report";
-export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase }
+/** A streamed AI chat reply as it arrives (text so far, current status). */
+export interface LiveReply { text: string; status?: string; done?: boolean }
+/** The model call in progress during a run ("AI is thinking about step 3"). */
+export interface LiveAi { label: string; since: number }
+export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase; replies: Record<number, LiveReply>; ai?: LiveAi }
 
 /** Subscribes to the session's server-sent event stream (snapshot first, then live frames, requests, steps and defects). */
 export function useLive(session: TestSession | undefined, onState: () => void): Live {
-  const [live, setLive] = useState<Live>({ steps: [], network: [], defects: [], connected: false });
+  const [live, setLive] = useState<Live>({ steps: [], network: [], defects: [], connected: false, replies: {} });
   const onStateRef = useRef(onState); onStateRef.current = onState;
   const stateRef = useRef(session?.state); stateRef.current = session?.state;
-  const sid = session?.id, hasRun = !!session && ["queued", "running", "completed", "defect_detected", "failed"].includes(session.state);
+  const sid = session?.id; // every session listens: chat replies stream in any state, run events while it runs
   useEffect(() => {
-    setLive({ steps: [], network: [], defects: [], connected: false });
-    if (!sid || !hasRun) return;
+    setLive({ steps: [], network: [], defects: [], connected: false, replies: {} });
+    if (!sid) return;
     const es = new EventSource(`/api/sessions/${sid}/stream`);
     const on = <T,>(name: string, fn: (d: T) => void) => es.addEventListener(name, (ev) => fn(JSON.parse((ev as MessageEvent).data)));
     es.onopen = () => setLive((l) => ({ ...l, connected: true }));
@@ -28,10 +32,15 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     on<{ entry: NetEntry }>("net", (d) => setLive((l) => ({ ...l, network: mergeNet(l.network, [d.entry]) })));
     on<{ defect: Defect }>("defect", (d) => setLive((l) => ({ ...l, defects: mergeDefects(l.defects, [d.defect]), flash: d.defect })));
     on<{ state: string }>("state", () => onStateRef.current());
-    on("chat", () => onStateRef.current()); // the AI agent asked for a hint
+    on<{ id?: number; delta?: string; status?: string; done?: boolean }>("chat", (d) => {
+      if (d.id === undefined) return onStateRef.current(); // a new message (the AI agent asked for a hint)
+      setLive((l) => { const r = l.replies[d.id!] ?? { text: "" }; return { ...l, replies: { ...l.replies, [d.id!]: { text: r.text + (d.delta ?? ""), status: d.status ?? r.status, done: d.done || r.done } } }; });
+      if (d.done) onStateRef.current(); // the stored message now has the full answer and its timing
+    });
+    on<{ state: "start" | "end"; label: string }>("ai", (d) => setLive((l) => ({ ...l, ai: d.state === "start" ? { label: d.label, since: Date.now() } : undefined })));
     on<{ phase: Phase }>("phase", (d) => setLive((l) => ({ ...l, phase: d.phase })));
     return () => es.close();
-  }, [sid, hasRun]);
+  }, [sid]);
   return live;
 }
 const mergeNet = (a: NetEntry[], b: NetEntry[]) => { const m = new Map(a.map((x) => [x.id, x])); for (const x of b) m.set(x.id, x); return [...m.values()].sort((x, y) => x.id - y.id).slice(-2000); };

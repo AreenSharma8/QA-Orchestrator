@@ -31,7 +31,7 @@ export default function Workspace() {
       <div className="flex h-screen min-w-[1280px] flex-col overflow-hidden">
         <TopBar me={me} active={session ? { url: session.target_url, state: session.state } : undefined} onWorkspaceChange={() => { select(undefined); window.location.reload(); }} />
         <main className="grid min-h-0 flex-1 grid-cols-12">
-          <div className="col-span-3 flex min-h-0 flex-col"><ChatPane session={session} onSession={select} onNew={() => select(undefined)} /></div>
+          <div className="col-span-3 flex min-h-0 flex-col"><ChatPane session={session} live={live} onSession={select} onNew={() => select(undefined)} /></div>
           <div className="col-span-5 flex min-h-0 flex-col"><ViewportPane session={session} live={live} /></div>
           <div className="col-span-4 flex min-h-0 flex-col"><NetworkPane session={session} live={live} /><JiraPane session={session} live={live} /></div>
         </main>

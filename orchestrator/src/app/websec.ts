@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { NetEntry } from "./bus.ts";
 import { pathOf } from "./evidence.ts";
+import { dockerStatus } from "../executor.ts";
 import { isPrivateHost } from "../scope.ts";
 
 /**
@@ -66,7 +67,8 @@ export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes)
 /** OWASP ZAP baseline in Docker (passive): returns alerts as findings. */
 async function zapBaseline(target: string, outDir: string, timeoutMs: number): Promise<{ ran: boolean; note: string; findings: SecFinding[] }> {
   if (process.env.QA_ZAP === "0") return { ran: false, note: "OWASP ZAP was turned off for this run (QA_ZAP=0).", findings: [] };
-  if (spawnSync("docker", ["info"], { timeout: 20_000 }).status !== 0) return { ran: false, note: "Docker is not available, so OWASP ZAP did not run.", findings: [] };
+  const docker = await dockerStatus();
+  if (!docker.ok) return { ran: false, note: `OWASP ZAP did not run: ${docker.reason}. Check that Docker Desktop is running, then run the test again.`, findings: [] };
   const dir = path.join(outDir, "zap"); fs.mkdirSync(dir, { recursive: true });
   const url = target.replace(/\/\/(localhost|127\.0\.0\.1)/, "//host.docker.internal");
   const args = ["run", "--rm", "--user", "root", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",

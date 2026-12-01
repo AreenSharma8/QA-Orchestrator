@@ -14,8 +14,9 @@ import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, type SecResult } from "./websec.ts";
 import type { ConsoleMsg } from "./evidence.ts";
-import { agentModel, AgentUnavailable, planChecks, runGoal, summarize, type AgentContext, type AgentGoal, type AgentReport, type TestDatum } from "./agent.ts";
+import { agentModel, AgentUnavailable, hintOf, observe, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type Hint, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "../scope.ts";
+import { dockerStatus } from "../executor.ts";
 import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "./bus.ts";
 import { scrubHar, scrubHeaders, scrubText } from "./scrub.ts";
@@ -38,8 +39,10 @@ export interface RunInput {
   credentials?: { username: string; password: string; name?: string };
   data?: TestDatum[];
   isCancelled: () => Promise<boolean>; emit: (e: LiveEvent) => void; deadline: number;
-  /** Hints the tester typed into the session chat while the run is going (oldest first). */
-  hints?: () => Promise<string[]>;
+  /** Hints the tester typed into the session chat while the run is going (oldest first), with any screenshots they attached. */
+  hints?: () => Promise<(string | Hint)[]>;
+  /** When the session was queued (for the queue wait in the timing). */
+  queuedAt?: string;
   /** Posts the AI agent's question to the session chat. */
   ask?: (text: string) => Promise<void>;
 }
@@ -58,6 +61,13 @@ export interface RunSummary {
   steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string; agent?: AgentReport;
   browser?: string; appBuild?: string; trace?: string; traceNote?: string; console?: string;
   uiPages?: number; security?: { findings: number; high: number; medium: number; zapRan: boolean; note: string };
+  timing?: RunTiming;
+}
+/** How long each part of the run took, and the model calls (count, total, average, slowest, with an image or not). */
+export interface RunTiming {
+  queuedMs?: number; warmUpMs?: number;
+  stages: { name: string; startedAt: string; ms: number; parallel?: boolean }[];
+  ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } };
 }
 class Cancelled extends Error {}
 const BODY_LIMIT = 64 * 1024;
@@ -65,6 +75,9 @@ const BODY_LIMIT = 64 * 1024;
 const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|not exist|not found|no (such )?(user|account)|user.{0,20}exist|account.{0,20}exist|unknown (user|email)/i;
 const WRONG_PASSWORD = /(wrong|incorrect|invalid) (password|credentials)|password (is )?(wrong|incorrect)/i;
 const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
+const TESTER_BUDGET_MS = Number(process.env.QA_TESTER_BUDGET_S ?? 300) * 1000; // each batch of tester instructions gets at least this much AI time
+/** An "anything to check?" answer written as steps to carry out ("click…", "go to… then…", several lines) runs as a task, not a pass/fail check. */
+export const looksLikeSteps = (t: string) => /\n\s*\S/.test(t.trim()) || /→|->|\bthen\b/i.test(t) || /^\s*[-*\d.)\s]*(click|go|open|select|choose|add|proceed|fill|enter|type|navigate|move|scroll|log ?in|sign ?(in|up)|search|check ?out|buy|pick)\b/i.test(t);
 const SLOW_MS = Number(process.env.QA_SLOW_PAGE_MS ?? 10_000); // page counts as slow when requests have not settled by then
 const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
 
@@ -82,6 +95,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   let loginGap = false, journeyGap = false, guessing = false, agent: AgentReport | undefined; // guessing: a 404 on a URL we guessed is not a site defect
   const seen = new Set<string>(); let shots = 0, reqId = 0, lastFrame = 0, login: RunSummary["login"] = "skipped";
   // Step texts can quote page content (field values, "Welcome <email>"): the test account is removed before they are stored or streamed.
+  // Timing: each stage runs until the next one starts; work done in parallel is recorded on its own (parallel: true).
+  const stages: RunTiming["stages"] = []; let stageNow: { name: string; t: number } | undefined, warmUpMs: number | undefined;
+  const stage = (name?: string) => { if (stageNow) stages.push({ name: stageNow.name, startedAt: new Date(stageNow.t).toISOString(), ms: Date.now() - stageNow.t }); stageNow = name ? { name, t: Date.now() } : undefined; };
+  const sideStage = (name: string, t: number) => stages.push({ name, startedAt: new Date(t).toISOString(), ms: Date.now() - t, parallel: true });
+  stage("Start the browser");
+  // Load the model now, while the browser starts: the first call otherwise waits ~20-30 s for it.
+  if (agentModel()) { const tw = Date.now(); void warmUp().then((ms) => { warmUpMs = ms; if (ms !== undefined) sideStage("Load the AI model (in the background)", tw); }); }
+  // Wake Docker now if the security check will need it (a paused Docker Desktop engine can take a while to answer).
+  if (inp.plan.flows.includes("security") && process.env.QA_ZAP !== "0") { const td = Date.now(); void dockerStatus().then((d) => sideStage(d.ok ? `Wake Docker for the security check (Docker ${d.version})` : `Docker check: ${d.reason}`, td)); }
   const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text: scrubText(text, secrets)!, status, at: new Date().toISOString() }; steps.push(s); inp.emit({ type: "step", ...s }); if (process.env.QA_DEBUG_STEPS) console.log("[step]", s.status, s.text); };
   const onSite = (u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === site || h.endsWith(`.${site}`); } catch { return false; } };
 
@@ -367,6 +389,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const ok = apiOk || formGone || page!.url() !== before || /success|created|welcome/i.test(message);
       return { ok, signedIn: ok && formGone, message };
     }
+    stage("Open the site");
     const home = await open(inp.target, "Opened the target");
     if (!home) throw new Error("the target did not load");
     if (home.status() >= 400) await defect({ kind: "http_4xx", title: `Target returned HTTP ${home.status()}`, detail: "" });
@@ -383,11 +406,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     // ---- PLAN: the model proposes extra read-only checks for this site (guarded); fixed rules cover the rest ----
     const model = agentModel();
     agent = { used: false, model, calls: 0, dropped: [], plannedChecks: [], goals: [] };
-    let hintsShown = 0; // tester hints already written to the step log
+    let hintsShown = 0; // tester messages already written to the step log
+    let followed = 0; // tester messages already carried out (or used as the answer to the agent's question)
     const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, onSecretTyped: () => { typedSecret = true; }, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; },
+      onAi: (e) => inp.emit({ type: "ai", ...e }),
       hints: inp.hints ? async () => {
-        const h = (await inp.hints!()).map((x) => scrubText(x, secrets)!);
-        for (const x of h.slice(hintsShown)) step(`Tester hint for the AI: "${x}"`, "info");
+        const h = (await inp.hints!()).map(hintOf).map((x) => ({ ...x, text: scrubText(x.text, secrets)! }));
+        for (const x of h.slice(hintsShown)) step(`Your message for the AI: "${x.text}"${x.images?.length ? ` (with ${x.images.length} screenshot${x.images.length === 1 ? "" : "s"})` : ""}`, "info");
         hintsShown = Math.max(hintsShown, h.length);
         return h;
       } : undefined,
@@ -399,23 +424,30 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         step(`AI agent is stuck and asked you for a hint in the chat (waiting up to ${wait} s)`, "warn");
         for (const until = Date.now() + wait * 1000; Date.now() < until;) {
           await checkpoint();
-          const h = await inp.hints!().catch(() => [] as string[]);
-          if (h.length > before) return scrubText(h[h.length - 1], secrets)!;
+          const h = await inp.hints!().catch(() => [] as (string | Hint)[]);
+          if (h.length > before) { followed = Math.max(followed, h.length); return scrubText(hintOf(h[h.length - 1]).text, secrets)!; }
           await page!.waitForTimeout(1500);
         }
         step("No hint came in; the AI agent carries on", "info");
         return undefined;
-      } : undefined };
+      } : undefined,
+      takeover: !!inp.hints }; // a chat message during the run ends the AI's current task and becomes the next one
     phase("plan");
+    let planning: Promise<void> | undefined;
     if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
     else {
-      step(`AI agent (${model}) planning extra checks`);
-      try { agent.plannedChecks = await planChecks(actx, inp.plan.flows); agent.used = true; step(agent.plannedChecks.length ? `AI planned ${agent.plannedChecks.length} check(s): ${agent.plannedChecks.map((x) => `"${x}"`).join(", ")}` : "AI planned no extra checks", "info"); }
-      catch (e) { agent.note = e instanceof AgentUnavailable ? `AI agent unavailable: ${e.message}` : `AI planning failed: ${(e as Error).message.slice(0, 120)}`; step(agent.note, "warn"); }
+      // The model plans from a snapshot of the start page while the fixed checks go on (it does not need the browser).
+      step(`AI agent (${model}) planning extra checks in the background`);
+      const pre = { obs: await observe(page), shot: await smallShot(page) }, tp = Date.now(), ag = agent;
+      planning = planChecks(actx, inp.plan.flows, pre).then(
+        (checks) => { ag.plannedChecks = checks; ag.used = true; step(checks.length ? `AI planned ${checks.length} check(s): ${checks.map((x) => `"${x}"`).join(", ")}` : "AI planned no extra checks", "info"); },
+        (e) => { ag.note = e instanceof AgentUnavailable ? `AI agent unavailable: ${e.message}` : `AI planning failed: ${(e as Error).message.slice(0, 120)}`; step(ag.note, "warn"); },
+      ).finally(() => sideStage("AI plans extra checks (in the background)", tp));
     }
     phase("act");
 
     if (inp.plan.flows.includes("public")) {
+      stage("Public pages");
       step("Scrolling the home page and checking images");
       await scrollThrough();
       await uiReview(`Start page (${new URL(page.url()).pathname})`);
@@ -434,6 +466,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     }
 
     if (inp.plan.flows.includes("auth")) {
+      stage("Sign-up and login");
       await checkpoint();
       step("Looking for the login form");
       await open(inp.target, "Back to the start page");
@@ -520,6 +553,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           }
           // ---- Step 4: the home page as a signed-in user ----
           if (login === "passed") {
+            stage("Home page after login");
             step(`Step ${loginStepsUsed()} · Home page after login`);
             await open(inp.target, "Opened the home page");
             await scrollThrough();
@@ -530,6 +564,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     }
 
     if (inp.plan.flows.includes("journey")) {
+      stage("Shopping journey");
       await checkpoint();
       if (inp.credentials && login !== "passed") step("Shopping journey skipped: login did not succeed", "warn");
       else {
@@ -556,12 +591,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     }
     // ---- ACT (fallback): where the fixed selectors found nothing, the agent tries the same goal its own way ----
     // ---- VERIFY: the user's expectation and the AI-planned checks, judged from the page and a screenshot ----
+    if (planning) {
+      stage("Wait for the AI's planned checks");
+      await planning;
+    }
+    stage("AI tasks and checks");
     const agentOk = () => !!model && !(agent!.note ?? "").startsWith("AI agent unavailable");
     let stop = false;
     const runOne = async (g: AgentGoal) => {
       if (stop || !agentOk()) return undefined;
       await checkpoint();
-      step(`AI ${g.kind === "task" ? "task" : "check"}: ${g.text}`);
+      step(g.id.startsWith("G-tester") ? `AI is now following your message${g.text.includes(" Then: ") ? "s" : ""}` : `AI ${g.kind === "task" ? "task" : "check"}: ${g.text}`);
       try { const r = await runGoal(actx, g); agent!.goals.push(r); return r; }
       catch (e) { if (e instanceof AgentUnavailable) { agent!.note = `AI agent unavailable: ${e.message}`; step(agent!.note, "warn"); stop = true; return undefined; } throw e; }
     };
@@ -577,9 +617,33 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(ok ? `AI task done and confirmed: ${what}` : `AI task claimed done, not confirmed: ${what}`, ok ? "pass" : "warn");
       return ok;
     };
+    /**
+     * The tester's chat messages are instructions: everything not yet carried out becomes one task (in the order sent)
+     * and runs now. A newer message ends it and the newer batch runs instead. Returns true when any ran.
+     */
+    let tookOver = false;
+    const followTester = async (): Promise<boolean> => {
+      if (!actx.hints || stop || !agentOk()) return false;
+      let ran = false;
+      for (let round = 0; round < 12; round++) {
+        const all = (await actx.hints()).map(hintOf);
+        if (all.length <= followed) break;
+        const fresh = all.slice(followed), earlier = all.slice(Math.max(0, followed - 3), followed);
+        followed = all.length; ran = tookOver = true;
+        actx.deadline = Math.max(actx.deadline, Math.min(inp.deadline - 180_000, Date.now() + TESTER_BUDGET_MS));
+        phase("act");
+        const text = `Do what the tester asks${fresh.length > 1 ? ", in this order" : ""}: ${fresh.map((h) => h.text.trim()).join(" Then: ")}${earlier.length ? ` (Earlier messages, for context only: ${earlier.map((h) => h.text.trim()).join(" / ")})` : ""}. Never place an order or pay. Finish with done when it is done.`;
+        const r = await runOne({ id: `G-tester-${followed}`, kind: "task", origin: "user", text });
+        if (!r) break;
+        if (r.outcome === "replaced") { step("Newer messages came in; the AI follows those instead", "info"); continue; }
+        step(r.outcome === "done" ? `Your instructions are done${r.reason ? `: ${r.reason}` : ""}` : `The AI could not finish your instructions (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
+      }
+      return ran;
+    };
     let aiLogin = false;
     if (agentOk()) {
       agent.used = true;
+      await followTester(); // messages sent while the fixed steps ran
       if (loginGap && inp.credentials) {
         await open(inp.target, "Back to the start page for the AI login");
         const before = page!.url();
@@ -596,36 +660,57 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       // Order under the time budget: the user's own expectation first, then the journey fallback, then the AI-planned checks.
       const verify = async (g: AgentGoal) => {
         if (stop) return;
+        await followTester();
+        if (tookOver && g.origin === "plan") return; // the tester is directing the AI: its own checks are skipped
         phase("verify");
         await open(inp.target, `Back to the start page for the check "${g.text.slice(0, 60)}"`);
         const r = await runOne(g); if (!r) return;
+        if (r.outcome === "replaced") { step(`AI check stopped: you sent new instructions`, "info"); await followTester(); return; }
         step(`AI check ${r.outcome}: "${g.text}" — ${r.reason}`, r.outcome === "pass" ? "pass" : r.outcome === "fail" ? "fail" : "warn");
         if (r.outcome === "fail") {
           const h = r.evidenceIndex ? await page!.locator(`[data-qa-i="${r.evidenceIndex}"]`).first().elementHandle().catch(() => null) : null;
           await defect({ kind: "expectation_failed", source: "ai", title: `${g.origin === "user" ? "Expectation" : "AI check"} not met: ${g.text.slice(0, 100)}`, detail: `${r.reason} (verdict by ${model}; review before filing)` }, true, h);
         }
       };
-      if (inp.plan.expected) await verify({ id: "G-user", kind: "verify", origin: "user", text: inp.plan.expected });
+      if (inp.plan.expected && looksLikeSteps(inp.plan.expected)) {
+        // Written as steps to carry out: a task (text-only steps, no verdict) rather than a pass/fail check.
+        phase("act");
+        await open(inp.target, "Back to the start page for your steps");
+        const r = await runOne({ id: "G-user-steps", kind: "task", origin: "user", text: `Follow the tester's steps: ${inp.plan.expected.replace(/\s*\n\s*/g, " / ")}. Never place an order or pay. Finish with done when the steps are done.` });
+        if (r?.outcome === "replaced") await followTester();
+        else if (r) step(r.outcome === "done" ? `Your steps are done: ${r.reason}` : `The AI could not finish your steps (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
+      } else if (inp.plan.expected) await verify({ id: "G-user", kind: "verify", origin: "user", text: inp.plan.expected });
       if (!stop && inp.plan.flows.includes("journey") && (journeyGap || aiLogin) && (login === "passed" || !inp.credentials)) {
         phase("act");
         await open(inp.target, "Back to the start page");
         const r = await runOne({ id: "G-journey", kind: "task", origin: "fallback", text: "Open any product, choose a size if one is required, add it to the cart, then open the cart page. Do not check out." });
-        await confirmTask(r, async () => /cart|basket|bag/i.test(page!.url()) || await page!.getByText(/total|subtotal/i).first().isVisible(), "cart page with a total");
+        if (r?.outcome === "replaced") await followTester();
+        else await confirmTask(r, async () => /cart|basket|bag/i.test(page!.url()) || await page!.getByText(/total|subtotal/i).first().isVisible(), "cart page with a total");
       }
-      for (const [i, t] of agent.plannedChecks.entries()) await verify({ id: `G-plan-${i + 1}`, kind: "verify", origin: "plan", text: t });
+      for (const [i, t] of agent.plannedChecks.entries()) {
+        await followTester();
+        if (tookOver) { step(`Skipped the AI's own ${agent.plannedChecks.length - i} remaining check(s): you are directing the AI`, "info"); break; }
+        await verify({ id: `G-plan-${i + 1}`, kind: "verify", origin: "plan", text: t });
+      }
+      await followTester();
     } else {
       if (loginGap || journeyGap || inp.plan.expected) step(`AI goals skipped: ${agent.note ?? "agent unavailable"}`, "info");
       if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
     }
 
-    // ---- UI review: the vision model's ideas for the pages reviewed above (kept out of the login flow: slow on small models) ----
+    // ---- UI review: the vision model's ideas for the pages reviewed above, run alongside the security check ----
+    // (the model works from saved screenshots and ZAP runs in Docker, so neither waits for the other)
+    stage(inp.plan.flows.includes("security") ? "Security check and UI review ideas" : "UI review ideas");
+    let ideas: Promise<void> | undefined;
     if (uiPages.length && agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) {
-      const until = Math.min(inp.deadline - (inp.plan.flows.includes("security") ? 240_000 : 60_000), Date.now() + 300_000);
+      const until = Math.min(inp.deadline - 60_000, Date.now() + 300_000), ti = Date.now(), ag = agent;
       if (Date.now() < until) {
-        step(`UI review · asking ${agentModel()} for improvement ideas on ${uiPages.length} page(s)`);
-        let n = 0;
-        for (const p of uiPages) { if (Date.now() > until) break; const before = p.suggestions.length; await aiSuggestions(p, inp.outDir, secrets, until); n += p.suggestions.length - before; }
-        step(`UI review · ${n} AI suggestion(s) added (marked "AI suggestion, review" in the report)`, "info");
+        step(`UI review · asking ${agentModel()} for improvement ideas on ${uiPages.length} page(s)${inp.plan.flows.includes("security") ? ", alongside the security check" : ""}`);
+        ideas = (async () => {
+          let n = 0;
+          for (const p of uiPages) { if (Date.now() > until) break; const before = p.suggestions.length; await aiSuggestions(p, inp.outDir, secrets, until, { log: (ag.aiCalls ??= []), onAi: (e) => inp.emit({ type: "ai", ...e }) }); n += p.suggestions.length - before; }
+          step(`UI review · ${n} AI suggestion(s) added (marked "AI suggestion, review" in the report)`, "info");
+        })().catch(() => {}).finally(() => sideStage("UI review ideas (AI)", ti));
       }
     }
 
@@ -639,8 +724,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const hi = sec.findings.filter((f) => f.risk === "High").length, med = sec.findings.filter((f) => f.risk === "Medium").length;
       step(`Security check done: ${sec.findings.length} finding(s) (${hi} high, ${med} medium). ${sec.zap.note}`, hi ? "fail" : med ? "warn" : "pass");
     }
+    await followTester(); // messages sent during the security check
+    if (ideas) await ideas;
 
     // ---- REPORT ----
+    stage("Report");
     phase("report");
     if (agent.used) await summarize(agent, { host: target.host, pages: pages.size, requests: net.length, defects: defects.map((d) => ({ title: d.title, detail: d.detail.slice(0, 200) })) });
     await page.screenshot({ path: path.join(inp.outDir, "final.png") }).catch(() => {});
@@ -654,6 +742,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   }
 
   async function finish(outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
+    stage("Save evidence");
     // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
     let trace: string | undefined, traceNote: string | undefined;
     if (context) {
@@ -683,6 +772,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
       uiPages: uiPages.length || undefined,
       security: sec ? { findings: sec.findings.length, high: sec.findings.filter((f) => f.risk === "High").length, medium: sec.findings.filter((f) => f.risk === "Medium").length, zapRan: sec.zap.ran, note: sec.zap.note } : undefined,
+    };
+    stage();
+    const calls = agent?.aiCalls ?? [], total = calls.reduce((a, c) => a + c.ms, 0), slow = [...calls].sort((a, b) => b.ms - a.ms)[0];
+    s.timing = {
+      queuedMs: inp.queuedAt ? Math.max(0, Date.parse(startedAt) - Date.parse(inp.queuedAt)) : undefined, warmUpMs,
+      stages: [...stages].sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+      ai: { calls: calls.length, totalMs: total, avgMs: calls.length ? Math.round(total / calls.length) : 0, withImage: calls.filter((c) => c.images > 0).length, textOnly: calls.filter((c) => !c.images).length,
+        interrupted: calls.filter((c) => c.interrupted).length, slowest: slow ? { kind: slow.kind, ms: slow.ms } : undefined },
     };
     fs.writeFileSync(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
     return s;

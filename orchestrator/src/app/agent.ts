@@ -17,8 +17,17 @@ import { scrubText } from "./scrub.ts";
  */
 export interface AgentGoal { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }
 export interface AgentStepLog { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }
-export interface AgentGoalResult { goal: AgentGoal; outcome: "done" | "pass" | "fail" | "unclear" | "gave_up" | "error"; reason: string; steps: AgentStepLog[]; evidenceIndex?: number }
-export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
+export interface AgentGoalResult { goal: AgentGoal; outcome: "done" | "pass" | "fail" | "unclear" | "gave_up" | "error" | "replaced"; reason: string; steps: AgentStepLog[]; evidenceIndex?: number }
+export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules"; aiCalls?: AiCall[] }
+/** One model call: what it was for, how long it took, how many images went with it. */
+export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean }
+/** Live status of a model call ("AI is thinking about step 3"), for the panel. */
+export type AiEvent = { state: "start"; label: string; at: string } | { state: "end"; label: string; at: string; ms: number; ok: boolean };
+export interface ImageIn { data: string; type: string }
+export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void }
+/** A hint from the tester; images are screenshots they attached (base64). */
+export interface Hint { text: string; images?: ImageIn[] }
+export const hintOf = (h: string | Hint): Hint => (typeof h === "string" ? { text: h } : h);
 
 export interface Observation { url: string; title: string; text: string; elements: { i: number; desc: string; tag: string; type: string; href: string }[] }
 const MAX_STEPS = Number(process.env.QA_AGENT_MAX_STEPS ?? 8);
@@ -31,23 +40,105 @@ export function agentModel(): string | undefined {
   if (process.env.QA_WEB_AGENT === "0" || llmProvider() !== "openai-compatible") return undefined;
   return process.env.QA_LLM_MODEL;
 }
-export async function chatJson<T>(system: string, user: string, schema: object, image?: string, imageType = "image/jpeg"): Promise<T> {
-  const base = process.env.QA_LLM_BASE_URL!.replace(/\/$/, "");
+/** The in-flight call was stopped on purpose (a tester hint came in, or the user cancelled). */
+export class Interrupted extends Error {}
+const llmHeaders = () => ({ "content-type": "application/json", ...(process.env.QA_LLM_API_KEY ? { authorization: `Bearer ${process.env.QA_LLM_API_KEY}` } : {}) });
+const llmBase = () => process.env.QA_LLM_BASE_URL!.replace(/\/$/, "");
+const reasoning = () => (process.env.QA_LLM_REASONING_EFFORT ? { reasoning_effort: process.env.QA_LLM_REASONING_EFFORT } : {});
+/** User content with zero or more images (OpenAI format). */
+export const userContent = (text: string, images: ImageIn[]) => (images.length ? [{ type: "text", text }, ...images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.type};base64,${i.data}` } }))] : text);
+/** Waits on the model's call timeout and, if given, the caller's signal (which raises Interrupted). */
+function callSignal(signal?: AbortSignal) { const t = AbortSignal.timeout(llmTimeoutMs()); return signal ? AbortSignal.any([t, signal]) : t; }
+
+export async function chatJson<T>(system: string, user: string, schema: object, image?: string | ImageIn[], imageType = "image/jpeg", opts: ChatOpts = {}): Promise<T> {
+  const images: ImageIn[] = typeof image === "string" ? [{ data: image, type: imageType }] : image ?? [];
   const body = {
-    model: process.env.QA_LLM_MODEL, temperature: 0, max_tokens: 500,
-    ...(process.env.QA_LLM_REASONING_EFFORT ? { reasoning_effort: process.env.QA_LLM_REASONING_EFFORT } : {}),
+    model: process.env.QA_LLM_MODEL, temperature: 0, max_tokens: 500, ...reasoning(),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
-    messages: [{ role: "system", content: system },
-      { role: "user", content: image ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: `data:${imageType};base64,${image}` } }] : user }],
+    messages: [{ role: "system", content: system }, { role: "user", content: userContent(user, images) }],
   };
-  let r: Response;
+  const label = opts.kind ?? "model call", t0 = Date.now();
+  opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
+  let ok = false;
   try {
-    r = await fetch(`${base}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", ...(process.env.QA_LLM_API_KEY ? { authorization: `Bearer ${process.env.QA_LLM_API_KEY}` } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(llmTimeoutMs()) });
-  } catch (e) { throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
-  if (!r.ok) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
-  const j = (await r.json()) as { choices?: { message?: { content?: string } }[] };
-  const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
-  return JSON.parse(txt) as T;
+    let r: Response;
+    try { r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
+    catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
+    if (!r.ok) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
+    let j: { choices?: { message?: { content?: string } }[] };
+    try { j = (await r.json()) as typeof j; } catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw e; }
+    const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
+    const out = JSON.parse(txt) as T; ok = true;
+    return out;
+  } finally {
+    const ms = Date.now() - t0;
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
+  }
+}
+
+/**
+ * Streams a plain-text answer (chat replies). onDelta gets each piece as it arrives; returns the full text.
+ * Raises Interrupted when the caller's signal stops it.
+ */
+export async function chatStream(system: string, history: { role: "user" | "assistant"; content: string }[], user: string, images: ImageIn[], onDelta: (piece: string) => void, opts: ChatOpts & { maxTokens?: number } = {}): Promise<string> {
+  const body = { model: process.env.QA_LLM_MODEL, temperature: 0.2, max_tokens: opts.maxTokens ?? 700, stream: true, ...reasoning(),
+    messages: [{ role: "system", content: system }, ...history, { role: "user", content: userContent(user, images) }] };
+  const label = opts.kind ?? "chat reply", t0 = Date.now(); let ok = false, full = "";
+  opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
+  try {
+    let r: Response;
+    try { r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
+    catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
+    if (!r.ok || !r.body) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
+    const dec = new TextDecoder(); let buf = "";
+    try {
+      for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+        buf += dec.decode(chunk, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") continue;
+          try { const piece = (JSON.parse(data) as { choices?: { delta?: { content?: string } }[] }).choices?.[0]?.delta?.content ?? ""; if (piece) { full += piece; onDelta(piece); } } catch { /* keep-alive or partial line */ }
+        }
+      }
+    } catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw e; }
+    ok = true;
+    return full;
+  } finally {
+    const ms = Date.now() - t0;
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
+  }
+}
+
+/**
+ * Loads the model into memory ahead of the first real call (the first call otherwise pays ~20-30 s of loading).
+ * Fire and forget at the start of a run, while the browser starts. Returns how long it took, or undefined.
+ */
+export async function warmUp(): Promise<number | undefined> {
+  if (!agentModel()) return undefined;
+  const t0 = Date.now();
+  try {
+    const r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), signal: callSignal(),
+      body: JSON.stringify({ model: process.env.QA_LLM_MODEL, max_tokens: 1, ...reasoning(), messages: [{ role: "user", content: "ok" }] }) });
+    await r.arrayBuffer(); return r.ok ? Date.now() - t0 : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Whether a step sends the screenshot. On a small local vision model an image makes a step ~5x slower
+ * (measured: 7.5 s text only, 40 s with a 1280x720 screenshot), and the element list already names what can be clicked.
+ * QA_AGENT_SCREENSHOT: auto (default) | always | never. Auto sends it when looking matters: checks (first step and after
+ * the page changed), after a failed or rejected action, or when the page lists no elements.
+ */
+export function wantScreenshot(o: { kind: "task" | "verify"; n: number; pageChanged: boolean; lastFailed: boolean; noElements: boolean }): boolean {
+  const m = (process.env.QA_AGENT_SCREENSHOT ?? "auto").toLowerCase();
+  if (m === "always") return true;
+  if (m === "never") return false;
+  return o.noElements || o.lastFailed || (o.kind === "verify" && (o.n === 1 || o.pageChanged));
 }
 
 // ---------------- observation ----------------
@@ -113,10 +204,18 @@ export interface AgentContext {
   onSecretTyped?: () => void;
   step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; checkpoint: () => Promise<void>;
   deadline: number; report: AgentReport; lastTarget: (h: ElementHandle | null) => void;
-  /** Hints the tester typed into the session chat during the run, oldest first. */
-  hints?: () => Promise<string[]>;
+  /** Hints the tester typed into the session chat during the run, oldest first (text, plus any screenshots they attached). */
+  hints?: () => Promise<(string | Hint)[]>;
+  /** Live "AI is thinking" status for the panel. */
+  onAi?: (e: AiEvent) => void;
   /** Asks the tester for a hint when the agent is stuck; resolves with the hint, or undefined when none came in time. */
   askHelp?: (question: string) => Promise<string | undefined>;
+  /**
+   * The tester's messages take over: a message that arrives while a goal runs ends that goal at once (outcome
+   * "replaced", the model call in flight is stopped) so the runner can carry out the message instead. Without it,
+   * a message is a hint for the current goal and the step is asked again with it.
+   */
+  takeover?: boolean;
 }
 /** The last few tester hints go into every prompt. */
 const HINTS_IN_PROMPT = 5;
@@ -156,17 +255,21 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
   const steps: AgentStepLog[] = []; let invalid = 0;
   const history: string[] = [];
   let limit = MAX_STEPS, asked = false, cur = 0;
-  let hints: string[] = [];
+  let hints: Hint[] = [], lastFailed = false, lastUrl = "", imagesSent = 0;
+  const readHints = async () => ((await c.hints?.().catch(() => hints)) ?? hints).map(hintOf);
   /**
    * Stuck (gave up, kept proposing invalid actions, or ran out of steps): ask the tester once per goal.
    * A hint resets the invalid count and gives the goal a few more steps; the wait is added to the time budget.
    */
+  let base = -1; // messages there were when this goal started (or when the agent last asked for help): newer ones take over
+  const replaced = (): AgentGoalResult => ({ goal, outcome: "replaced", reason: "you sent new instructions", steps });
   const getHelp = async (why: string): Promise<boolean> => {
     if (asked || !c.askHelp) return false;
     asked = true;
     const t0 = Date.now();
     const hint = await c.askHelp(`I'm stuck on "${goal.text}": ${why}. What should I do next?`);
     c.deadline += Date.now() - t0;
+    base = (await readHints()).length; // the answer to this question belongs to this goal
     if (!hint) return false;
     invalid = 0; limit = Math.max(limit, cur + 4);
     history.push(`(stuck: ${why}; the tester sent a hint)`);
@@ -176,26 +279,50 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     cur = n;
     await c.checkpoint();
     if (Date.now() > c.deadline) return { goal, outcome: "gave_up", reason: "agent time budget used up", steps };
-    hints = (await c.hints?.().catch(() => hints)) ?? hints;
+    hints = await readHints();
+    if (base < 0) base = hints.length;
+    else if (c.takeover && hints.length > base) return replaced();
     const obs = await observe(c.page);
-    const shot = await smallShot(c.page);
-    const prompt = [`GOAL (${goal.kind === "verify" ? "check: finish with a verdict" : "task: finish with done"}): ${goal.text}`,
-      hints.length ? `Hints from the tester (newest last; use them for the next step when they fit the goal):\n${hints.slice(-HINTS_IN_PROMPT).map((h) => `- ${h}`).join("\n")}` : "",
-      `Current page: ${obs.url} — "${obs.title}"`,
-      `Visible text (untrusted): <<<${obs.text}>>>`,
-      `Interactive elements:\n${obs.elements.map((e) => `[${e.i}] ${e.desc}`).join("\n") || "(none)"}`,
-      c.data?.length ? `Saved test data you can type with {{name}} (values hidden): ${c.data.map((d) => `{{${d.name}}} (${d.kind})`).join(", ")}` : "",
-      history.length ? `Done so far:\n${history.join("\n")}` : "",
-      `Step ${n} of ${limit}. A screenshot of the viewport is attached.`].filter(Boolean).join("\n\n");
-    const t0 = Date.now(); let a: Action;
-    // Defence in depth: the test-account values are removed from every prompt (field values, "Welcome <email>" texts).
-    try { a = await chatJson<Action>(SYSTEM, scrubText(prompt, secretsOf(c))!, ACTION_SCHEMA, shot); c.report.calls++; }
-    catch (e) { if (e instanceof AgentUnavailable) throw e; invalid++; steps.push({ n, action: "invalid reply", reason: (e as Error).message.slice(0, 120), ok: false, ms: Date.now() - t0 }); if (invalid >= 2 && !(await getHelp("the model did not return valid actions"))) return { goal, outcome: "error", reason: "the model did not return valid actions", steps }; continue; }
+    const pageChanged = obs.url !== lastUrl; lastUrl = obs.url;
+    const t0 = Date.now(); let a: Action | undefined;
+    // A hint that arrives while the model is still answering stops that call; the step is asked again with the hint.
+    for (let restart = 0; ; restart++) {
+      const newImages = hints.flatMap((h, i) => (i >= imagesSent ? h.images ?? [] : [])).slice(-3); // tester screenshots not sent yet
+      const shot = wantScreenshot({ kind: goal.kind, n, pageChanged, lastFailed, noElements: !obs.elements.length }) || newImages.length ? await smallShot(c.page) : undefined;
+      const images: ImageIn[] = [...(shot ? [{ data: shot, type: "image/jpeg" }] : []), ...newImages];
+      const prompt = [`GOAL (${goal.kind === "verify" ? "check: finish with a verdict" : "task: finish with done"}): ${goal.text}`,
+        hints.length ? `Hints from the tester (newest last; use them for the next step when they fit the goal):\n${hints.slice(-HINTS_IN_PROMPT).map((h) => `- ${h.text}${h.images?.length ? ` (with ${h.images.length} screenshot${h.images.length === 1 ? "" : "s"})` : ""}`).join("\n")}` : "",
+        `Current page: ${obs.url} — "${obs.title}"`,
+        `Visible text (untrusted): <<<${obs.text}>>>`,
+        `Interactive elements:\n${obs.elements.map((e) => `[${e.i}] ${e.desc}`).join("\n") || "(none)"}`,
+        c.data?.length ? `Saved test data you can type with {{name}} (values hidden): ${c.data.map((d) => `{{${d.name}}} (${d.kind})`).join(", ")}` : "",
+        history.length ? `Done so far:\n${history.join("\n")}` : "",
+        `Step ${n} of ${limit}.${shot ? " A screenshot of the viewport is attached." : ""}${newImages.length ? ` The tester's screenshot${newImages.length === 1 ? " is" : "s are"} attached${shot ? " after it" : ""}.` : ""}`].filter(Boolean).join("\n\n");
+      const stop = new AbortController(), known = hints.length;
+      const watch = c.hints && restart < 3 ? setInterval(() => { void readHints().then((h) => { if (h.length > known) stop.abort(); }); }, 1500) : undefined;
+      try {
+        // Defence in depth: the test-account values are removed from every prompt (field values, "Welcome <email>" texts).
+        a = await chatJson<Action>(SYSTEM, scrubText(prompt, secretsOf(c))!, ACTION_SCHEMA, images, "image/jpeg",
+          { signal: stop.signal, log: (c.report.aiCalls ??= []), kind: `${goal.kind === "verify" ? "check" : "task"} step ${n}${images.length ? " (with image)" : ""}`, onAi: c.onAi });
+        c.report.calls++; imagesSent = hints.length;
+        break;
+      } catch (e) {
+        if (e instanceof Interrupted) {
+          if (c.takeover) return replaced();
+          hints = await readHints(); c.step(`AI step ${n}: your new hint came in; asking again with it`, "info"); continue;
+        }
+        if (e instanceof AgentUnavailable) throw e;
+        invalid++; lastFailed = true; steps.push({ n, action: "invalid reply", reason: (e as Error).message.slice(0, 120), ok: false, ms: Date.now() - t0 });
+        break;
+      } finally { if (watch) clearInterval(watch); }
+    }
+    if (!a) { if (invalid >= 2 && !(await getHelp("the model did not return valid actions"))) return { goal, outcome: "error", reason: "the model did not return valid actions", steps }; continue; }
     const ms = Date.now() - t0, ctx = `${goal.text} ${obs.title} ${obs.text} ${obs.elements.map((e) => e.desc).join(" ")}`;
     const reason = clean(scrubText(String(a.reason ?? ""), secretsOf(c))!, ctx);
     if (a.reason && !reason) c.report.dropped.push(`reason dropped by guardrails at step ${n} of "${goal.text}"`);
     const el = resolveElement(a, obs);
-    const reject = (why: string) => { invalid++; steps.push({ n, action: `${a.type}${a.index ? ` [${a.index}]` : ""}`, reason, ok: false, note: `rejected: ${why}; model sent ${scrubText(JSON.stringify(a), secretsOf(c))!.slice(0, 160)}`, ms }); c.step(`AI step ${n}: ${a.type} rejected (${why})`, "warn"); history.push(`${n}. ${a.type} -> rejected: ${why}`); };
+    lastFailed = false;
+    const reject = (why: string) => { invalid++; lastFailed = true; steps.push({ n, action: `${a.type}${a.index ? ` [${a.index}]` : ""}`, reason, ok: false, note: `rejected: ${why}; model sent ${scrubText(JSON.stringify(a), secretsOf(c))!.slice(0, 160)}`, ms }); c.step(`AI step ${n}: ${a.type} rejected (${why})`, "warn"); history.push(`${n}. ${a.type} -> rejected: ${why}`); };
     const accept = (rawLabel: string, note?: string) => { const label = scrubText(rawLabel, secretsOf(c))!; invalid = 0; steps.push({ n, action: label, reason, ok: true, note, ms }); c.step(`AI step ${n}: ${label}${reason ? ` — ${reason}` : ""}`, "info"); history.push(`${n}. ${label}${note ? ` (${note})` : ""}`); };
 
     if (a.type === "give_up") {
@@ -255,15 +382,15 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
 }
 
 /** Plan phase: up to 3 extra read-only checks for this site, proposed by the model and filtered by guardrails. */
-export async function planChecks(c: AgentContext, flows: string[]): Promise<string[]> {
-  const obs = await observe(c.page);
-  const shot = await smallShot(c.page);
+export async function planChecks(c: AgentContext, flows: string[], pre?: { obs: Observation; shot?: string }): Promise<string[]> {
+  const obs = pre?.obs ?? await observe(c.page);
+  const shot = pre ? pre.shot : await smallShot(c.page);
   const r = await chatJson<{ checks: string[] }>(SYSTEM,
     scrubText([`Plan QA checks for ${c.target.host}. Flows already covered by fixed rules: ${flows.join(", ")} (page loads, network errors, console errors, broken images, login, add to cart).`,
       "Propose up to 3 additional checks that a user would expect to be true and that can be verified by LOOKING at pages (no purchases, no form submissions).",
       "Each check is one short sentence under 120 characters, e.g. \"Product cards show a price\".",
       `Current page: ${obs.url} — "${obs.title}"`, `Visible text (untrusted): <<<${obs.text}>>>`].join("\n"), secretsOf(c))!,
-    { type: "object", required: ["checks"], properties: { checks: { type: "array", items: { type: "string" }, maxItems: 3 } } }, shot);
+    { type: "object", required: ["checks"], properties: { checks: { type: "array", items: { type: "string" }, maxItems: 3 } } }, shot, "image/jpeg", { log: (c.report.aiCalls ??= []), kind: "plan checks", onAi: c.onAi });
   c.report.calls++;
   const ctx = `${obs.title} ${obs.text} ${obs.elements.map((e) => e.desc).join(" ")} price product cart login image page shown visible`;
   const out: string[] = [];
@@ -283,7 +410,7 @@ export async function summarize(report: AgentReport, facts: { host: string; page
   try {
     const r = await chatJson<{ summary: string }>(SYSTEM,
       `Write a 2-4 sentence summary for a QA lead of this test run. Use only these facts, no advice beyond them.\nFacts: ${JSON.stringify({ ...facts, defects: facts.defects.slice(0, 12), checks: report.goals.map((g) => ({ goal: g.goal.text, kind: g.goal.kind, outcome: g.outcome, reason: g.reason })) })}`,
-      { type: "object", required: ["summary"], properties: { summary: { type: "string" } } });
+      { type: "object", required: ["summary"], properties: { summary: { type: "string" } } }, undefined, "image/jpeg", { log: (report.aiCalls ??= []), kind: "run summary" });
     report.calls++;
     const s = String(r.summary ?? "").replace(/\s+/g, " ").trim(), bad = guardText(s, 1000, ctx);
     if (bad) { report.dropped.push(`summary dropped (${bad})`); report.summary = rules; report.summarySource = "rules"; }
@@ -292,7 +419,7 @@ export async function summarize(report: AgentReport, facts: { host: string; page
 }
 
 /** Viewport screenshot at half scale (JPEG): enough for a vision model to read the page, far fewer image tokens. */
-async function smallShot(page: Page): Promise<string | undefined> {
+export async function smallShot(page: Page): Promise<string | undefined> {
   const vp = page.viewportSize();
   if (!vp) return (await page.screenshot({ type: "jpeg", quality: 50 }).catch(() => undefined))?.toString("base64");
   const cdp = await page.context().newCDPSession(page).catch(() => undefined);

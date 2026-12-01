@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentReport, Defect, NetEntry, TestSession } from "@/lib/api";
+import type { AgentReport, Defect, NetEntry, RunTiming, TestSession } from "@/lib/api";
+import { clock, fmtMs } from "@/lib/format";
 import { shortUrl, statusClass, type Live } from "./live";
 
 const STAGES = ["Intake", "Plan", "Act", "Verify", "Report"] as const;
@@ -45,7 +46,9 @@ function ProbeCard({ session }: { session: TestSession }) {
 
 export function ViewportPane({ session, live }: { session?: TestSession; live: Live }) {
   const stage = stageOf(session, live.phase), run = session?.run;
-  const [tab, setTab] = useState<"steps" | "agent">("steps");
+  const [tab, setTab] = useState<"steps" | "agent" | "timing">("steps");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { if (!live.ai) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [live.ai]);
   const steps = live.steps.length ? live.steps : run?.steps ?? [];
   const running = session?.state === "running";
   const [flash, setFlash] = useState<Defect>();
@@ -90,7 +93,8 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
           )}
         </div>
         <div className="flex border-t border-line bg-panel/60 text-[11px]">
-          {([["steps", "Steps"], ["agent", "AI agent"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 ${tab === k ? "border-b-2 border-brand text-slate-100" : "text-slate-400 hover:text-slate-200"}`}>{l}</button>)}
+          {([["steps", "Steps"], ["agent", "AI agent"], ["timing", "Timing"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 ${tab === k ? "border-b-2 border-brand text-slate-100" : "text-slate-400 hover:text-slate-200"}`}>{l}</button>)}
+          {running && live.ai && <span className="ml-auto flex items-center gap-1.5 px-3 text-violet-300" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></span>}
         </div>
         {tab === "steps" ? (
           <div className="min-h-0 flex-[2] overflow-y-auto bg-ink px-3 py-2 font-mono text-[11px]">
@@ -98,13 +102,48 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
             {!steps.length && <p className="text-slate-500">Steps appear here as the run proceeds.</p>}
             <div ref={stepsEnd} />
           </div>
-        ) : <AgentPanel agent={run?.agent} running={running} steps={steps} />}
+        ) : tab === "agent" ? <AgentPanel agent={run?.agent} running={running} steps={steps} /> : <TimingPanel timing={run?.timing} total={run?.durationMs} running={running} />}
       </>)}
     </section>
   );
 }
 
-const OUTCOME: Record<string, string> = { pass: "bg-emerald-500/15 text-emerald-300", done: "bg-emerald-500/15 text-emerald-300", fail: "bg-crimson text-white", unclear: "bg-amber-500/20 text-amber-300", gave_up: "bg-amber-500/20 text-amber-300", error: "bg-red-900/40 text-red-300" };
+/** How long each stage took (bars to scale), work done in parallel, and the model calls. */
+function TimingPanel({ timing, total, running }: { timing?: RunTiming; total?: number; running: boolean }) {
+  if (!timing) return <div className="min-h-0 flex-[2] overflow-y-auto bg-ink px-3 py-2 text-[11px] text-slate-400">{running ? "Stage times appear here when the run ends. The step log shows times as it goes." : "No timing for this run (runs before this feature have none)."}</div>;
+  const max = Math.max(1, ...timing.stages.map((x) => x.ms)), ai = timing.ai;
+  return (
+    <div className="min-h-0 flex-[2] space-y-3 overflow-y-auto bg-ink px-3 py-2 text-xs">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+        <span>Total <b className="text-slate-100">{fmtMs(total)}</b></span>
+        {timing.queuedMs !== undefined && <span>Waited in the queue <b className="text-slate-200">{fmtMs(timing.queuedMs)}</b></span>}
+        {timing.warmUpMs !== undefined && <span>AI model loaded in <b className="text-slate-200">{fmtMs(timing.warmUpMs)}</b> (in the background)</span>}
+      </div>
+      <table className="w-full">
+        <tbody>
+          {timing.stages.map((x, i) => (
+            <tr key={i} className={x.parallel ? "text-slate-400" : "text-slate-200"}>
+              <td className="w-[46%] py-0.5 pr-2">{x.parallel ? <span className="text-slate-500">∥ </span> : null}{x.name}</td>
+              <td className="py-0.5"><div className={`h-2 rounded ${x.parallel ? "bg-violet-500/50" : "bg-brand/80"}`} style={{ width: `${Math.max(2, (x.ms / max) * 100)}%` }} /></td>
+              <td className="w-20 py-0.5 text-right font-mono">{fmtMs(x.ms)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[10px] text-slate-500">∥ ran at the same time as the other stages, so it does not add to the total.</p>
+      <div className="rounded border border-line bg-panel/50 p-2 text-slate-300">
+        <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">AI model calls</div>
+        {ai.calls ? <>
+          <p>{ai.calls} calls · {fmtMs(ai.totalMs)} in total · average {fmtMs(ai.avgMs)}</p>
+          <p className="text-slate-400">{ai.textOnly} text only, {ai.withImage} with a screenshot{ai.interrupted ? ` · ${ai.interrupted} restarted by your hints` : ""}</p>
+          {ai.slowest && <p className="text-slate-400">Slowest: {ai.slowest.kind} ({fmtMs(ai.slowest.ms)})</p>}
+        </> : <p className="text-slate-400">No model calls in this run.</p>}
+      </div>
+    </div>
+  );
+}
+
+const OUTCOME: Record<string, string> = { pass: "bg-emerald-500/15 text-emerald-300", done: "bg-emerald-500/15 text-emerald-300", fail: "bg-crimson text-white", unclear: "bg-amber-500/20 text-amber-300", gave_up: "bg-amber-500/20 text-amber-300", error: "bg-red-900/40 text-red-300", replaced: "bg-blue-500/20 text-blue-300" };
 function AgentPanel({ agent, running, steps }: { agent?: AgentReport; running: boolean; steps: { text: string }[] }) {
   if (!agent) {
     const live = steps.filter((s) => s.text.startsWith("AI"));

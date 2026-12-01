@@ -1,4 +1,6 @@
 import path from "node:path";
+import { loadImages } from "./assist.ts";
+import type { ImageIn } from "./agent.ts";
 import fs from "node:fs";
 import { Queue, Worker, type Job } from "bullmq";
 import { db, audit } from "./db.ts";
@@ -78,14 +80,21 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   fs.rmSync(outDir, { recursive: true, force: true });
   await setState(sid, "running");
   await say(sid, `Run started (${profile.name} profile, ${profile.width}×${profile.height}).`);
-  const bus = liveBus();
+  const bus = liveBus(), hintImages = new Map<string, ImageIn | undefined>();
   let summary: RunSummary;
   try {
     summary = await liveRun({
       target: row.target_url, plan, outDir, profile, credentials, data, deadline: Date.now() + RUN_LIMIT_MS,
       emit: (e) => bus.publish(sid, e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
-      hints: async () => { const h = (await db().query("SELECT intake->'hints' AS h FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.h; return Array.isArray(h) ? h.map(String) : []; },
+      hints: async () => {
+        const h = (await db().query("SELECT intake->'hints' AS h FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.h;
+        if (!Array.isArray(h)) return [];
+        // Screenshots attached to a hint are read once and kept (the runner asks for hints every 1.5 s while the model works).
+        return h.map((x: string | { text: string; attachments?: string[] }) => typeof x === "string" ? x
+          : { text: String(x.text ?? ""), images: (x.attachments ?? []).flatMap((id) => { if (!hintImages.has(id)) hintImages.set(id, loadImages(sid, [id])[0]); const im = hintImages.get(id); return im ? [im] : []; }) });
+      },
+      queuedAt: row.intake.queuedAt,
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
   } catch (e) { // the browser could not even start

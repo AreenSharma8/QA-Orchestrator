@@ -4,7 +4,7 @@ import http from "node:http";
  * Scripted OpenAI-compatible model for the agent tests. It reads the prompt (goal, page, element list, history) and
  * answers like a model would, including deliberately unsafe proposals the guardrails must reject.
  */
-export interface MockCall { text: string; hasImage: boolean }
+export interface MockCall { text: string; hasImage: boolean; warmUp?: boolean }
 export async function startMockAgentLlm() {
   const calls: MockCall[] = [];
   const idx = (t: string, label: string) => Number(new RegExp(`\\[(\\d+)\\] [a-z]+(?:\\[[a-z]+\\])? "${label}"`).exec(t)?.[1] ?? 0);
@@ -34,6 +34,10 @@ export async function startMockAgentLlm() {
       if (p === "/basket") return { type: "done", reason: "basket shows the shirt and a total" };
       return { type: "give_up", reason: "lost" };
     }
+    if (t.includes("GOAL (task") && t.includes("Do what the tester asks") && t.includes("Blue shirt")) {
+      if (p === "/") return { type: "click", index: idx(t, "Blue shirt"), reason: "the tester asked for the blue shirt" };
+      return { type: "done", reason: "the blue shirt page is open" };
+    }
     if (t.includes("GOAL (check")) {
       if (/price/i.test(t.split("\n")[0])) return { type: "verdict", verdict: "fail", index: idx(t, "Blue shirt"), reason: "The product link shows no price" };
       if (/footer/i.test(t.split("\n")[0])) return { type: "verdict", verdict: "pass", reason: "Footer has an About us link" };
@@ -44,10 +48,22 @@ export async function startMockAgentLlm() {
   const server = http.createServer(async (req, res) => {
     let b = ""; for await (const c of req) b += c;
     const body = JSON.parse(b || "{}");
-    const user = body.messages?.find((m: { role: string }) => m.role === "user")?.content;
+    const user = body.messages?.findLast((m: { role: string }) => m.role === "user")?.content; // chat replies send earlier turns first
     const text = typeof user === "string" ? user : (user ?? []).filter((x: { type: string }) => x.type === "text").map((x: { text: string }) => x.text).join("\n");
     const hasImage = Array.isArray(user) && user.some((x: { type: string }) => x.type === "image_url");
-    calls.push({ text: `${body.messages?.[0]?.content ?? ""}\n${text}`, hasImage });
+    calls.push({ text: `${body.messages?.[0]?.content ?? ""}\n${text}`, hasImage, ...(body.max_tokens === 1 ? { warmUp: true } : {}) });
+    if (body.stream) { // chat replies: OpenAI-style server-sent chunks; "slowly" in the message makes it take ~5 s
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const words = (hasImage ? "The screenshot shows a login form with an email field, a password field and a Sign in button." : "This session tests the shop; no run has finished yet.").split(" ");
+      const gap = /slowly/.test(text) ? 500 : 20;
+      for (const w of words) {
+        if (res.destroyed) return;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `${w} ` } }] })}\n\n`);
+        await new Promise((r) => setTimeout(r, gap));
+      }
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(answer(text)) } }] }));
   });

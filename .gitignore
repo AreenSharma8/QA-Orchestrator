@@ -19,6 +19,7 @@ __pycache__/
 **/catalog/inventory-2*.json
 
 # web app
+uploads-web/
 web/.next/
 web/out/
 *.tsbuildinfo

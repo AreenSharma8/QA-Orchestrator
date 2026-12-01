@@ -37,7 +37,7 @@ before(async () => {
   u.pathname = `/${name}`;
   Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_QUEUE: `qa-web-agent-${process.pid}` });
   delete process.env.REDIS_URL; delete process.env.QA_WEB_WORKER; delete process.env.QA_LLM_REASONING_EFFORT; delete process.env.QA_LLM_API_KEY;
-  outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-agent-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot;
+  outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-agent-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot; process.env.QA_WEB_UPLOADS_DIR = path.join(outRoot, "uploads");
   llm = await startMockAgentLlm();
   process.env.QA_LLM_BASE_URL = llm.url; process.env.QA_LLM_MODEL = "mock-vision";
   mods = { db: await import("../src/app/db.ts"), jobs: await import("../src/app/jobs.ts"), bus: await import("../src/app/bus.ts") };
@@ -85,7 +85,17 @@ test("agent: plans checks, logs in and shops where the fixed selectors fail, ver
   const stored = JSON.stringify(s); // steps, agent log, messages: what the UI shows and the database keeps
   assert.ok(!stored.includes(SHOP_USER.password) && !stored.includes(SHOP_USER.email), "test account in the stored run");
   assert.ok(llm.calls.some((c) => c.hasImage), "screenshots are sent to the vision model");
-  assert.ok(llm.calls.every((c) => c.text.includes("untrusted")), "page text is framed as untrusted");
+  assert.ok(llm.calls.filter((c) => !c.warmUp).every((c) => c.text.includes("untrusted")), "page text is framed as untrusted");
+  // SPEED + TIMING: the model is loaded while the browser starts; steps without a reason to look go text-only;
+  // planning runs in the background; every stage and model call is timed
+  const tm = s.run.timing;
+  assert.ok(llm.calls.some((c) => c.warmUp), "the model is warmed up at the start");
+  assert.ok(llm.calls.some((c) => !c.warmUp && !c.hasImage && /GOAL \(task/.test(c.text)), "task steps without a reason to look are sent without the screenshot");
+  assert.ok(tm && tm.stages.length >= 5 && tm.stages.every((x: any) => typeof x.ms === "number" && x.ms >= 0), JSON.stringify(tm));
+  for (const name of ["Start the browser", "Open the site", "Sign-up and login", "AI tasks and checks", "Report"]) assert.ok(tm.stages.some((x: any) => x.name === name), `stage ${name}: ${tm.stages.map((x: any) => x.name).join(", ")}`);
+  assert.ok(tm.stages.some((x: any) => x.parallel && /AI plans extra checks/.test(x.name)), "planning ran in the background");
+  assert.equal(tm.ai.calls, ag.aiCalls.length); assert.ok(tm.ai.calls >= ag.calls && tm.ai.textOnly > 0 && tm.ai.withImage > 0, JSON.stringify(tm.ai));
+  assert.ok(typeof tm.queuedMs === "number" && tm.queuedMs >= 0, "queue wait recorded");
   const net = (await call("GET", `/sessions/${s.id}/network`)).json as any[];
   assert.equal(net.find((n) => n.url.endsWith("/api/login"))?.status, 200, "the agent's login really happened");
   // VERIFY: the user's expectation failed with highlighted evidence; the footer check passed
@@ -127,9 +137,108 @@ test("chat during a run: the message is saved as a hint for the AI agent (the ru
   assert.deepEqual(r.json.intake.hints, ["Click Login Here first, the form opens in sign-up mode"]);
   const [mine, reply] = r.json.messages.slice(-2);
   assert.equal(mine.role, "user"); assert.equal(mine.body.hint, true);
-  assert.match(reply.body.text, /^Sent to the AI agent/);
+  assert.match(reply.body.text, /^Got it. The AI stops what it is doing and follows this next/);
   await call("POST", `/sessions/${s.json.id}/messages`, { text: "Then use the test account" });
   const again = await call("GET", `/sessions/${s.json.id}`);
   assert.deepEqual(again.json.intake.hints, ["Click Login Here first, the form opens in sign-up mode", "Then use the test account"]);
   await mods.db.db().query("UPDATE app_test_sessions SET state='failed' WHERE id=$1", [s.json.id]);
+});
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+async function upload(sid: string, buf: Buffer, type: string, name: string) {
+  const r = await fetch(`${base}/api/sessions/${sid}/uploads`, { method: "POST", headers: { "x-qa-csrf": "1", "content-type": type, "x-file-name": encodeURIComponent(name), cookie: jar }, body: new Uint8Array(buf) });
+  return { status: r.status, json: (await r.json()) as any };
+}
+async function waitReply(sid: string, mid: number) {
+  for (let i = 0; i < 150; i++) {
+    const m = (await call("GET", `/sessions/${sid}`)).json.messages.find((x: any) => x.id === mid);
+    if (m && !m.body.pending) return m;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error("the reply did not finish");
+}
+
+test("chat with the AI: instant acknowledgement, streamed answer about an attached screenshot, timing, stop, execution history", { skip, timeout: 90_000 }, async () => {
+  const s = await call("POST", "/sessions", { url: shop.url }), sid = s.json.id as string;
+  assert.equal((await call("POST", `/sessions/${sid}/answers`, { answers: { authorized: true, placeOrder: "no", flows: ["public"], credentials: { mode: "skip" }, expected: "" } })).json.state, "ready");
+  // uploads: the content decides, not the declared type or the name
+  assert.equal((await upload(sid, Buffer.from("not an image"), "image/png", "x.png")).status, 415);
+  const webp = await upload(sid, Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPVP8 ")]), "image/webp", "a.webp");
+  assert.equal(webp.status, 415); assert.match(webp.json.error, /converted to JPEG/);
+  const up = await upload(sid, PNG, "application/octet-stream", "../../login screen.png");
+  assert.equal(up.status, 201); assert.match(up.json.id, /^[0-9a-f]{24}\.png$/); assert.equal(up.json.name, "login screen.png", "path parts are dropped from the name");
+  const got = await fetch(`${base}/api/sessions/${sid}/uploads/${up.json.id}`, { headers: { cookie: jar } });
+  assert.equal(got.headers.get("content-type"), "image/png"); assert.equal(got.headers.get("x-content-type-options"), "nosniff");
+  assert.equal((await fetch(`${base}/api/sessions/${sid}/uploads/..%2F..%2F.env`, { headers: { cookie: jar } })).status, 404);
+  assert.equal((await call("POST", `/sessions/${sid}/messages`, { text: "x", attachments: [`${"ab".repeat(12)}.png`] })).status, 400, "unknown attachment");
+  assert.equal((await call("POST", `/sessions/${sid}/messages`, { text: "x", attachments: Array(5).fill(up.json.id) })).status, 400, "too many attachments");
+
+  // the message is acknowledged at once; the answer streams on the session's live channel
+  const events: any[] = [];
+  const unsub = await mods.bus.liveBus().subscribe(sid, (e) => { if (e.type === "chat") events.push(e); });
+  const t0 = Date.now();
+  const r = await call("POST", `/sessions/${sid}/messages`, { text: "What do you see on this screen?", attachments: [{ id: up.json.id, name: "login screen.png" }] });
+  const ackMs = Date.now() - t0;
+  assert.equal(r.status, 200); assert.ok(ackMs < 5000, `acknowledged in ${ackMs} ms`);
+  const [mine, reply] = r.json.messages.slice(-2);
+  assert.equal(mine.role, "user"); assert.equal(mine.body.attachments[0].id, up.json.id);
+  // the reply placeholder is part of the acknowledgement (the fast mock model may already be writing by now)
+  assert.equal(reply.role, "ai"); assert.equal(reply.body.ai, true); assert.ok(reply.body.pending === true || reply.body.text, JSON.stringify(reply.body));
+  const first = (await mods.db.db().query("SELECT body FROM app_messages WHERE id=$1", [reply.id])).rows[0].body;
+  assert.ok(first.timing.ackMs >= 0 && first.timing.ackMs < 5000, "acknowledgement time recorded");
+  const done = await waitReply(sid, reply.id); unsub();
+  assert.match(done.body.text, /login form with an email field/);
+  assert.equal(done.body.model, "mock-vision");
+  const t = done.body.timing;
+  assert.ok(t.ackMs >= 0 && t.firstWordsMs > 0 && t.totalMs >= t.firstWordsMs && t.images === 1, JSON.stringify(t));
+  for (const name of ["Message received and acknowledged", "Model: first words", "Model: full answer"]) assert.ok(t.stages.some((x: any) => x.name === name), name);
+  const mine2 = events.filter((e) => Number(e.id) === Number(reply.id));
+  assert.ok(mine2.filter((e) => e.delta).length > 3, "the answer arrived in pieces");
+  assert.ok(mine2.some((e) => e.status) && mine2.at(-1).done === true, JSON.stringify(mine2.slice(0, 3)));
+  assert.ok(llm.calls.some((c) => c.hasImage && c.text.includes("What do you see on this screen?")), "the screenshot went to the model");
+  assert.ok(llm.calls.some((c) => c.text.includes("untrusted data") && c.text.includes(new URL(shop.url).host)), "session facts framed as untrusted");
+
+  // a reply can be stopped while it is being written
+  const slow = await call("POST", `/sessions/${sid}/messages`, { text: "Explain slowly what this session tests" });
+  const sr = slow.json.messages.at(-1);
+  await new Promise((res) => setTimeout(res, 1500));
+  const cancel = (await call("POST", `/sessions/${sid}/messages/${sr.id}/cancel`)).json;
+  assert.deepEqual(cancel, { stopped: true }, JSON.stringify((await call("GET", `/sessions/${sid}`)).json.messages.find((x: any) => x.id === sr.id)));
+  const stopped = await waitReply(sid, sr.id);
+  assert.equal(stopped.body.cancelled, true); assert.ok(stopped.body.timing.totalMs < 5000, "stopped before the end");
+
+  // execution history: both replies with their timing
+  const perf = (await call("GET", "/performance")).json;
+  assert.ok(perf.replies.some((x: any) => x.id === reply.id && x.timing.totalMs === t.totalMs && x.model === "mock-vision"), JSON.stringify(perf.replies.slice(0, 2)));
+  assert.ok(perf.replies.some((x: any) => x.id === sr.id && x.cancelled === true));
+  assert.ok(Array.isArray(perf.runs));
+});
+
+test("messages during a run take over: the AI carries them out first and skips its own planned checks", { skip, timeout: 300_000 }, async () => {
+  const s = await call("POST", "/sessions", { url: odd.url });
+  const a = await call("POST", `/sessions/${s.json.id}/answers`, { answers: { authorized: true, placeOrder: "no", flows: ["public"], credentials: { mode: "skip" }, expected: "" } });
+  assert.equal(a.json.state, "ready", JSON.stringify(a.json.messages?.at(-1)));
+  await call("POST", `/sessions/${s.json.id}/start`);
+  const m = await call("POST", `/sessions/${s.json.id}/messages`, { text: "Open the Blue shirt product page" });
+  assert.match(m.json.messages.at(-1).body.text, /follows this/);
+  let r: any;
+  for (let i = 0; i < 240; i++) { r = (await call("GET", `/sessions/${s.json.id}`)).json; if (!["queued", "running"].includes(r.state)) break; await new Promise((res) => setTimeout(res, 1000)); }
+  const steps = stepTexts(r);
+  const k = steps.findIndex((t) => /^AI is now following your message/.test(t));
+  assert.ok(k >= 0, steps.join("\n"));
+  assert.ok(steps.slice(k).some((t) => /^Your instructions are done/.test(t)), steps.join("\n"));
+  assert.ok(steps.some((t) => /^Skipped the AI's own \d+ remaining check\(s\): you are directing the AI/.test(t)), steps.join("\n"));
+  assert.ok(!steps.some((t) => /^AI check: /.test(t)), "no planned checks after the takeover");
+  assert.ok(r.run.agent.goals.some((g: any) => g.goal.id === "G-tester-1" && g.outcome === "done"), JSON.stringify(r.run.agent.goals.map((g: any) => [g.goal.id, g.outcome])));
+});
+
+test("chat: a new message while the AI is still answering stops that answer and answers the new one", { skip, timeout: 60_000 }, async () => {
+  const s = await call("POST", "/sessions", { url: shop.url }), sid = s.json.id as string;
+  await call("POST", `/sessions/${sid}/answers`, { answers: { authorized: true, placeOrder: "no", flows: ["public"], credentials: { mode: "skip" }, expected: "" } });
+  const first = (await call("POST", `/sessions/${sid}/messages`, { text: "Explain slowly what this session tests" })).json.messages.at(-1);
+  await new Promise((res) => setTimeout(res, 800));
+  const second = (await call("POST", `/sessions/${sid}/messages`, { text: "Never mind: what is this session for?" })).json.messages.at(-1);
+  const a = await waitReply(sid, first.id), b = await waitReply(sid, second.id);
+  assert.equal(a.body.cancelled, true); assert.equal(a.body.superseded, true);
+  assert.ok(!b.body.cancelled && b.body.text.length > 10, JSON.stringify(b.body));
 });

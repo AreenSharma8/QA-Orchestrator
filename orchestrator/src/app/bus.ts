@@ -16,7 +16,8 @@ export type LiveEvent =
   | { type: "defect"; defect: Defect }
   | { type: "state"; state: string }
   | { type: "phase"; phase: "plan" | "act" | "verify" | "report" }
-  | { type: "chat" }; // a new chat message (the AI agent asked for a hint): watchers re-fetch the session
+  | { type: "chat"; id?: number; delta?: string; status?: string; done?: boolean } // chat: a new message, or a streamed AI reply (piece / status / done)
+  | { type: "ai"; state: "start" | "end"; label: string; at: string; ms?: number; ok?: boolean }; // a model call started / ended ("AI is thinking")
 
 const chan = (sid: string) => `qa:live:${sid}`;
 const frameKey = (sid: string) => `qa:frame:${sid}`;

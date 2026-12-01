@@ -12,6 +12,7 @@ import path from "node:path";
 import { liveBus, type LiveEvent } from "./bus.ts";
 import { runsDir, workspaceProfile } from "./jobs.ts";
 import { PROFILES } from "./live-run.ts";
+import { cancelReply, MAX_UPLOAD_BYTES, saveUpload, uploadPath, warmModel } from "./assist.ts";
 
 type H = (req: Request, res: Response) => Promise<unknown>;
 const h = (fn: H) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
@@ -103,7 +104,37 @@ export function appRouter(): express.Router {
   r.post("/sessions", A.requireUser(), h(async (req, res) => res.status(201).json(await I.createSession(req.user!, str(req.body?.url, 2000)))));
   r.get("/sessions/:id", A.requireUser(), h(async (req, res) => res.json(await I.getSession(req.user!, String(req.params.id)))));
   r.post("/sessions/:id/answers", A.requireUser(), h(async (req, res) => res.json(await I.answer(req.user!, String(req.params.id), req.body?.answers ?? {}))));
-  r.post("/sessions/:id/messages", A.requireUser(), h(async (req, res) => res.json(await I.say(req.user!, String(req.params.id), String(req.body?.text ?? "")))));
+  r.post("/sessions/:id/messages", A.requireUser(), h(async (req, res) => res.json(await I.say(req.user!, String(req.params.id), String(req.body?.text ?? ""), req.body?.attachments))));
+  r.post("/sessions/:id/messages/:mid/cancel", A.requireUser(), h(async (req, res) => {
+    const sid = String(req.params.id), mid = Number(req.params.mid); await I.getSession(req.user!, sid); // workspace check
+    const own = (await db().query("SELECT 1 FROM app_messages WHERE id=$1 AND session_id=$2", [mid, sid])).rowCount;
+    if (!own) return res.status(404).json({ error: "message not found" });
+    res.json({ stopped: cancelReply(mid) });
+  }));
+  r.post("/ai/warm", A.requireUser(), h(async (_req, res) => res.json({ warming: warmModel() })));
+  // Images for chat messages: raw body (PNG / JPEG, checked by content), stored per session outside the run folder.
+  r.post("/sessions/:id/uploads", A.requireUser(), express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), h(async (req, res) => {
+    const sid = String(req.params.id); await I.getSession(req.user!, sid);
+    const name = (() => { try { return decodeURIComponent(String(req.header("x-file-name") ?? "")); } catch { return ""; } })();
+    const a = saveUpload(sid, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), name);
+    await audit(req.user!.workspaceId, req.user!.id, "session.upload", { sid, id: a.id, size: a.size });
+    res.status(201).json(a);
+  }));
+  r.get("/sessions/:id/uploads/:file", A.requireUser(), h(async (req, res) => {
+    const sid = String(req.params.id); await I.getSession(req.user!, sid);
+    const f = uploadPath(sid, String(req.params.file)); if (!f) return res.status(404).json({ error: "not found" });
+    res.setHeader("x-content-type-options", "nosniff"); res.setHeader("cache-control", "private, max-age=3600");
+    res.type(f.endsWith(".png") ? "png" : "jpeg").sendFile(f);
+  }));
+  // Execution history: run stage timings and AI reply timings, newest first, for comparing requests.
+  r.get("/performance", A.requireUser(), h(async (req, res) => {
+    const ws = req.user!.workspaceId;
+    const runs = (await db().query(`SELECT id, target_url, state, created_at, run->>'outcome' AS outcome, (run->>'durationMs')::bigint AS duration_ms, run->'timing' AS timing, (run->'agent'->>'calls')::int AS ai_calls
+      FROM app_test_sessions WHERE workspace_id=$1 AND run IS NOT NULL ORDER BY created_at DESC LIMIT 30`, [ws])).rows;
+    const replies = (await db().query(`SELECT m.id, m.session_id, s.target_url, m.created_at, m.body->'timing' AS timing, m.body->>'model' AS model, (m.body->>'cancelled')::boolean AS cancelled, m.body->>'error' AS error
+      FROM app_messages m JOIN app_test_sessions s ON s.id=m.session_id WHERE s.workspace_id=$1 AND m.role='ai' AND m.body ? 'timing' AND NOT COALESCE((m.body->>'pending')::boolean, false) ORDER BY m.id DESC LIMIT 50`, [ws])).rows;
+    res.json({ runs, replies });
+  }));
   r.post("/sessions/:id/start", A.requireUser(), h(async (req, res) => res.json(await I.start(req.user!, String(req.params.id)))));
 
   r.post("/sessions/:id/cancel", A.requireUser(), h(async (req, res) => res.json(await I.cancel(req.user!, String(req.params.id)))));

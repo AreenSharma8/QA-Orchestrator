@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { api, type Question, type TestSession, type VaultItem } from "@/lib/api";
+import { api, uploadImage, type Attachment, type Question, type ReplyTiming, type TestSession, type VaultItem } from "@/lib/api";
+import { clock, fmtMs } from "@/lib/format";
+import type { Live } from "./live";
 
 type Answers = Record<string, unknown>;
 
@@ -82,11 +84,70 @@ function QuestionForm({ questions, onSubmit, busy }: { questions: Question[]; on
   );
 }
 
-export function ChatPane({ session, onSession, onNew }: { session?: TestSession; onSession: (s: TestSession) => void; onNew: () => void }) {
+// Image size drives the local vision model's time (measured on qwen3.5:4b, GTX 1650 Ti: first words after 43 s at
+// 1280 px, 28 s at 1024 px, 16 s at 768 px). 1024 px keeps UI text readable.
+const ACCEPT = ["image/png", "image/jpeg", "image/webp"], MAX_FILES = 4, MAX_SOURCE_BYTES = 25 * 1024 * 1024, MAX_SIDE = 1024;
+let warmedAt = 0;
+/** Asks the server to load the AI model while the tester is still typing (at most once a minute). */
+const warm = () => { if (Date.now() - warmedAt > 60_000) { warmedAt = Date.now(); void api("/ai/warm", { method: "POST" }).catch(() => {}); } };
+interface Pending { key: string; name: string; preview: string; state: "preparing" | "uploading" | "ready" | "error"; att?: Attachment; error?: string }
+
+/**
+ * Makes an image ready for the model: WEBP (and anything over MAX_SIDE px or 3 MB) is redrawn as JPEG, so the server only
+ * gets PNG/JPEG and the local vision model gets a sensible size. Small PNG/JPEG files are sent as they are.
+ */
+async function prepareImage(file: File): Promise<Blob> {
+  if (!ACCEPT.includes(file.type)) throw new Error("Only PNG, JPG/JPEG and WEBP images can be attached.");
+  if (file.size > MAX_SOURCE_BYTES) throw new Error("The image is larger than 25 MB.");
+  const bmp = await createImageBitmap(file).catch(() => { throw new Error("This image could not be read."); });
+  const big = Math.max(bmp.width, bmp.height) > MAX_SIDE;
+  if (!big && file.type !== "image/webp" && file.size <= 3 * 1024 * 1024) { bmp.close(); return file; }
+  const k = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * k); canvas.height = Math.round(bmp.height * k);
+  const g = canvas.getContext("2d")!; g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height); g.drawImage(bmp, 0, 0, canvas.width, canvas.height); bmp.close();
+  return await new Promise<Blob>((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error("This image could not be converted."))), "image/jpeg", 0.88));
+}
+
+/** Ticks once a second while something is in progress, for elapsed-time counters. */
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { if (!active) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [active]);
+  return now;
+}
+
+function Thumbs({ sid, items }: { sid: string; items: Attachment[] }) {
+  return (
+    <div className="mb-1.5 flex flex-wrap gap-1.5">
+      {items.map((a) => (
+        <a key={a.id} href={`/api/sessions/${sid}/uploads/${a.id}`} target="_blank" rel="noreferrer" title={a.name ?? "Attached image"}>
+          <img src={`/api/sessions/${sid}/uploads/${a.id}`} alt={a.name ?? "Attached image"} className="h-16 w-16 rounded border border-white/20 object-cover" />
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function ReplyTimingLine({ t }: { t: ReplyTiming }) {
+  return (
+    <details className="mt-1.5 text-[10px] text-slate-500">
+      <summary className="cursor-pointer select-none">⏱ acknowledged in {fmtMs(t.ackMs)} · first words {fmtMs(t.firstWordsMs)} · total {fmtMs(t.totalMs)}</summary>
+      <ol className="mt-1 space-y-0.5 pl-3">
+        {t.stages.map((s, i) => <li key={i} className="flex justify-between gap-3"><span>{s.name}</span><span className="font-mono">{fmtMs(s.ms)}</span></li>)}
+        <li className="flex justify-between gap-3 border-t border-line pt-0.5 text-slate-400"><span>Request received → answer complete</span><span className="font-mono">{fmtMs(t.totalMs)}</span></li>
+      </ol>
+    </details>
+  );
+}
+
+export function ChatPane({ session, live, onSession, onNew }: { session?: TestSession; live: Live; onSession: (s: TestSession) => void; onNew: () => void }) {
   const [url, setUrl] = useState(""); const [text, setText] = useState("");
   const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [session?.messages.length]);
+  const [files, setFiles] = useState<Pending[]>([]); const [drag, setDrag] = useState(false);
+  const [sending, setSending] = useState<{ text: string; files: Pending[] } | undefined>(); // shown at once, before the server answers
+  const end = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), replaceKey = useRef<string | undefined>(undefined);
+  useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [session?.messages.length, sending, Object.values(live.replies).map((r) => r.text.length).join()]);
+  useEffect(() => { setFiles([]); setSending(undefined); }, [session?.id]);
 
   async function run(fn: () => Promise<TestSession>) {
     setBusy(true); setErr("");
@@ -96,11 +157,54 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
   const lastAsk = session ? [...session.messages].reverse().find((m) => m.role === "ai") : undefined;
   const running = session?.state === "queued" || session?.state === "running";
   const stuck = running && !!lastAsk?.body.help && session!.messages.at(-1) === lastAsk; // the AI's question is the newest message
+  const writing = !!session?.messages.some((m) => m.body.pending);
+  const now = useNow(writing || !!live.ai);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (stuck) input.current?.focus(); }, [stuck]);
 
+  /** Adds images (picker, drop or paste): each is prepared and uploaded at once, so Send is instant. */
+  function addFiles(list: File[]) {
+    if (!session) return;
+    warm();
+    const sid = session.id, room = MAX_FILES - files.length + (replaceKey.current ? 1 : 0);
+    if (list.length > room) setErr(`At most ${MAX_FILES} images per message.`);
+    for (const f of list.slice(0, Math.max(0, room))) {
+      const key = `${Date.now()}-${Math.random()}`, name = f.name || "screenshot.png", preview = URL.createObjectURL(f), replacing = replaceKey.current;
+      replaceKey.current = undefined;
+      setFiles((fs) => {
+        const item: Pending = { key, name, preview, state: "preparing" };
+        if (replacing) return fs.map((x) => (x.key === replacing ? (URL.revokeObjectURL(x.preview), item) : x));
+        return [...fs, item];
+      });
+      const set = (patch: Partial<Pending>) => setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+      prepareImage(f)
+        .then((blob) => { set({ state: "uploading" }); return uploadImage(sid, blob, blob === f ? name : name.replace(/\.\w+$/, "") + ".jpg"); })
+        .then((att) => set({ state: "ready", att }))
+        .catch((e: Error) => set({ state: "error", error: e.message }));
+    }
+  }
+  function remove(key: string) { setFiles((fs) => fs.filter((x) => { if (x.key === key) URL.revokeObjectURL(x.preview); return x.key !== key; })); }
+  const uploading = files.some((f) => f.state === "preparing" || f.state === "uploading");
+  const ready = files.filter((f) => f.state === "ready");
+  const canSend = !!session && !busy && !uploading && (!!text.trim() || ready.length > 0);
+
+  async function send() {
+    if (!session || !canSend) return;
+    const t = text.trim(), atts = ready.map((f) => ({ id: f.att!.id, name: f.name }));
+    setSending({ text: t, files: ready }); setText(""); setFiles((fs) => fs.filter((f) => f.state === "error"));
+    setBusy(true); setErr("");
+    try { onSession(await api<TestSession>(`/sessions/${session.id}/messages`, { body: { text: t, attachments: atts } })); }
+    catch (e) { setErr((e as Error).message); setText(t); }
+    finally { setBusy(false); setSending(undefined); }
+  }
+  const stop = (mid: number) => { if (session) void api(`/sessions/${session.id}/messages/${mid}/cancel`, { method: "POST" }).catch(() => {}); };
+
   return (
-    <section className="flex min-h-0 flex-1 flex-col border-r border-line bg-panel/40">
+    <section className="relative flex min-h-0 flex-1 flex-col border-r border-line bg-panel/40"
+      onDragOver={(e) => { if (session && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false); }}
+      onDrop={(e) => { if (!session) return; e.preventDefault(); setDrag(false); addFiles(Array.from(e.dataTransfer.files)); }}>
+      {drag && <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-brand bg-ink/80 text-sm text-blue-200">Drop images to attach (PNG, JPG, WEBP)</div>}
       <div className="pane-title"><span>1 · AI Orchestrator &amp; Intake</span>{session && <button className="normal-case tracking-normal text-blue-400 hover:text-blue-300" onClick={onNew}>+ New session</button>}</div>
       {!session ? (
         <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); run(() => api<TestSession>("/sessions", { body: { url } })); }}>
@@ -113,28 +217,71 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
       ) : (<>
         <Checklist s={session} />
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          {session.messages.map((m) => (
-            <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-              <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-slate-400" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-panel text-slate-200"}`}>
-                {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-300" : "text-blue-300"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
-                {m.body.hint && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-100/80">Hint for the AI</div>}
-                <p className="whitespace-pre-wrap">{m.body.text}</p>
-                {m === lastAsk && session.state === "clarifying" && pending.length > 0 && (
-                  <QuestionForm key={pending.map((q) => q.id).join()} questions={pending} busy={busy} onSubmit={(a) => run(() => api<TestSession>(`/sessions/${session.id}/answers`, { body: { answers: a } }))} />
-                )}
+          {session.messages.map((m) => {
+            const lr = live.replies[m.id], streamed = m.body.pending && lr && lr.text.length > (m.body.text ?? "").length ? lr.text : m.body.text;
+            const status = m.body.pending ? lr?.status ?? m.body.status : undefined, since = m.body.timing ? Date.parse(m.body.timing.receivedAt) : undefined;
+            return (
+              <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
+                <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-slate-400" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-panel text-slate-200"}`}>
+                  {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-300" : "text-blue-300"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
+                  {m.body.hint && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-100/80">Hint for the AI</div>}
+                  {m.body.attachments?.length ? <Thumbs sid={session.id} items={m.body.attachments} /> : null}
+                  {streamed && <p className="whitespace-pre-wrap">{streamed}{m.body.pending && <span className="ml-0.5 inline-block h-3 w-1.5 animate-pulse bg-blue-300 align-middle" />}</p>}
+                  {m.body.pending && (
+                    <div className="mt-1 flex items-center gap-2 text-xs text-blue-200/90" role="status" aria-live="polite">
+                      <span className="h-2 w-2 animate-ping rounded-full bg-blue-300" />
+                      <span>{status ?? "Working…"}</span>
+                      {since !== undefined && <span className="font-mono text-slate-400">{clock(now - since)}</span>}
+                      <button className="ml-auto rounded border border-line px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-red-400 hover:text-red-300" onClick={() => stop(m.id)}>Stop</button>
+                    </div>
+                  )}
+                  {m.body.cancelled && <p className="mt-1 text-xs text-slate-400">{m.body.superseded ? "Stopped: you sent a new message, answered below." : "Stopped."}</p>}
+                  {m.body.error && <p className="mt-1 text-xs text-red-300">{m.body.error}</p>}
+                  {m.body.timing && !m.body.pending && <ReplyTimingLine t={m.body.timing} />}
+                  {m === lastAsk && session.state === "clarifying" && pending.length > 0 && (
+                    <QuestionForm key={pending.map((q) => q.id).join()} questions={pending} busy={busy} onSubmit={(a) => run(() => api<TestSession>(`/sessions/${session.id}/answers`, { body: { answers: a } }))} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {sending && (
+            <div className="flex justify-end">
+              <div className="max-w-[92%] rounded-lg bg-brand/60 px-3 py-2 text-sm text-white">
+                {sending.files.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{sending.files.map((f) => <img key={f.key} src={f.preview} alt={f.name} className="h-16 w-16 rounded object-cover opacity-80" />)}</div>}
+                {sending.text && <p className="whitespace-pre-wrap">{sending.text}</p>}
+                <p className="mt-0.5 text-[10px] text-blue-100/80">Sending…</p>
               </div>
             </div>
-          ))}
+          )}
           {(session.state === "queued" || session.state === "running") && <button className="btn-danger w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/cancel`, { method: "POST" }))}>Cancel run</button>}
           {session.state === "ready" && <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/start`, { method: "POST" }))}>Start run</button>}
           {err && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />
         </div>
-        <form className={`border-t p-3 ${stuck ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); if (text.trim()) run(() => api<TestSession>(`/sessions/${session.id}/messages`, { body: { text } })).then(() => setText("")); }}>
-          {running && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your hint." : "AI confused? Tell it what to do next. It reads your hint before its next step."}</p>}
+        <form className={`border-t p-3 ${stuck ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          {running && live.ai && <p className="mb-1.5 flex items-center gap-1.5 text-[11px] text-violet-300" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI is thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></p>}
+          {running && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your answer." : "AI confused or slow? Tell it what to do. It stops its current task and does yours next."}</p>}
+          {files.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {files.map((f) => (
+                <div key={f.key} className="relative">
+                  <button type="button" title="Replace this image" onClick={() => { replaceKey.current = f.key; picker.current?.click(); }} className="block">
+                    <img src={f.preview} alt={f.name} className={`h-14 w-14 rounded border object-cover ${f.state === "error" ? "border-red-400 opacity-50" : "border-line"} ${f.state === "ready" ? "" : "opacity-70"}`} />
+                  </button>
+                  {(f.state === "preparing" || f.state === "uploading") && <span className="absolute inset-0 flex items-center justify-center rounded bg-ink/50 text-[9px] text-slate-200">{f.state === "preparing" ? "preparing…" : "uploading…"}</span>}
+                  <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.key)} className="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-slate-700 text-[11px] leading-5 text-white hover:bg-crimson">×</button>
+                  {f.error && <p className="mt-0.5 max-w-[7rem] text-[9px] leading-tight text-red-300">{f.error}</p>}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="flex gap-2">
-            <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={running ? "Hint for the AI, e.g. click “Login Here” first…" : "Message the orchestrator…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} />
-            <button className="btn-primary" disabled={busy || !text.trim()} aria-label={running ? "Send hint" : "Send"}>→</button>
+            <input ref={picker} type="file" accept={ACCEPT.join(",")} multiple className="hidden" onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+            <button type="button" className="btn shrink-0 border border-line px-2 text-slate-300 hover:text-white" aria-label="Attach images" title="Attach images (PNG, JPG, WEBP), or drop or paste them here" disabled={files.length >= MAX_FILES} onClick={() => { replaceKey.current = undefined; picker.current?.click(); }}>📎</button>
+            <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={running ? "Tell the AI what to do, e.g. open a product and add it to the cart…" : "Message the AI, or paste a screenshot…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} onFocus={warm}
+              onPaste={(e) => { const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/")); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }} />
+            <button className="btn-primary" disabled={!canSend} aria-label={running ? "Send hint" : "Send"} title={uploading ? "Waiting for the images to upload" : undefined}>→</button>
           </div>
         </form>
       </>)}

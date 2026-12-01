@@ -25,14 +25,29 @@ export type Question =
 export interface Probe { url: string; finalUrl: string; status: number; ms: number; title: string; spa: boolean; hasLogin: boolean; hasSignup: boolean; hasCart: boolean; hasCheckout: boolean; payments: string[]; error?: string }
 export interface Plan { flows: string[]; credentials?: { label: string }; expected?: string; allowPlaceOrder: boolean; host: string }
 export type SessionState = "idle" | "clarifying" | "ready" | "queued" | "running" | "defect_detected" | "completed" | "failed";
-export interface Message { id: number; role: "ai" | "user" | "system"; body: { text: string; questions?: string[]; ready?: boolean; hint?: boolean; help?: boolean }; created_at: string }
+export interface Attachment { id: string; type: string; size: number; name?: string }
+export interface ReplyTiming { receivedAt: string; ackMs: number; firstWordsMs?: number; totalMs?: number; stages: { name: string; ms: number }[]; images: number }
+export interface Message { id: number; role: "ai" | "user" | "system"; body: { text: string; questions?: string[]; ready?: boolean; hint?: boolean; help?: boolean; attachments?: Attachment[];
+  ai?: boolean; pending?: boolean; status?: string; timing?: ReplyTiming; model?: string; cancelled?: boolean; superseded?: boolean; error?: string }; created_at: string }
+export interface RunTiming { queuedMs?: number; warmUpMs?: number; stages: { name: string; startedAt: string; ms: number; parallel?: boolean }[];
+  ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } } }
+export interface PerfRun { id: string; target_url: string; state: SessionState; created_at: string; outcome: string | null; duration_ms: number | null; timing: RunTiming | null; ai_calls: number | null }
+export interface PerfReply { id: number; session_id: string; target_url: string; created_at: string; timing: ReplyTiming; model: string | null; cancelled: boolean | null; error: string | null }
+
+/** Uploads one image for a chat message (raw body; the server checks the file's content). */
+export async function uploadImage(sid: string, file: Blob, name: string): Promise<Attachment> {
+  const res = await fetch(`/api/sessions/${sid}/uploads`, { method: "POST", credentials: "same-origin", headers: { "content-type": file.type || "application/octet-stream", "x-qa-csrf": "1", "x-file-name": encodeURIComponent(name.slice(0, 80)) }, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `upload failed (HTTP ${res.status})`);
+  return data as Attachment;
+}
 export interface TestSession { id: string; target_url: string; state: SessionState; intake: { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }; run: RunSummary | null; messages: Message[] }
 export interface NetEntry { id: number; method: string; url: string; status: number; type: string; ms: number; failure?: string; startedAt: string; requestHeaders?: Record<string, string>; requestBody?: string; responseHeaders?: Record<string, string>; responseBody?: string; mime?: string }
 export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; consoleShot?: string; networkShot?: string; highlighted?: boolean; requestId?: number; source?: "rules" | "ai" }
 export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }
 export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
 export interface Step { text: string; status: "info" | "pass" | "fail" | "warn"; at: string }
-export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport }
+export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport; timing?: RunTiming }
 export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null }
 export interface VaultItem { id: string; name: string; kind: "username" | "password" | "token" | "other"; hint: string; created_at: string }
 export interface Member { id: string; email: string; name: string; role: Role; active: boolean; sso: boolean; has_password: boolean }

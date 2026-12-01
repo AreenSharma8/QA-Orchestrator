@@ -1,5 +1,7 @@
 import dns from "node:dns/promises";
 import { db, audit } from "./db.ts";
+import { checkAttachments, startReply, supersedeReplies } from "./assist.ts";
+import { agentModel } from "./agent.ts";
 import type { AuthUser } from "./auth.ts";
 import { isPrivateHost } from "../scope.ts";
 import { putSecret, secretExists } from "./vault.ts";
@@ -25,7 +27,7 @@ export interface Probe {
   hasLogin: boolean; hasSignup: boolean; hasCart: boolean; hasCheckout: boolean; payments: string[]; error?: string;
 }
 export type CredentialAnswer = { mode: "skip" } | { mode: "vault"; usernameId: string; passwordId: string };
-export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan; hints?: string[] }
+export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan; hints?: (string | { text: string; attachments?: string[] })[]; queuedAt?: string }
 export interface Plan { flows: string[]; credentials?: { usernameId: string; passwordId: string; label: string }; expected?: string; allowPlaceOrder: boolean; allowSignup?: boolean; signupFirst?: boolean; authorizedBy: string; host: string }
 
 const err = (status: number, m: string) => Object.assign(new Error(m), { status });
@@ -209,21 +211,26 @@ export function describePlan(p: Plan): string {
 }
 
 /** Free text in the chat. Only QA-related input is accepted; everything else gets a fixed reply. */
-export async function say(u: AuthUser, sid: string, text: string) {
+export async function say(u: AuthUser, sid: string, text: string, rawAttachments?: unknown) {
+  const receivedAt = Date.now();
   const s = await load(u, sid);
   const t = String(text ?? "").trim().slice(0, 1000);
-  if (!t) throw err(400, "empty message");
+  const attachments = checkAttachments(sid, rawAttachments);
+  if (!t && !attachments.length) throw err(400, "empty message");
   const pendingText = s.intake.questions.find((q) => q.kind === "text" && s.intake.answers[q.id] === undefined);
-  if (s.state === "clarifying" && pendingText) return answer(u, sid, { [pendingText.id]: t });
+  if (s.state === "clarifying" && pendingText && t && !attachments.length) return answer(u, sid, { [pendingText.id]: t });
   if (s.state === "queued" || s.state === "running") {
     // A hint for the AI agent: the runner reads intake.hints before every AI step (it may run in another process).
-    await db().query("UPDATE app_test_sessions SET intake = jsonb_set(intake, '{hints}', COALESCE(intake->'hints', '[]'::jsonb) || to_jsonb($2::text)), updated_at=now() WHERE id=$1", [sid, t]);
-    await addMessage(sid, "user", { text: t, hint: true });
-    await addMessage(sid, "ai", { text: s.state === "queued" ? "Noted. The AI agent will get this hint when the run starts." : "Sent to the AI agent. It reads hints before every step it takes; scripted steps (sign-up, login, page checks) carry on as planned." });
+    const hint = attachments.length ? { text: t || "See the attached screenshot.", attachments: attachments.map((a) => a.id) } : t;
+    await db().query("UPDATE app_test_sessions SET intake = jsonb_set(intake, '{hints}', COALESCE(intake->'hints', '[]'::jsonb) || jsonb_build_array($2::jsonb)), updated_at=now() WHERE id=$1", [sid, JSON.stringify(hint)]);
+    await addMessage(sid, "user", { text: t, hint: true, ...(attachments.length ? { attachments } : {}) });
+    await addMessage(sid, "ai", { text: s.state === "queued" ? "Noted. The AI follows this once the run reaches its AI steps." : "Got it. The AI stops what it is doing and follows this next. If a fixed step is running (page checks, sign-up, login), it finishes that first. Its own planned checks are skipped while you direct it." });
     await audit(u.workspaceId, u.id, "session.hint", { sid });
     return getSession(u, sid);
   }
-  await addMessage(sid, "user", { text: t });
+  await addMessage(sid, "user", { text: t, ...(attachments.length ? { attachments } : {}) });
+  // With a model configured the AI answers (streamed); the stored placeholder is the acknowledgement.
+  if (agentModel()) { supersedeReplies(sid); await startReply(s, t, attachments, receivedAt); return getSession(u, sid); }
   const reply = s.state === "clarifying" ? "Please answer the questions above so I can build the plan." :
     s.state === "ready" ? "The plan is ready. Press Start to queue it, or answer a question again to change the plan." :
     `This session is ${s.state}. I only handle QA work for ${new URL(s.target_url).host} here.`;
@@ -233,7 +240,7 @@ export async function say(u: AuthUser, sid: string, text: string) {
 export async function start(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   if (s.state !== "ready" || !s.intake.plan) throw err(409, `cannot start: session is ${s.state}`);
-  await save(sid, "queued", s.intake);
+  await save(sid, "queued", { ...s.intake, queuedAt: new Date().toISOString() });
   await addMessage(sid, "system", { text: "Run queued." });
   await audit(u.workspaceId, u.id, "session.start", { sid });
   await enqueueRun(sid);
