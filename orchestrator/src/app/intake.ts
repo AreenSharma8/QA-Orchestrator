@@ -25,7 +25,7 @@ export interface Probe {
   hasLogin: boolean; hasSignup: boolean; hasCart: boolean; hasCheckout: boolean; payments: string[]; error?: string;
 }
 export type CredentialAnswer = { mode: "skip" } | { mode: "vault"; usernameId: string; passwordId: string };
-export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }
+export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan; hints?: string[] }
 export interface Plan { flows: string[]; credentials?: { usernameId: string; passwordId: string; label: string }; expected?: string; allowPlaceOrder: boolean; allowSignup?: boolean; signupFirst?: boolean; authorizedBy: string; host: string }
 
 const err = (status: number, m: string) => Object.assign(new Error(m), { status });
@@ -215,6 +215,14 @@ export async function say(u: AuthUser, sid: string, text: string) {
   if (!t) throw err(400, "empty message");
   const pendingText = s.intake.questions.find((q) => q.kind === "text" && s.intake.answers[q.id] === undefined);
   if (s.state === "clarifying" && pendingText) return answer(u, sid, { [pendingText.id]: t });
+  if (s.state === "queued" || s.state === "running") {
+    // A hint for the AI agent: the runner reads intake.hints before every AI step (it may run in another process).
+    await db().query("UPDATE app_test_sessions SET intake = jsonb_set(intake, '{hints}', COALESCE(intake->'hints', '[]'::jsonb) || to_jsonb($2::text)), updated_at=now() WHERE id=$1", [sid, t]);
+    await addMessage(sid, "user", { text: t, hint: true });
+    await addMessage(sid, "ai", { text: s.state === "queued" ? "Noted. The AI agent will get this hint when the run starts." : "Sent to the AI agent. It reads hints before every step it takes; scripted steps (sign-up, login, page checks) carry on as planned." });
+    await audit(u.workspaceId, u.id, "session.hint", { sid });
+    return getSession(u, sid);
+  }
   await addMessage(sid, "user", { text: t });
   const reply = s.state === "clarifying" ? "Please answer the questions above so I can build the plan." :
     s.state === "ready" ? "The plan is ready. Press Start to queue it, or answer a question again to change the plan." :

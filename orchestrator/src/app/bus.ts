@@ -15,7 +15,8 @@ export type LiveEvent =
   | { type: "net"; entry: NetEntry }
   | { type: "defect"; defect: Defect }
   | { type: "state"; state: string }
-  | { type: "phase"; phase: "plan" | "act" | "verify" | "report" };
+  | { type: "phase"; phase: "plan" | "act" | "verify" | "report" }
+  | { type: "chat" }; // a new chat message (the AI agent asked for a hint): watchers re-fetch the session
 
 const chan = (sid: string) => `qa:live:${sid}`;
 const frameKey = (sid: string) => `qa:frame:${sid}`;

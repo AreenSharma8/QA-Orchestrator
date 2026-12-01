@@ -28,6 +28,7 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     on<{ entry: NetEntry }>("net", (d) => setLive((l) => ({ ...l, network: mergeNet(l.network, [d.entry]) })));
     on<{ defect: Defect }>("defect", (d) => setLive((l) => ({ ...l, defects: mergeDefects(l.defects, [d.defect]), flash: d.defect })));
     on<{ state: string }>("state", () => onStateRef.current());
+    on("chat", () => onStateRef.current()); // the AI agent asked for a hint
     on<{ phase: Phase }>("phase", (d) => setLive((l) => ({ ...l, phase: d.phase })));
     return () => es.close();
   }, [sid, hasRun]);

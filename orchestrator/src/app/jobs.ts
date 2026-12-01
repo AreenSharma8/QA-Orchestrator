@@ -85,6 +85,8 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
       target: row.target_url, plan, outDir, profile, credentials, data, deadline: Date.now() + RUN_LIMIT_MS,
       emit: (e) => bus.publish(sid, e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
+      hints: async () => { const h = (await db().query("SELECT intake->'hints' AS h FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.h; return Array.isArray(h) ? h.map(String) : []; },
+      ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
   } catch (e) { // the browser could not even start
     if (!lastAttempt) { await setState(sid, "queued"); await say(sid, `Runner error, retrying: ${(e as Error).message.split("\n")[0]}`); throw e; }

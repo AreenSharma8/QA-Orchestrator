@@ -118,3 +118,18 @@ test("agent offline: the run still completes with fixed rules and says why the A
     assert.ok(defects.some((d) => d.kind === "http_5xx") && defects.some((d) => /Broken image/.test(d.title) && d.highlighted === true), JSON.stringify(defects.map((d) => [d.kind, d.title, d.highlighted])));
   } finally { process.env.QA_LLM_BASE_URL = llm.url; }
 });
+
+test("chat during a run: the message is saved as a hint for the AI agent (the runner reads intake.hints)", { skip }, async () => {
+  const s = await call("POST", "/sessions", { url: shop.url });
+  await mods.db.db().query("UPDATE app_test_sessions SET state='running' WHERE id=$1", [s.json.id]);
+  const r = await call("POST", `/sessions/${s.json.id}/messages`, { text: "Click Login Here first, the form opens in sign-up mode" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.intake.hints, ["Click Login Here first, the form opens in sign-up mode"]);
+  const [mine, reply] = r.json.messages.slice(-2);
+  assert.equal(mine.role, "user"); assert.equal(mine.body.hint, true);
+  assert.match(reply.body.text, /^Sent to the AI agent/);
+  await call("POST", `/sessions/${s.json.id}/messages`, { text: "Then use the test account" });
+  const again = await call("GET", `/sessions/${s.json.id}`);
+  assert.deepEqual(again.json.intake.hints, ["Click Login Here first, the form opens in sign-up mode", "Then use the test account"]);
+  await mods.db.db().query("UPDATE app_test_sessions SET state='failed' WHERE id=$1", [s.json.id]);
+});

@@ -38,6 +38,19 @@ export interface RunInput {
   credentials?: { username: string; password: string; name?: string };
   data?: TestDatum[];
   isCancelled: () => Promise<boolean>; emit: (e: LiveEvent) => void; deadline: number;
+  /** Hints the tester typed into the session chat while the run is going (oldest first). */
+  hints?: () => Promise<string[]>;
+  /** Posts the AI agent's question to the session chat. */
+  ask?: (text: string) => Promise<void>;
+}
+/**
+ * How long a stuck AI agent waits for a tester hint: QA_AGENT_HELP_WAIT_S, else 60 s when someone is watching
+ * (visible browser, or the tester already sent a hint in this run) and 0 (no waiting) otherwise.
+ */
+export function helpWaitSeconds(watching: boolean): number {
+  const v = process.env.QA_AGENT_HELP_WAIT_S;
+  if (v !== undefined && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Math.min(600, Number(v)));
+  return watching ? 60 : 0;
 }
 export interface RunSummary {
   outcome: "completed" | "defect_detected" | "cancelled" | "failed"; startedAt: string; finishedAt: string; durationMs: number;
@@ -370,7 +383,29 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     // ---- PLAN: the model proposes extra read-only checks for this site (guarded); fixed rules cover the rest ----
     const model = agentModel();
     agent = { used: false, model, calls: 0, dropped: [], plannedChecks: [], goals: [] };
-    const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, onSecretTyped: () => { typedSecret = true; }, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; } };
+    let hintsShown = 0; // tester hints already written to the step log
+    const actx: AgentContext = { page, target, onSite, credentials: inp.credentials, data: inp.data, onSecretTyped: () => { typedSecret = true; }, step, checkpoint, deadline: Math.min(inp.deadline, Date.now() + AGENT_BUDGET_MS), report: agent, lastTarget: (h) => { lastClicked = h; },
+      hints: inp.hints ? async () => {
+        const h = (await inp.hints!()).map((x) => scrubText(x, secrets)!);
+        for (const x of h.slice(hintsShown)) step(`Tester hint for the AI: "${x}"`, "info");
+        hintsShown = Math.max(hintsShown, h.length);
+        return h;
+      } : undefined,
+      askHelp: inp.hints && inp.ask ? async (question) => {
+        const before = (await inp.hints!()).length, wait = helpWaitSeconds(WATCH || before > 0);
+        if (!wait) return undefined;
+        const q = scrubText(question, secrets)!;
+        await inp.ask!(`${q} Type a hint in the chat below (for example "click Login Here first"). I'll wait ${wait} s, then carry on without one.`).catch(() => {});
+        step(`AI agent is stuck and asked you for a hint in the chat (waiting up to ${wait} s)`, "warn");
+        for (const until = Date.now() + wait * 1000; Date.now() < until;) {
+          await checkpoint();
+          const h = await inp.hints!().catch(() => [] as string[]);
+          if (h.length > before) return scrubText(h[h.length - 1], secrets)!;
+          await page!.waitForTimeout(1500);
+        }
+        step("No hint came in; the AI agent carries on", "info");
+        return undefined;
+      } : undefined };
     phase("plan");
     if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
     else {

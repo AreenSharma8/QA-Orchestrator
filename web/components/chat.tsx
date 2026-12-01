@@ -94,6 +94,10 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
   }
   const pending = session ? session.intake.questions.filter((q) => session.intake.answers[q.id] === undefined) : [];
   const lastAsk = session ? [...session.messages].reverse().find((m) => m.role === "ai") : undefined;
+  const running = session?.state === "queued" || session?.state === "running";
+  const stuck = running && !!lastAsk?.body.help && session!.messages.at(-1) === lastAsk; // the AI's question is the newest message
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (stuck) input.current?.focus(); }, [stuck]);
 
   return (
     <section className="flex min-h-0 flex-1 flex-col border-r border-line bg-panel/40">
@@ -111,8 +115,9 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {session.messages.map((m) => (
             <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-              <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-slate-400" : "bg-panel text-slate-200"}`}>
-                {m.role === "ai" && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-300">AI</div>}
+              <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-slate-400" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-panel text-slate-200"}`}>
+                {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-300" : "text-blue-300"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
+                {m.body.hint && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-100/80">Hint for the AI</div>}
                 <p className="whitespace-pre-wrap">{m.body.text}</p>
                 {m === lastAsk && session.state === "clarifying" && pending.length > 0 && (
                   <QuestionForm key={pending.map((q) => q.id).join()} questions={pending} busy={busy} onSubmit={(a) => run(() => api<TestSession>(`/sessions/${session.id}/answers`, { body: { answers: a } }))} />
@@ -125,9 +130,12 @@ export function ChatPane({ session, onSession, onNew }: { session?: TestSession;
           {err && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />
         </div>
-        <form className="flex gap-2 border-t border-line p-3" onSubmit={(e) => { e.preventDefault(); if (text.trim()) run(() => api<TestSession>(`/sessions/${session.id}/messages`, { body: { text } })).then(() => setText("")); }}>
-          <input className="input" placeholder="Message the orchestrator…" value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} />
-          <button className="btn-primary" disabled={busy || !text.trim()} aria-label="Send">→</button>
+        <form className={`border-t p-3 ${stuck ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); if (text.trim()) run(() => api<TestSession>(`/sessions/${session.id}/messages`, { body: { text } })).then(() => setText("")); }}>
+          {running && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your hint." : "AI confused? Tell it what to do next. It reads your hint before its next step."}</p>}
+          <div className="flex gap-2">
+            <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={running ? "Hint for the AI, e.g. click “Login Here” first…" : "Message the orchestrator…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} />
+            <button className="btn-primary" disabled={busy || !text.trim()} aria-label={running ? "Send hint" : "Send"}>→</button>
+          </div>
         </form>
       </>)}
     </section>
