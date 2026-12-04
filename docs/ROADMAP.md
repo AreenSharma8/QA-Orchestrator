@@ -69,6 +69,9 @@ Deviation: the local object store is **SeaweedFS** (S3 API) instead of MinIO, wh
 2. Decision cache by page fingerprint + goal; per-run AI budget; timing per call (already recorded).
 3. Self-healing locators: role → label → text → test ID → AI, every healing logged and flagged for review.
 
+**Phase 5 status: done.** Tiers: `packages/ai/src/client.ts` (routing, fallback, per-call model/tier log, warm-up of local models only). Decision cache: `decisionKey` / `DecisionCache` (`packages/runner/src/agent.ts`, types in `packages/core/src/decisions.ts`), stored in `app_ai_decisions` (migration 0006, `packages/data/src/decisions.ts`), pruned by the janitor; per-run call budget. Self-healing: `packages/runner/src/heal.ts`, used by the CLI browser runner for fill/click/fillEnv/expectVisible/expectText, memory kept per project. Tests: `tests/ai-speed.test.ts`.
+How much faster depends on the models chosen: the cache removes model calls entirely when a run repeats a situation (a rerun of the same plan on an unchanged site makes no AI calls for those steps); the fast tier speeds up text-only steps once `QA_LLM_FAST_MODEL` points at a fast hosted model (for example Gemini Flash through Google's OpenAI-compatible endpoint, or a DeepSeek model through OpenCode). Measured numbers come from the History page's execution timings once a fast model is configured.
+
 ### Phase 6: Cross-browser visual grid
 1. Chromium, Firefox and WebKit on Linux (Docker tier); desktop, tablet and phone widths for each key route and state.
 2. One baseline per browser/OS; pixel diff with thresholds plus structural checks (overflow, clipped text, overlaps, missing images, differing computed styles).

@@ -14,7 +14,7 @@ import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
 import type { ConsoleMsg } from "@qa/core/evidence.ts";
-import { agentModel, AgentUnavailable, hintOf, observe, type FormField, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type Hint, type TestDatum } from "./agent.ts";
+import { agentModel, AgentUnavailable, hintOf, observe, type FormField, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type DecisionCache, type Hint, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "@qa/core/scope.ts";
 import { isIrreversible, NAME_SHIM } from "./discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "@qa/data/bus.ts";
@@ -43,6 +43,8 @@ export interface RunInput {
   inputAnswer?: (id: string) => Promise<Record<string, string> | null | undefined>;
   /** Posts the AI agent's question to the session chat. */
   ask?: (text: string) => Promise<void>;
+  /** Remembered agent decisions for this workspace and site (Phase 5). */
+  decisions?: DecisionCache;
 }
 /**
  * How long a stuck AI agent waits for a tester hint: QA_AGENT_HELP_WAIT_S, else 60 s when someone is watching
@@ -454,7 +456,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       } : undefined,
       takeover: !!inp.hints, // a chat message during the run ends the AI's current task and becomes the next one
       formsAsked: new Set<string>(),
-      allowCodOrder: !!inp.plan.allowPlaceOrder,
+      allowCodOrder: !!inp.plan.allowPlaceOrder, decisions: inp.decisions,
       askInputs: inp.askInputs && inp.inputAnswer ? async (fields, where) => {
         const wait = inputWaitSeconds(WATCH || (inp.hints ? (await inp.hints()).length > 0 : false));
         if (!wait) return undefined;

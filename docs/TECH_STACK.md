@@ -109,7 +109,7 @@ What a run checks: page loads and slow pages, HTTP 4xx/5xx and failed requests, 
 | Part | Technology | Use |
 |---|---|---|
 | Model runtime (local) | **Ollama** 0.40 with **qwen3.5:4b** (vision, 4-bit) on a GTX 1650 Ti | Default model, called through Ollama's OpenAI-compatible API |
-| Model interface | **OpenAI-compatible Chat Completions** (`QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`) | Any compatible provider works (e.g. Gemini, OpenRouter, Groq) by changing settings only |
+| Model interface | **OpenAI-compatible Chat Completions**, two tiers | **vision** (`QA_LLM_*`, or `QA_LLM_VISION_*`): calls with screenshots; **fast** (`QA_LLM_FAST_MODEL`, optional `_BASE_URL` / `_API_KEY` / `_REASONING_EFFORT`): text-only calls. Without a fast model every call uses the vision model. A failed fast-tier call is retried once on the vision tier. Any compatible provider works (Gemini, OpenCode, OpenRouter, Groq, Ollama) |
 | Structured output | `response_format: json_schema` | Agent actions (`click`, `hover`, `fill`, `scroll`, `goto`, `done`, `verdict`, `give_up`), planned checks, UI suggestions |
 | Streaming | SSE `stream: true` | Chat answers arrive word by word |
 | Vision | Images in messages (data URLs) | Page screenshots and tester-attached screenshots |
@@ -119,7 +119,8 @@ What the AI does: plans extra checks, carries out tasks where fixed selectors fa
 
 How it is kept safe and fast:
 - **Guardrails in code, not the prompt**: fixed action set; no irreversible clicks (pay, delete, place order unless a Cash on Delivery order is allowed and Cash on Delivery is chosen), no logging out, no leaving the site; passwords only through `{{username}}`/`{{password}}` placeholders (the model never sees values); payment fields never filled; page text marked as untrusted.
-- **Speed**: screenshots only when they help (`QA_AGENT_SCREENSHOT`), model warm-up at run start, planning in the background, hints that interrupt a running model call, smaller images.
+- **Speed**: screenshots only when they help (`QA_AGENT_SCREENSHOT`), local models warmed up at run start, planning in the background, hints that interrupt a running model call, smaller images; text-only steps on the fast tier; a **decision cache** (`app_ai_decisions`, per workspace and site): the same goal on an identical page after the same steps reuses the earlier decision without a model call (not when tester hints are in play; a reused decision that is refused is forgotten; `QA_AI_CACHE=0` turns it off, entries expire after `QA_AI_CACHE_DAYS`); a per-run call budget (`QA_AGENT_MAX_CALLS`, default 150). Every call is logged with its model, tier, time and whether it came from the cache.
+- **Self-healing locators** (CLI workflows): a working selector's element is remembered (role, name, label, text, test id, placeholder); when the selector stops matching, the element is found again by role+name → label → text → test id → placeholder → AI, and each healing is reported as a "Needs Review" finding (no score penalty) so the selector gets updated. The memory is kept per project in `<out>/locator-memory/`.
 - **Tester in the loop**: chat messages take over the AI's task; the AI asks for help when stuck and asks for form values; "rerun" from the chat.
 
 ### 4.7 Security testing
@@ -207,7 +208,9 @@ How it is kept safe and fast:
 | `DATABASE_URL`, `REDIS_URL` | PostgreSQL and Redis |
 | `APP_ORIGIN`, `QA_BACKEND_URL` | Web app address; where the web app forwards `/api` |
 | `QA_VAULT_KEY` | Vault encryption key (in `.env`, never committed) |
-| `QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`, `QA_LLM_REASONING_EFFORT`, `QA_LLM_TIMEOUT_S` | AI model |
+| `QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`, `QA_LLM_REASONING_EFFORT`, `QA_LLM_TIMEOUT_S` | AI model (the vision tier; `QA_LLM_VISION_*` overrides) |
+| `QA_LLM_FAST_MODEL`, `QA_LLM_FAST_BASE_URL`, `QA_LLM_FAST_API_KEY`, `QA_LLM_FAST_REASONING_EFFORT` | Fast text tier (off when `QA_LLM_FAST_MODEL` is unset) |
+| `QA_AI_CACHE`, `QA_AI_CACHE_DAYS`, `QA_AGENT_MAX_CALLS` | Decision cache on/off and lifetime (14 days); AI calls per run (150) |
 | `QA_WEB_WATCH` | Visible browser window |
 | `QA_AGENT_SCREENSHOT`, `QA_AGENT_BUDGET_S`, `QA_TESTER_BUDGET_S`, `QA_AGENT_HELP_WAIT_S`, `QA_INPUT_WAIT_S` | AI behaviour and time budgets |
 | `QA_WEB_RUN_LIMIT_S`, `QA_WEB_RUN_MAX_S` | Run time limit and cap |

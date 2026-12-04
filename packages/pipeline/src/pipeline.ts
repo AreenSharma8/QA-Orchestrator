@@ -86,9 +86,17 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
 
     // 4. execute approved steps
     const results: RunnerResult[] = [];
+    // Self-healing locators: what each working selector pointed at, kept per project between runs.
+    const memFile = path.join(o.outDir, "locator-memory", `${o.project.replace(/[^A-Za-z0-9._-]+/g, "-")}.json`);
+    const locatorMemory = (() => { try { return JSON.parse(fs.readFileSync(memFile, "utf8")) as RunnerResult["locatorMemory"]; } catch { return undefined; } })();
     for (const step of plan.steps) {
       log(`running ${step.id} ${step.tool}…`);
-      const res = await executeStep({ step, cfg: o.config, scope: o.scope, runDir, repoDir: o.repoDir, isolation: o.isolation });
+      const run = step.tool === "playwright_browser" && locatorMemory ? { ...step, args: { ...step.args, locatorMemory } } : step;
+      const res = await executeStep({ step: run, cfg: o.config, scope: o.scope, runDir, repoDir: o.repoDir, isolation: o.isolation });
+      if (res.locatorMemory && Object.keys(res.locatorMemory).length) {
+        fs.mkdirSync(path.dirname(memFile), { recursive: true });
+        fs.writeFileSync(memFile, JSON.stringify({ ...locatorMemory, ...res.locatorMemory }, null, 2));
+      }
       log(`  ${step.tool}: ${res.error ? "ERROR " + res.error.split("\n")[0] : `${res.checks.length} checks, ${res.findings.length} findings`}`);
       results.push(res);
     }

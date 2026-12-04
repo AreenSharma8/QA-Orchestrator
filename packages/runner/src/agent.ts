@@ -1,4 +1,6 @@
 import type { ElementHandle, Page } from "playwright";
+import crypto from "node:crypto";
+import type { AgentAction, CachedDecision, DecisionCache } from "@qa/core/decisions.ts";
 import { COD, OTHER_PAYMENT, PAYMENT_FIELD, PLACE_ORDER, decide, type ProposedAction } from "@qa/core/policy.ts";
 export { PAYMENT_FIELD } from "@qa/core/policy.ts";
 import { guardText } from "@qa/core/guardrails.ts";
@@ -28,13 +30,15 @@ export function clickFulfils(instruction: string | undefined, desc: string): boo
 }
 export interface AgentStepLog { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }
 export interface AgentGoalResult { goal: AgentGoal; outcome: "done" | "pass" | "fail" | "unclear" | "gave_up" | "error" | "replaced"; reason: string; steps: AgentStepLog[]; evidenceIndex?: number }
-export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules"; aiCalls?: AiCall[] }
+export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; /** Steps answered from the decision cache (no model call). */ cacheHits?: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules"; aiCalls?: AiCall[] }
 /** A hint from the tester; images are screenshots they attached (base64). */
 export interface Hint { text: string; images?: ImageIn[] }
 export const hintOf = (h: string | Hint): Hint => (typeof h === "string" ? { text: h } : h);
 
 export interface Observation { url: string; title: string; text: string; elements: { i: number; desc: string; tag: string; type: string; href: string }[] }
 const MAX_STEPS = Number(process.env.QA_AGENT_MAX_STEPS ?? 8);
+/** Model calls one run may make (all goals together); past it the agent stops asking. */
+const MAX_AI_CALLS = () => Number(process.env.QA_AGENT_MAX_CALLS ?? 150);
 // Sized for small local models (Ollama defaults to a 4096-token context): elements, page text and a half-size screenshot.
 const EL_LIMIT = Number(process.env.QA_AGENT_ELEMENTS ?? 40), TEXT_LIMIT = 900;
 
@@ -162,7 +166,16 @@ export const ACTION_SCHEMA = {
     verdict: { type: "string", enum: ["pass", "fail", "unclear"] }, reason: { type: "string" },
   },
 };
-interface Action { type: string; index?: number; value?: string; path?: string; verdict?: "pass" | "fail" | "unclear"; reason: string }
+export type Action = AgentAction;
+export type { AgentAction, CachedDecision, DecisionCache } from "@qa/core/decisions.ts";
+export function decisionKey(goal: { kind: string; text: string }, obs: Observation, history: string[]): string {
+  return crypto.createHash("sha256").update(JSON.stringify({ g: `${goal.kind}|${goal.text}`, u: obs.url.replace(/#.*$/, ""), t: obs.title, x: obs.text, e: obs.elements.map((e) => e.desc), h: history })).digest("hex");
+}
+/** A simple in-memory DecisionCache (tests, CLI runs). */
+export function memoryDecisionCache(): DecisionCache & { size(): number } {
+  const m = new Map<string, CachedDecision>();
+  return { async get(k) { return m.get(k); }, async put(k, d) { m.set(k, d); }, async drop(k) { m.delete(k); }, size: () => m.size };
+}
 
 export interface AgentContext {
   page: Page; target: URL; onSite: (u: string) => boolean; credentials?: { username: string; password: string };
@@ -192,6 +205,8 @@ export interface AgentContext {
   /** The plan allows one Cash on Delivery test order: "Place order" may be clicked once Cash on Delivery was chosen. */
   allowCodOrder?: boolean;
   formsAsked?: Set<string>;
+  /** Remembered decisions for this workspace and site (see DecisionCache). */
+  decisions?: DecisionCache;
 }
 /** The last few tester hints go into every prompt. */
 const HINTS_IN_PROMPT = 5;
@@ -287,9 +302,17 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       }
     }
 
-    const t0 = Date.now(); let a: Action | undefined;
+    // Decision cache: an identical situation seen before (no tester hints in play) reuses that decision, no model call.
+    const cacheKey = c.decisions && !hints.length ? decisionKey(goal, obs, history) : undefined;
+    const cached = cacheKey ? await c.decisions!.get(cacheKey).catch(() => undefined) : undefined;
+    const fromCache = !!cached && (cached.action.index === undefined || obs.elements.find((e) => e.i === Number(cached.action.index))?.desc === cached.desc);
+    if (fromCache) {
+      c.report.cacheHits = (c.report.cacheHits ?? 0) + 1;
+      (c.report.aiCalls ??= []).push({ kind: `${goal.kind === "verify" ? "check" : "task"} step ${n} (from cache)`, ms: 0, images: 0, ok: true, at: new Date().toISOString(), cached: true, model: cached!.model });
+    } else if (c.report.calls >= MAX_AI_CALLS()) return { goal, outcome: "gave_up", reason: `the run's AI call budget (${MAX_AI_CALLS()}) is used up`, steps };
+    const t0 = Date.now(); let a: Action | undefined = fromCache ? cached!.action : undefined;
     // A hint that arrives while the model is still answering stops that call; the step is asked again with the hint.
-    for (let restart = 0; ; restart++) {
+    if (!a) for (let restart = 0; ; restart++) {
       const newImages = hints.flatMap((h, i) => (i >= imagesSent ? h.images ?? [] : [])).slice(-3); // tester screenshots not sent yet
       const shot = wantScreenshot({ kind: goal.kind, n, pageChanged, lastFailed, noElements: !obs.elements.length }) || newImages.length ? await smallShot(c.page) : undefined;
       const images: ImageIn[] = [...(shot ? [{ data: shot, type: "image/jpeg" }] : []), ...newImages];
@@ -325,8 +348,8 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     if (a.reason && !reason) c.report.dropped.push(`reason dropped by guardrails at step ${n} of "${goal.text}"`);
     const el = resolveElement(a, obs);
     lastFailed = false;
-    const reject = (why: string) => { invalid++; lastFailed = true; steps.push({ n, action: `${a.type}${a.index ? ` [${a.index}]` : ""}`, reason, ok: false, note: `rejected: ${why}; model sent ${scrubText(JSON.stringify(a), secretsOf(c))!.slice(0, 160)}`, ms }); c.step(`AI step ${n}: ${a.type} rejected (${why})`, "warn"); history.push(`${n}. ${a.type} -> rejected: ${why}`); };
-    const accept = (rawLabel: string, note?: string) => { const label = scrubText(rawLabel, secretsOf(c))!; invalid = 0; steps.push({ n, action: label, reason, ok: true, note, ms }); c.step(`AI step ${n}: ${label}${reason ? ` — ${reason}` : ""}`, "info"); history.push(`${n}. ${label}${note ? ` (${note})` : ""}`); };
+    const reject = (why: string) => { if (fromCache && cacheKey) void c.decisions!.drop(cacheKey).catch(() => {}); invalid++; lastFailed = true; steps.push({ n, action: `${a.type}${a.index ? ` [${a.index}]` : ""}`, reason, ok: false, note: `rejected: ${why}; model sent ${scrubText(JSON.stringify(a), secretsOf(c))!.slice(0, 160)}`, ms }); c.step(`AI step ${n}: ${a.type} rejected (${why})`, "warn"); history.push(`${n}. ${a.type} -> rejected: ${why}`); };
+    const accept = (rawLabel: string, note?: string) => { if (cacheKey && !fromCache && a!.type !== "give_up") void c.decisions!.put(cacheKey, { action: a!, desc: el?.desc, model: agentModel() }).catch(() => {}); const label = scrubText(rawLabel, secretsOf(c))!; invalid = 0; steps.push({ n, action: label, reason, ok: true, note, ms }); c.step(`AI step ${n}: ${label}${reason ? ` — ${reason}` : ""}`, "info"); history.push(`${n}. ${label}${note ? ` (${note})` : ""}`); };
     // Every action passes the action policy; its approvals come from the plan, never from the model.
     const policy = (p: ProposedAction) => decide(p, { onSite: c.onSite, approvals: c.allowCodOrder ? ["cod-order"] : [], codChosen });
 

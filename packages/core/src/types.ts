@@ -44,6 +44,8 @@ export interface RunnerResult {
   duration_ms: number;
   error?: string; // runner-level failure => environment_failure
   /** Where the step ran (Phase 3): tier, sandbox timings and what the egress proxy allowed or blocked. */
+  /** Self-healing locators: what each working selector's element looks like (playwright_browser), carried to the next run. */
+  locatorMemory?: Record<string, { role?: string; name?: string; label?: string; text?: string; testId?: string; placeholder?: string; tag?: string }>;
   sandbox?: { tier: "local" | "docker" | "microvm"; id: string; startMs: number; execMs: number; collectMs: number; stopMs: number; egress: { allowed: number; blocked: number; blockedHosts: string[] }; note?: string };
 }
 

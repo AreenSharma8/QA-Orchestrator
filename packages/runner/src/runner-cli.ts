@@ -14,7 +14,7 @@ const ctx = { runDir: job.runDir, repoDir: job.repoDir, scope: job.scope, baseUr
 
 async function main(): Promise<RunnerResult> {
   switch (tool) {
-    case "playwright_browser": return runPlaywright(job.cfg, ctx);
+    case "playwright_browser": return runPlaywright(job.cfg, ctx, { locatorMemory: job.args.locatorMemory as Record<string, import("./heal.ts").ElementMemory> | undefined });
     case "api_checks": return runApiChecks(job.cfg, ctx);
     case "static_scan": return runStatic(ctx);
     case "security_baseline": return runSecurityBaseline(job.cfg, ctx, { zap: !!job.args.zap });

@@ -4,34 +4,76 @@ import { redactText } from "@qa/core/redaction.ts";
 /**
  * Provider-neutral model client: any OpenAI-compatible Chat Completions API (Ollama, Gemini, OpenCode, OpenRouter...),
  * JSON-schema output, streaming, images, interruption and timing. Used by the run agent, the chat and the Jira analysis.
+ *
+ * Two tiers, both set in .env:
+ *   vision  QA_LLM_VISION_BASE_URL / _MODEL / _API_KEY / _REASONING_EFFORT, else the QA_LLM_* settings: calls with images
+ *   fast    QA_LLM_FAST_BASE_URL / _MODEL / _API_KEY / _REASONING_EFFORT (base URL and key default to the vision tier's):
+ *           text-only calls (most agent steps, planning, summaries, chat without screenshots)
+ * Without a fast model every call uses the vision tier, as before. A fast-tier call that fails or returns unusable
+ * output is asked again once on the vision tier, so a weaker fast model cannot stall a run.
  */
-/** One model call: what it was for, how long it took, how many images went with it. */
-export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean }
+export type Tier = "fast" | "vision";
+/** One model call: what it was for, how long it took, how many images went with it, which model answered. */
+export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean; model?: string; tier?: Tier; cached?: boolean; fallback?: boolean }
 /** Live status of a model call ("AI is thinking about step 3"), for the panel. */
 export type AiEvent = { state: "start"; label: string; at: string } | { state: "end"; label: string; at: string; ms: number; ok: boolean };
 export interface ImageIn { data: string; type: string }
-export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void }
+export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier }
 
-// ---------------- model call (OpenAI-compatible: Ollama, OpenCode, ...) ----------------
+// ---------------- configuration ----------------
+interface TierCfg { tier: Tier; base: string; model: string; key?: string; effort?: string }
+const env = (k: string) => process.env[k]?.trim() || undefined;
+function visionCfg(): TierCfg | undefined {
+  const base = env("QA_LLM_VISION_BASE_URL") ?? env("QA_LLM_BASE_URL"), model = env("QA_LLM_VISION_MODEL") ?? env("QA_LLM_MODEL");
+  if (!base || !model) return undefined;
+  return { tier: "vision", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_VISION_API_KEY") ?? env("QA_LLM_API_KEY"), effort: env("QA_LLM_VISION_REASONING_EFFORT") ?? env("QA_LLM_REASONING_EFFORT") };
+}
+function fastCfg(): TierCfg | undefined {
+  const v = visionCfg(), model = env("QA_LLM_FAST_MODEL");
+  if (!model) return undefined;
+  const base = env("QA_LLM_FAST_BASE_URL") ?? v?.base;
+  if (!base) return undefined;
+  return { tier: "fast", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_FAST_API_KEY") ?? (env("QA_LLM_FAST_BASE_URL") ? undefined : v?.key), effort: env("QA_LLM_FAST_REASONING_EFFORT") };
+}
+/** The models in use, for reports and the UI. */
+export function aiTiers(): { vision?: string; fast?: string } { return { vision: visionCfg()?.model, fast: fastCfg()?.model }; }
+function pick(images: number, forced?: Tier): TierCfg {
+  const v = visionCfg()!, f = fastCfg();
+  if (forced === "vision" || images > 0 || !f) return v;
+  return f;
+}
+
+// ---------------- model call (OpenAI-compatible: Ollama, OpenCode, Gemini ...) ----------------
 export class AgentUnavailable extends Error {}
+/** The vision (main) model when AI is on; undefined when it is off. */
 export function agentModel(): string | undefined {
   if (process.env.QA_WEB_AGENT === "0" || llmProvider() !== "openai-compatible") return undefined;
-  return process.env.QA_LLM_MODEL;
+  return visionCfg()?.model;
 }
 /** The in-flight call was stopped on purpose (a tester hint came in, or the user cancelled). */
 export class Interrupted extends Error {}
-const llmHeaders = () => ({ "content-type": "application/json", ...(process.env.QA_LLM_API_KEY ? { authorization: `Bearer ${process.env.QA_LLM_API_KEY}` } : {}) });
-const llmBase = () => process.env.QA_LLM_BASE_URL!.replace(/\/$/, "");
-const reasoning = () => (process.env.QA_LLM_REASONING_EFFORT ? { reasoning_effort: process.env.QA_LLM_REASONING_EFFORT } : {});
+const headers = (c: TierCfg) => ({ "content-type": "application/json", ...(c.key ? { authorization: `Bearer ${c.key}` } : {}) });
+const effort = (c: TierCfg) => (c.effort ? { reasoning_effort: c.effort } : {});
 /** User content with zero or more images (OpenAI format). */
 export const userContent = (text: string, images: ImageIn[]) => (images.length ? [{ type: "text", text }, ...images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.type};base64,${i.data}` } }))] : text);
 /** Waits on the model's call timeout and, if given, the caller's signal (which raises Interrupted). */
 function callSignal(signal?: AbortSignal) { const t = AbortSignal.timeout(llmTimeoutMs()); return signal ? AbortSignal.any([t, signal]) : t; }
+const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(u);
 
+/** A structured (JSON schema) answer. Images go to the vision tier; text-only calls to the fast tier when one is set. */
 export async function chatJson<T>(system: string, user: string, schema: object, image?: string | ImageIn[], imageType = "image/jpeg", opts: ChatOpts = {}): Promise<T> {
   const images: ImageIn[] = typeof image === "string" ? [{ data: image, type: imageType }] : image ?? [];
+  const first = pick(images.length, opts.tier);
+  try { return await callJson<T>(first, system, user, schema, images, opts, false); }
+  catch (e) {
+    if (e instanceof Interrupted || first.tier === "vision") throw e;
+    // The fast model failed (unreachable, HTTP error, unusable JSON): ask the vision model once instead.
+    return callJson<T>(pick(images.length, "vision"), system, user, schema, images, opts, true);
+  }
+}
+async function callJson<T>(c: TierCfg, system: string, user: string, schema: object, images: ImageIn[], opts: ChatOpts, fallback: boolean): Promise<T> {
   const body = {
-    model: process.env.QA_LLM_MODEL, temperature: 0, max_tokens: 500, ...reasoning(),
+    model: c.model, temperature: 0, max_tokens: 500, ...effort(c),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
     // The AI exit of central redaction: every registered run secret and known secret pattern is removed from the text.
     messages: [{ role: "system", content: redactText(system) }, { role: "user", content: userContent(redactText(user), images) }],
@@ -41,7 +83,7 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
   let ok = false;
   try {
     let r: Response;
-    try { r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
+    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
     catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
     if (!r.ok) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
     let j: { choices?: { message?: { content?: string } }[] };
@@ -51,23 +93,24 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
     return out;
   } finally {
     const ms = Date.now() - t0;
-    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(fallback ? { fallback: true } : {}), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
     opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
   }
 }
 
 /**
  * Streams a plain-text answer (chat replies). onDelta gets each piece as it arrives; returns the full text.
- * Raises Interrupted when the caller's signal stops it.
+ * Same tier rule: a reply about an attached screenshot uses the vision model, plain chat the fast one.
  */
 export async function chatStream(system: string, history: { role: "user" | "assistant"; content: string }[], user: string, images: ImageIn[], onDelta: (piece: string) => void, opts: ChatOpts & { maxTokens?: number } = {}): Promise<string> {
-  const body = { model: process.env.QA_LLM_MODEL, temperature: 0.2, max_tokens: opts.maxTokens ?? 700, stream: true, ...reasoning(),
+  const c = pick(images.length, opts.tier);
+  const body = { model: c.model, temperature: 0.2, max_tokens: opts.maxTokens ?? 700, stream: true, ...effort(c),
     messages: [{ role: "system", content: redactText(system) }, ...history.map((h) => ({ ...h, content: redactText(h.content) })), { role: "user", content: userContent(redactText(user), images) }] };
   const label = opts.kind ?? "chat reply", t0 = Date.now(); let ok = false, full = "";
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   try {
     let r: Response;
-    try { r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
+    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
     catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
     if (!r.ok || !r.body) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
     const dec = new TextDecoder(); let buf = "";
@@ -88,21 +131,28 @@ export async function chatStream(system: string, history: { role: "user" | "assi
     return full;
   } finally {
     const ms = Date.now() - t0;
-    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(opts.signal?.aborted ? { interrupted: true } : {}) });
     opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
   }
 }
 
 /**
- * Loads the model into memory ahead of the first real call (the first call otherwise pays ~20-30 s of loading).
- * Fire and forget at the start of a run, while the browser starts. Returns how long it took, or undefined.
+ * Loads local models into memory ahead of the first real call (a local model otherwise pays ~20-30 s of loading on its
+ * first call). Hosted models need no warm-up and are not called. Fire and forget at the start of a run.
+ * Returns how long the slowest warm-up took, or undefined when nothing was warmed.
  */
 export async function warmUp(): Promise<number | undefined> {
   if (!agentModel()) return undefined;
+  const tiers = [visionCfg(), fastCfg()].filter((c): c is TierCfg => !!c && isLocal(c.base));
+  const seen = new Set<string>(), todo = tiers.filter((c) => !seen.has(`${c.base}|${c.model}`) && seen.add(`${c.base}|${c.model}`));
+  if (!todo.length) return undefined;
   const t0 = Date.now();
-  try {
-    const r = await fetch(`${llmBase()}/chat/completions`, { method: "POST", headers: llmHeaders(), signal: callSignal(),
-      body: JSON.stringify({ model: process.env.QA_LLM_MODEL, max_tokens: 1, ...reasoning(), messages: [{ role: "user", content: "ok" }] }) });
-    await r.arrayBuffer(); return r.ok ? Date.now() - t0 : undefined;
-  } catch { return undefined; }
+  const res = await Promise.all(todo.map(async (c) => {
+    try {
+      const r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), signal: callSignal(),
+        body: JSON.stringify({ model: c.model, max_tokens: 1, ...effort(c), messages: [{ role: "user", content: "ok" }] }) });
+      await r.arrayBuffer(); return r.ok;
+    } catch { return false; }
+  }));
+  return res.some(Boolean) ? Date.now() - t0 : undefined;
 }

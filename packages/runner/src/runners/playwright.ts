@@ -8,6 +8,8 @@ import { evidenceDir, rel, slug, type RunnerCtx } from "./common.ts";
 import { PANEL_JS } from "./panel.ts";
 import { inspect } from "../discovery/inspect.ts";
 import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
+import { locate, type ElementMemory, type Healing } from "../heal.ts";
+import { agentModel, chatJson } from "../agent.ts";
 
 interface NetRow { method: string; url: string; status: number; ms: number; n?: number }
 interface Unit { console: string[]; pageErrors: string[]; bad: { url: string; status: number }[]; failed: string[]; rows: NetRow[]; blocked: string[] }
@@ -16,7 +18,15 @@ const shortUrl = (u: string) => { try { const x = new URL(u); return x.host + x.
 
 /** ONE browser window with ONE tab for the whole run. Viewport changes (desktop/tablet/mobile) are done by resizing that tab;
  *  sessions are reset between test cases by clearing cookies and storage. In watch mode it is the real Chrome with a tester panel. */
-export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<RunnerResult> {
+export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx, opts: { locatorMemory?: Record<string, ElementMemory> } = {}): Promise<RunnerResult> {
+  // Self-healing locators: what working selectors pointed at, from earlier runs (returned updated with the result).
+  const locatorMemory: Record<string, ElementMemory> = { ...opts.locatorMemory }, healings: Healing[] = [];
+  const healAi = agentModel() ? async (want: ElementMemory & { selector: string }, elements: string[]) => {
+    const r = await chatJson<{ index: number }>("You match a remembered page element to the current page. Answer with the index of the one element that is the same control, or -1 if none is.",
+      `Remembered element (selector "${want.selector}" no longer matches): ${JSON.stringify(want)}\nElements on the page now:\n${elements.join("\n")}`,
+      { type: "object", properties: { index: { type: "integer" } }, required: ["index"] }, undefined, undefined, { kind: "locator healing", tier: "fast" });
+    return r.index;
+  } : undefined;
   const t0 = Date.now();
   const dir = evidenceDir(ctx, "playwright");
   const watch = !!process.env.QA_HEADED;
@@ -251,6 +261,8 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       const flowTs = String(Date.now()); // one value per flow: sign-up and the later login type the same {{ts}} email
       const sub = (v: string) => v.replace(/\{\{ts\}\}/g, flowTs);
       const describe = (s: Step) => (s.action === "fillEnv" ? JSON.stringify({ action: "fillEnv", selector: s.selector, env: s.env }) : s.action === "ifUrlContains" ? JSON.stringify({ action: "ifUrlContains", contains: s.contains, then: `${s.then.length} step(s)` }) : JSON.stringify(s));
+      const find = (selector: string, frame: string | undefined, idx: number) =>
+        locate(page, frame ? page.frameLocator(frame) : page, selector, `${wf.name}, step ${idx}`, { memory: locatorMemory, ai: frame ? undefined : healAi, onHeal: (h) => healings.push(h) });
       const runSteps = async (list: Step[]): Promise<void> => {
         for (const s of list) {
           if (failure) return;
@@ -275,9 +287,9 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
                 await pageChecks(route, page.url(), rel(ctx, shotF), `${tag}-${slug(route)}`, " (logged in)", navMark);
               }
             }
-            else if (s.action === "fill") await (s.frame ? page.frameLocator(s.frame) : page).locator(s.selector).fill(sub(s.value), { timeout: 5000 });
+            else if (s.action === "fill") await (await find(s.selector, s.frame, idx)).fill(sub(s.value), { timeout: 5000 });
             else if (s.action === "click") {
-              const loc = (s.frame ? page.frameLocator(s.frame) : page).locator(s.selector).first();
+              const loc = await find(s.selector, s.frame, idx);
               if (!s.allowIrreversible) { const label = await loc.evaluate((e) => `${(e as HTMLElement).innerText ?? ""} ${e.getAttribute("value") ?? ""} ${e.getAttribute("aria-label") ?? ""}`, undefined, { timeout: 5000 }).catch(() => ""); if (isIrreversible(label)) throw new Error(`safety policy: refused to click "${label.trim()}" (irreversible action)`); }
               if (s.waitFor) { // wait for the slow API call this click triggers and record its status, timing and (non-secret) message
                 const limit = s.waitFor.timeoutMs ?? 30000, t1 = Date.now();
@@ -297,12 +309,12 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
               if (!/^QA_SECRET_[A-Z0-9_]+$/.test(s.env)) throw new Error(`env var ${s.env} not allowed (must match QA_SECRET_*)`);
               const v = process.env[s.env];
               if (v === undefined) throw new Error(`environment variable ${s.env} is not set`);
-              await (s.frame ? page.frameLocator(s.frame) : page).locator(s.selector).fill(sub(v), { timeout: 5000 });
+              await (await find(s.selector, s.frame, idx)).fill(sub(v), { timeout: 5000 });
             }
             else if (s.action === "wait") await page.waitForTimeout(Math.min(s.ms, 10000));
             else if (s.action === "expectUrlNot") { await page.waitForTimeout(1500); if (page.url().includes(s.contains)) failure = { step: idx, expected: `URL no longer contains "${s.contains}"`, actual: `still at ${new URL(page.url()).pathname}` }; }
             else if (s.action === "expectUrlContains") { await page.waitForTimeout(1500); if (!page.url().includes(s.contains)) failure = { step: idx, expected: `URL contains "${s.contains}"`, actual: `URL is ${new URL(page.url()).pathname}` }; }
-            else if (s.action === "expectVisible") { const ok = await page.locator(s.selector).first().isVisible({ timeout: 4000 }).catch(() => false); if (!ok) failure = { step: idx, expected: `${s.selector} is visible`, actual: "element not visible" }; }
+            else if (s.action === "expectVisible") { const ok = await (await find(s.selector, undefined, idx)).isVisible({ timeout: 4000 }).catch(() => false); if (!ok) failure = { step: idx, expected: `${s.selector} is visible`, actual: "element not visible" }; }
             else if (s.action === "expectCount") {
               const count = await page.locator(s.selector).count();
               observations.push({ tc: live.tc, unit: wf.name, text: `${count} element(s) match ${s.selector} (expected at least ${s.min})` });
@@ -353,7 +365,7 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
               else if (Math.abs(t.subtotal + (t.shipping ?? 0) - t.total) > 0.01) failure = { step: idx, expected: `total = subtotal + shipping = ${t.subtotal + (t.shipping ?? 0)}`, actual: `total shown: ${t.total}` };
             }
             else if (s.action === "expectText") {
-              const actual = (await page.textContent(s.selector, { timeout: 5000 }))?.trim() ?? "";
+              const actual = (await (await find(s.selector, undefined, idx)).textContent({ timeout: 5000 }))?.trim() ?? "";
               if (!actual.includes(s.text)) failure = { step: idx, expected: `${s.selector} contains "${s.text}"`, actual: `${s.selector} text was "${actual}"` };
             }
           } catch (e) { failure = { step: idx, expected: `step ${idx} (${s.action}) succeeds`, actual: scrub(String(e).split(String.fromCharCode(10))[0]) }; }
@@ -414,5 +426,10 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
   const rawPath = path.join(dir, "raw.json");
   fs.writeFileSync(rawPath, JSON.stringify(raw, null, 2));
   for (const f of findings) f.raw_output_ref = rel(ctx, rawPath);
-  return { tool: "playwright_browser", tool_version: `${watch ? "Google Chrome" : "chromium"} ${version} / playwright`, environment: "", checks, findings, raw_output_ref: rel(ctx, rawPath), limitations, duration_ms: Date.now() - t0 };
+  // Every healed locator is reported for a person to update the selector (Needs Review, severity info: no score penalty).
+  for (const h of healings) findings.push({ tool: "playwright_browser", test_name: `locator-healed:${h.selector}`, status: "failed", severity: "info", classification: "Needs Review", kind: "test_failure", category: "reliability",
+    summary: `Selector "${h.selector}" no longer matches; the step used ${h.found} instead (${h.strategy})`, expected: `"${h.selector}" matches the element`, actual: `healed by ${h.strategy}: ${h.found}`,
+    reproduction_steps: [h.where], location: { selector: h.selector } as RawFinding["location"], evidence_refs: [], confidence: h.strategy === "ai" ? 0.5 : 0.8, exception: `locator-healed ${h.strategy}` });
+  if (healings.length) limitations.push(`${healings.length} selector(s) no longer matched and were healed (see the locator-healed findings); update them in the config.`);
+  return { tool: "playwright_browser", tool_version: `${watch ? "Google Chrome" : "chromium"} ${version} / playwright`, environment: "", checks, findings, raw_output_ref: rel(ctx, rawPath), limitations, duration_ms: Date.now() - t0, locatorMemory };
 }

@@ -11,6 +11,7 @@ import { isAllowed } from "@qa/data/allowlist.ts";
 import { eventId, runEmitter, storeLiveEvent, pruneLiveEvents } from "@qa/data/live.ts";
 import { uploadRunEvidence, sweepEvidence } from "@qa/data/evidence.ts";
 import { forgetSecrets, registerSecrets } from "@qa/core/redaction.ts";
+import { aiCacheOn, dbDecisionCache, pruneDecisions } from "@qa/data/decisions.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
 import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
@@ -115,8 +116,8 @@ export function startJanitor() {
     const r = await sweepSandboxes();
     const n = r.containers.length + r.networks.length + r.volumes.length;
     if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
-    const events = await pruneLiveEvents(), ev = await sweepEvidence();
-    if (events || ev.objects) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s) removed`);
+    const events = await pruneLiveEvents(), ev = await sweepEvidence(), decisions = await pruneDecisions();
+    if (events || ev.objects || decisions) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s), ${decisions} cached AI decision(s) removed`);
   };
   void sweep().catch((e) => console.error("[janitor]", e));
   janitorTimer = setInterval(() => void sweep().catch((e) => console.error("[janitor]", e)), Number(process.env.QA_JANITOR_MIN ?? 10) * 60_000);
@@ -204,6 +205,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
           : { text: String(x.text ?? ""), images: (x.attachments ?? []).flatMap((id) => { if (!hintImages.has(id)) hintImages.set(id, loadImages(sid, [id])[0]); const im = hintImages.get(id); return im ? [im] : []; }) });
       },
       queuedAt: row.intake.queuedAt,
+      decisions: aiCacheOn() ? dbDecisionCache(row.workspace_id, run.project) : undefined, // the same situation on this site reuses the AI's decision
       askInputs: async (req) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: req.text, inputRequest: { id: req.id, fields: req.fields.map(({ key, label, type, required, options }) => ({ key, label, type, required, options })) } })]); bus.publish(sid, { type: "chat" }); },
       inputAnswer: async (id) => { const r = (await db().query("SELECT intake->'inputAnswers'->$2 AS a, (intake->'inputAnswers') ? $2 AS has FROM app_test_sessions WHERE id=$1", [sid, id])).rows[0]; return r?.has ? (r.a as Record<string, string> | null) : undefined; },
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
