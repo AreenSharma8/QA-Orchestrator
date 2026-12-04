@@ -42,7 +42,7 @@ export class FileStore implements Store {
   async close() {}
 }
 
-/** PostgreSQL + pgvector. Schema in db/schema.sql. Every query is scoped by project (tenant isolation). */
+/** PostgreSQL + pgvector. Schema in packages/data/migrations/0001_pipeline_store.sql. Every query is scoped by project (tenant isolation). */
 export class PgStore implements Store {
   pool: pg.Pool;
   constructor(url: string) { this.pool = new pg.Pool({ connectionString: url, max: 4 }); }
@@ -86,7 +86,7 @@ export { EMBED_DIM };
 export async function openStore(dataDir: string): Promise<Store> {
   if (process.env.DATABASE_URL) {
     const s = new PgStore(process.env.DATABASE_URL);
-    await s.init(fs.readFileSync(new URL("../../data/sql/schema.sql", import.meta.url), "utf8"));
+    await s.init(fs.readFileSync(new URL("../../data/migrations/0001_pipeline_store.sql", import.meta.url), "utf8"));
     return s;
   }
   return new FileStore(path.join(dataDir, "history"));

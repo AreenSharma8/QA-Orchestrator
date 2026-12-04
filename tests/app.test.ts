@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import { resetAppSchema } from "./db-reset.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -46,7 +47,7 @@ before(async () => {
   });
   process.env.OIDC_ISSUER = oidc.issuer; process.env.OIDC_CLIENT_ID = "qa-web"; process.env.OIDC_CLIENT_SECRET = "test-secret";
   mod = { db: await import("@qa/data/db.ts"), vault: await import("@qa/data/vault.ts"), oidc: await import("@qa/api/oidc.ts") };
-  await mod.db.db().query("DROP TABLE IF EXISTS app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
+  await resetAppSchema(mod.db.db());
   await mod.db.migrate();
   const { appRoutes } = await import("@qa/api/routes.ts");
   const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });
@@ -179,6 +180,14 @@ test("intake: probe -> targeted questions -> answers (credentials into vault) ->
   const partial = await member.post(`/sessions/${id}/answers`, { answers: { flows: ["public", "auth", "journey"] } });
   assert.equal(partial.json.state, "clarifying");
   assert.match(partial.json.messages.at(-1).body.text, /^Still needed/);
+  // Scope allowlist: a member cannot add a new site by confirming; an admin confirms it first (Settings → Allowed sites).
+  const denied = await member.post(`/sessions/${id}/answers`, { answers: { authorized: true } });
+  assert.equal(denied.status, 403); assert.match(denied.json.error, /not on this workspace's list of allowed sites/);
+  assert.equal((await member.post("/settings/domains", { host: siteUrl, confirm: true })).status, 403, "members cannot add sites");
+  const admin = new Client(); await admin.post("/auth/login", { email: "admin@example.com", password: "Admin-pass-2026" });
+  assert.equal((await admin.post("/settings/domains", { host: siteUrl })).status, 400, "adding needs the ownership confirmation");
+  const added = await admin.post("/settings/domains", { host: siteUrl, confirm: true });
+  assert.equal(added.status, 201); assert.ok(added.json.domains.some((d: { host: string }) => d.host === new URL(siteUrl).hostname));
   const done = await member.post(`/sessions/${id}/answers`, { answers: {
     authorized: true, placeOrder: "no", expected: "Cart total adds shipping once",
     credentials: { mode: "new", label: "testshop", username: "qa.user@example.com", password: "Intake-Pass-77" } } });

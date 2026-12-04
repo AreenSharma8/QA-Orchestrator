@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import { resetAppSchema } from "./db-reset.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -41,7 +42,7 @@ before(async () => {
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-jira-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot;
   jira = await startMockJira(0, { email: "bot@example.test", token: "jira-secret-123" });
   mods = { db: await import("@qa/data/db.ts") };
-  await mods.db.db().query("DROP TABLE IF EXISTS app_drafts, app_settings, app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
+  await resetAppSchema(mods.db.db());
   await mods.db.migrate();
   const { appRoutes } = await import("@qa/api/routes.ts");
   const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });

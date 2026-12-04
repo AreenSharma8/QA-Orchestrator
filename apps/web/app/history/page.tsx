@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, type PerfReply, type PerfRun, type SessionRow } from "@/lib/api";
+import { api, type DeadRun, type PerfReply, type PerfRun, type SessionRow } from "@/lib/api";
 import { fmtMs } from "@/lib/format";
 import { PasswordGate, StateBadge, TopBar, useMe } from "@/components/shell";
 
@@ -12,10 +12,14 @@ export default function History() {
   const { me } = useMe();
   const [rows, setRows] = useState<SessionRow[]>();
   const [perf, setPerf] = useState<{ runs: PerfRun[]; replies: PerfReply[] }>();
+  const [dead, setDead] = useState<DeadRun[]>(); const [retryErr, setRetryErr] = useState<string>();
+  const loadDead = () => api<DeadRun[]>("/runs/dead").then(setDead).catch(() => setDead([]));
+  const retry = async (id: string) => { setRetryErr(undefined); try { await api(`/runs/${id}/retry`, { method: "POST" }); await loadDead(); api<SessionRow[]>("/sessions").then(setRows).catch(() => {}); } catch (e) { setRetryErr((e as Error).message); } };
   useEffect(() => {
     if (!me) return;
     api<SessionRow[]>("/sessions").then(setRows).catch(() => setRows([]));
     api<{ runs: PerfRun[]; replies: PerfReply[] }>("/performance").then(setPerf).catch(() => setPerf({ runs: [], replies: [] }));
+    void loadDead();
   }, [me]);
   const answered = perf?.replies.filter((r) => r.timing?.totalMs !== undefined && !r.error) ?? [];
   return (
@@ -48,6 +52,33 @@ export default function History() {
               </table>
             </div>
           </section>
+
+          {dead && dead.some((d) => !d.retried) && (
+            <section>
+              <h2 className="mb-1 text-lg font-semibold text-slate-100">Failed and interrupted runs</h2>
+              <p className="mb-4 text-sm text-slate-400">Runs that ended without a result: the browser or a service failed after every retry, or the worker stopped while running them. Retry runs the same plan again.</p>
+              {retryErr && <p role="alert" className="mb-3 rounded-sm border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{retryErr}</p>}
+              <div className="card overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-line bg-ink/60 text-left text-xs uppercase tracking-wide text-slate-400">
+                    <tr><th className="px-4 py-2">Target</th><th className="px-4 py-2">Ended as</th><th className="px-4 py-2">Reason</th><th className="px-4 py-2">Attempts</th><th className="px-4 py-2">When</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    {dead.filter((d) => !d.retried).map((d) => (
+                      <tr key={d.id} className="border-b border-line/60 last:border-0 hover:bg-ink/40">
+                        <td className="px-4 py-2 font-mono text-xs text-slate-200">{host(d.target_url)}</td>
+                        <td className="px-4 py-2"><span className={`badge ${d.state === "interrupted" ? "bg-amber-500/20 text-amber-300" : "bg-crimson/20 text-red-300"}`}>{d.state}</span></td>
+                        <td className="max-w-md truncate px-4 py-2 text-slate-400" title={d.error ?? ""}>{d.error ?? "—"}</td>
+                        <td className="px-4 py-2 text-slate-400">{d.attempt} / {d.max_attempts}</td>
+                        <td className="px-4 py-2 text-slate-400">{d.finished_at ? new Date(d.finished_at).toLocaleString() : "—"}</td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right"><Link className="mr-3 text-slate-400 hover:text-slate-200" href={`/?s=${d.session_id}`}>Open</Link><button className="text-blue-400 hover:text-blue-300" onClick={() => void retry(d.id)}>Retry</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           <section>
             <h2 className="mb-1 text-lg font-semibold text-slate-100">Execution history</h2>

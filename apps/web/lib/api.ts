@@ -43,7 +43,11 @@ export async function uploadImage(sid: string, file: Blob, name: string): Promis
   if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `upload failed (HTTP ${res.status})`);
   return data as Attachment;
 }
-export interface TestSession { id: string; target_url: string; state: SessionState; intake: { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }; run: RunSummary | null; messages: Message[] }
+/** The run record behind a session's latest run (state machine: queued, running, retrying, passed, failed, cancelled, interrupted). */
+export interface RunRecord { id: string; state: "queued" | "running" | "retrying" | "passed" | "failed" | "cancelled" | "interrupted"; outcome: string | null; attempt: number; maxAttempts: number; error: string | null; errorKind: string | null; retryOf: string | null; createdAt: string; finishedAt: string | null }
+/** A run that ended without a result, as listed for retry. */
+export interface DeadRun { id: string; session_id: string; target_url: string; state: "failed" | "interrupted"; attempt: number; max_attempts: number; error: string | null; error_kind: string | null; finished_at: string | null; retried: number }
+export interface TestSession { id: string; target_url: string; state: SessionState; intake: { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan }; run: RunSummary | null; latestRun?: RunRecord | null; messages: Message[] }
 export interface NetEntry { id: number; method: string; url: string; status: number; type: string; ms: number; failure?: string; startedAt: string; requestHeaders?: Record<string, string>; requestBody?: string; responseHeaders?: Record<string, string>; responseBody?: string; mime?: string }
 export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; consoleShot?: string; networkShot?: string; highlighted?: boolean; requestId?: number; source?: "rules" | "ai" }
 export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }

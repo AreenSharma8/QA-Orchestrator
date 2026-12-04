@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import { resetAppSchema } from "./db-reset.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -41,7 +42,7 @@ before(async () => {
   llm = await startMockAgentLlm();
   process.env.QA_LLM_BASE_URL = llm.url; process.env.QA_LLM_MODEL = "mock-vision";
   mods = { db: await import("@qa/data/db.ts"), jobs: await import("@qa/worker/jobs.ts"), bus: await import("@qa/data/bus.ts") };
-  await mods.db.db().query("DROP TABLE IF EXISTS app_settings, app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
+  await resetAppSchema(mods.db.db());
   await mods.db.migrate();
   const { appRoutes } = await import("@qa/api/routes.ts");
   const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });
@@ -220,7 +221,8 @@ test("messages during a run take over: the AI carries them out first and skips i
   assert.equal(a.json.state, "ready", JSON.stringify(a.json.messages?.at(-1)));
   await call("POST", `/sessions/${s.json.id}/start`);
   const m = await call("POST", `/sessions/${s.json.id}/messages`, { text: "Open the Blue shirt product page" });
-  assert.match(m.json.messages.at(-1).body.text, /follows this/);
+  // The worker's own notes ("Run started ...") may land after the AI's acknowledgement: look at the latest few.
+  assert.ok(m.json.messages.slice(-3).some((x: any) => /follows this/.test(x.body.text)), JSON.stringify(m.json.messages.slice(-3).map((x: any) => x.body.text)));
   let r: any;
   for (let i = 0; i < 240; i++) { r = (await call("GET", `/sessions/${s.json.id}`)).json; if (!["queued", "running"].includes(r.state)) break; await new Promise((res) => setTimeout(res, 1000)); }
   const steps = stepTexts(r);

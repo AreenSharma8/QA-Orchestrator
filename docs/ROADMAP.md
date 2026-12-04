@@ -41,6 +41,9 @@ The plan agreed on 4 December 2026, adapted to this codebase. Each phase ends wi
 5. **Action policy** module: every action is `read`, `safe`, `risky` (needs an approval token, e.g. a Cash on Delivery order) or `blocked` (pay, delete, log out, leave scope). The agent cannot bypass it.
 6. **Scope allowlist**: registered, owner-confirmed domains; ZAP and hosted runs only against them.
 
+**Phase 2 status: done.** Migrations (`packages/data/migrations`, runner in `packages/data/src/db.ts`); run records, the state machine (`packages/core/src/runstate.ts`) and the event log (`packages/data/src/runstore.ts`); retries with backoff for retryable errors only, heartbeats, stalled-run recovery ending as `interrupted`, the dead-letter list with Retry, per-site concurrency and priorities (`apps/worker/src/jobs.ts`, `packages/data/src/runs.ts`); the action policy (`packages/core/src/policy.ts`, used by the agent and the fixed steps); the scope allowlist (`packages/data/src/allowlist.ts`, Settings → Allowed sites). Tests: `tests/runs.test.ts`.
+Data model note: the tables written today are added now (runs, run events, steps, defects, allowed sites). Flow-catalog versions, regressions and browser/OS matrix results get their tables in the phases that produce them (6 and 7), so their shape follows real data instead of guesses. PR and scheduled runs already have their queue priority (`kind`); Phase 8 starts creating them.
+
 ### Phase 3: Isolation
 1. `Runner` interface (`start`, `exec`, `collectEvidence`, `stop`); the job system only talks to it.
 2. `DockerRunner`: non-root, read-only root filesystem, dropped capabilities, seccomp, CPU/memory/PID/time limits, no Docker socket or host mounts, a fresh network and profile per run.

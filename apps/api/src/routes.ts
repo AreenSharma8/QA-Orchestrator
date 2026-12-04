@@ -3,6 +3,8 @@ import * as A from "./auth.ts";
 import { ssoCallback, ssoEnabled, ssoLabel, ssoStartUrl } from "./oidc.ts";
 import { deleteSecret, listVault, putSecret } from "@qa/data/vault.ts";
 import * as I from "./intake.ts";
+import * as R from "@qa/data/runstore.ts";
+import * as S from "@qa/data/allowlist.ts";
 import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
@@ -174,6 +176,14 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   });
   r.post("/sessions/:id/start", auth(), async (req) => I.start(req.user!, req.params.id));
   r.post("/sessions/:id/cancel", auth(), async (req) => I.cancel(req.user!, req.params.id));
+  // ---------- runs: history per session, the dead-letter list (failed / interrupted) and retry ----------
+  r.get("/sessions/:id/runs", auth(), async (req) => {
+    await I.getSession(req.user!, req.params.id); // workspace check
+    const runs = await R.runsOf(req.params.id);
+    return Promise.all(runs.map(async (x) => ({ ...x, events: await R.eventsOf(x.id) })));
+  });
+  r.get("/runs/dead", auth(), async (req) => R.deadRuns(req.user!.workspaceId));
+  r.post("/runs/:id/retry", auth(), async (req) => I.retry(req.user!, req.params.id));
 
   // ---------- live run: stream, network log, HAR, screenshots ----------
   const runDir = async (req: Req) => { await I.getSession(req.user!, req.params.id); return path.join(runsDir(), req.params.id); }; // getSession enforces the workspace
@@ -243,6 +253,15 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     await audit(req.user!.workspaceId, req.user!.id, "settings.browser", { profile: name });
     return { profile: name };
   });
+
+  // ---------- allowed sites (scope allowlist) ----------
+  r.get("/settings/domains", auth(), async (req) => S.listDomains(req.user!.workspaceId));
+  r.post("/settings/domains", { ...auth("admin"), ...body({ host: TEXT, confirm: { type: "boolean" } }) }, async (req, reply) => {
+    if (req.body?.confirm !== true) throw bad("confirm that you own this site or have the owner's written permission to test it");
+    const added = await S.confirmDomain(req.user!, str(req.body?.host, 300), "settings");
+    return status(reply, added ? 201 : 200, { added, domains: await S.listDomains(req.user!.workspaceId) });
+  });
+  r.delete("/settings/domains/:host", auth("admin"), async (req) => { await S.removeDomain(req.user!, req.params.host); return S.listDomains(req.user!.workspaceId); });
 
   // ---------- audit (admins) ----------
   r.get("/audit", auth("admin"), async (req) =>

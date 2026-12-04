@@ -289,6 +289,12 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           )}
           {(session.state === "queued" || session.state === "running") && <button className="btn-danger w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/cancel`, { method: "POST" }))}>Cancel run</button>}
           {session.state === "ready" && <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/start`, { method: "POST" }))}>Start run</button>}
+          {session.state === "failed" && session.latestRun && ["failed", "interrupted"].includes(session.latestRun.state) && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-slate-400">The run {session.latestRun.state === "interrupted" ? "was interrupted" : "failed"}{session.latestRun.error ? `: ${session.latestRun.error}` : "."}{session.latestRun.attempt > 1 ? ` (${session.latestRun.attempt} attempts)` : ""}</p>
+              <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/runs/${session.latestRun!.id}/retry`, { method: "POST" }))}>Retry run</button>
+            </div>
+          )}
           {err && <p role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />
         </div>

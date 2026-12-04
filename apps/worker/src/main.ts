@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { startWorker, stopJobs } from "./jobs.ts";
+import { recoverRuns, startWorker, stopJobs } from "./jobs.ts";
 
 /**
  * Worker entry point: `npm run worker`, or started by the API as a child process. Takes queued runs from Redis
@@ -8,9 +8,12 @@ import { startWorker, stopJobs } from "./jobs.ts";
 try { if (fs.existsSync(".env")) process.loadEnvFile(".env"); } catch (e) { console.error("warning: could not read .env:", (e as Error).message); }
 if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
   if (process.argv[1]?.replace(/\\/g, "/").endsWith("apps/worker/src/main.ts")) { console.error("qa worker needs REDIS_URL and DATABASE_URL"); process.exit(1); }
+  // Loaded into the API process (no Redis): the in-memory queue starts empty, so pick up runs the last process left behind.
+  if (process.env.DATABASE_URL) await recoverRuns({ startup: true }).catch((e) => console.error("[recover]", e));
 } else {
   startWorker();
-  console.log(`qa worker: taking runs from the queue (concurrency ${process.env.QA_WEB_CONCURRENCY ?? 1})`);
+  await recoverRuns({ startup: true }).catch((e) => console.error("[recover]", e));
+  console.log(`qa worker: taking runs from the queue (concurrency ${process.env.QA_WEB_CONCURRENCY ?? 1}, ${process.env.QA_PROJECT_CONCURRENCY ?? 1} per site)`);
   const stop = async () => { await stopJobs().catch(() => {}); process.exit(0); };
   process.on("SIGTERM", () => void stop()); process.on("SIGINT", () => void stop());
 }

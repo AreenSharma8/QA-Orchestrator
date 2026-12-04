@@ -1,5 +1,6 @@
 import type { ElementHandle, Page } from "playwright";
-import { isIrreversible } from "./discovery/discover.ts";
+import { COD, OTHER_PAYMENT, PAYMENT_FIELD, PLACE_ORDER, decide, type ProposedAction } from "@qa/core/policy.ts";
+export { PAYMENT_FIELD } from "@qa/core/policy.ts";
 import { guardText } from "@qa/core/guardrails.ts";
 import { AgentUnavailable, agentModel, Interrupted, userContent, chatJson, chatStream, warmUp, type AiCall, type AiEvent, type ImageIn, type ChatOpts } from "@qa/ai/client.ts";
 export { AgentUnavailable, agentModel, Interrupted, userContent, chatJson, chatStream, warmUp, type AiCall, type AiEvent, type ImageIn, type ChatOpts } from "@qa/ai/client.ts";
@@ -102,10 +103,6 @@ const elementAt = (page: Page, i: number) => page.locator(`[data-qa-i="${i}"]`).
 
 /** An empty field on the page that the tester can give a value for. key is stable for the request ("f<i>"). */
 export interface FormField { key: string; i: number; label: string; type: string; required: boolean; options?: string[] }
-/** Payment fields are never filled by the agent, whoever supplies the value. */
-/** Fields a task rarely means (reviews, coupons, newsletters): asked about only when the task mentions them. */
-const PLACE_ORDER = /place\s*(the\s*|your\s*)?order|confirm\s*(the\s*)?order|complete\s*(the\s*)?(order|purchase)/i;
-const COD = /cash\s*on\s*delivery|\bcod\b|pay\s*on\s*delivery/i, OTHER_PAYMENT = /stripe|razorpay|paypal|card|upi|net\s*banking|wallet/i;
 /** Selects the page's Cash on Delivery payment option (a radio button, or a clickable "Cash on Delivery" text). */
 async function chooseCod(page: Page): Promise<boolean> {
   const radio = page.locator("input[type=radio][value*=cod i], input[type=radio][id*=cod i], input[type=radio][name*=payment i][value*=cash i]").first();
@@ -116,8 +113,8 @@ async function chooseCod(page: Page): Promise<boolean> {
   await page.waitForTimeout(400);
   return ok;
 }
+/** Fields a task rarely means (reviews, coupons, newsletters): asked about only when the task mentions them. */
 export const OPTIONAL_FIELD = /review|comment|feedback|rating|newsletter|subscri|coupon|promo|voucher|gift|referr|message/i;
-export const PAYMENT_FIELD = /card|cc-?(num|csc|exp)|cvv|cvc|security code|expir|upi|vpa|iban|routing|account.?number|ifsc|sort.?code/i;
 /**
  * The empty, editable fields among the listed elements (call after observe): text-like inputs, text areas and
  * selects. Not asked for: passwords (the vault supplies them), search boxes, check boxes and the like, payment fields,
@@ -330,6 +327,8 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     lastFailed = false;
     const reject = (why: string) => { invalid++; lastFailed = true; steps.push({ n, action: `${a.type}${a.index ? ` [${a.index}]` : ""}`, reason, ok: false, note: `rejected: ${why}; model sent ${scrubText(JSON.stringify(a), secretsOf(c))!.slice(0, 160)}`, ms }); c.step(`AI step ${n}: ${a.type} rejected (${why})`, "warn"); history.push(`${n}. ${a.type} -> rejected: ${why}`); };
     const accept = (rawLabel: string, note?: string) => { const label = scrubText(rawLabel, secretsOf(c))!; invalid = 0; steps.push({ n, action: label, reason, ok: true, note, ms }); c.step(`AI step ${n}: ${label}${reason ? ` — ${reason}` : ""}`, "info"); history.push(`${n}. ${label}${note ? ` (${note})` : ""}`); };
+    // Every action passes the action policy; its approvals come from the plan, never from the model.
+    const policy = (p: ProposedAction) => decide(p, { onSite: c.onSite, approvals: c.allowCodOrder ? ["cod-order"] : [], codChosen });
 
     if (a.type === "give_up") {
       accept("give up");
@@ -356,12 +355,9 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         c.step("Chose Cash on Delivery before placing the order", "info");
         history.push(`${n}. (the runner chose Cash on Delivery)`);
       }
-      if (!el) reject(`no such element: put the element number from the list in "index"`);
-      else if (/\b(log\s*out|sign\s*out)\b/i.test(el.desc)) reject("logging out would end the test account's session for the rest of the run");
-      else if (PLACE_ORDER.test(el.desc) && !c.allowCodOrder) reject("placing orders is off for this run (after it ends, type \"rerun and place the order\" in the chat to allow a Cash on Delivery test order)");
-      else if (PLACE_ORDER.test(el.desc) && !codChosen) reject("there is no Cash on Delivery option on this page, and an order may only be placed with Cash on Delivery");
-      else if (isIrreversible(el.desc) && !(PLACE_ORDER.test(el.desc) && c.allowCodOrder && codChosen)) reject("looks irreversible");
-      else if (el.href && !/^(javascript:|#)/.test(el.href) && !c.onSite(el.href)) reject("link leaves the site");
+      const verdict = el ? policy({ type: "click", desc: el.desc, href: el.href }) : undefined;
+      if (!el || !verdict) reject(`no such element: put the element number from the list in "index"`);
+      else if (!verdict.allowed) reject(verdict.reason!);
       else {
         const loc = elementAt(c.page, el.i);
         const h = await loc.elementHandle().catch(() => null); c.lastTarget(h);
@@ -376,6 +372,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       const v = String(a.value ?? "");
       if (!el) reject(`no such element: put the field number from the list in "index"`);
       else if (!["input", "textarea"].includes(el.tag)) reject("not a text field");
+      else if (!policy({ type: "fill", desc: el.desc, fieldType: el.type }).allowed) reject(policy({ type: "fill", desc: el.desc, fieldType: el.type }).reason!);
       else if ("error" in resolveFill(v, el.type, c)) reject((resolveFill(v, el.type, c) as { error: string }).error);
       else {
         const real = (resolveFill(v, el.type, c) as { value: string }).value;
@@ -396,7 +393,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       await c.page.waitForTimeout(400); accept(`scroll ${a.value === "up" ? "up" : "down"}`);
     } else if (a.type === "goto") {
       let u: URL | undefined; try { u = new URL(String(a.path ?? ""), c.target); } catch { u = undefined; }
-      if (!u || !c.onSite(u.toString())) reject("goto must stay on the site");
+      if (!u || !policy({ type: "goto", url: u.toString() }).allowed) reject("goto must stay on the site");
       else { await c.page.goto(u.toString(), { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {}); await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); accept(`goto ${u.pathname}`); }
     } else reject("unknown action");
     if (invalid >= 2 && !(await getHelp("my last actions were rejected by the guardrails"))) return { goal, outcome: "error", reason: "the model kept proposing actions that are not allowed", steps };

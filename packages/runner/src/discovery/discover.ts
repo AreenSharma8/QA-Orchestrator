@@ -9,8 +9,9 @@ import { classifyForm, fieldRole, normPath, pathPattern, purposeOf, slugOf, stru
 import type { ApiCall, AuthInfo, ClickableInfo, FieldInfo, FormInfo, Inventory, Observation, PageInfo, ShopFlow } from "@qa/core/catalog/types.ts";
 
 /** Buttons the explorer must never press: orders, payments, purchases, account deletion. */
-export const IRREVERSIBLE = /\b(place\s*(the\s*)?order|pay(\s*now)?|buy\s*now|confirm\s*(order|payment|purchase)|complete\s*(purchase|order|payment)|checkout\s*now|delete\s*account|deactivate)\b/i;
-export const isIrreversible = (text: string) => IRREVERSIBLE.test(text);
+/** The action policy (packages/core/src/policy.ts) is the one place that decides what is irreversible. */
+import { isIrreversible } from "@qa/core/policy.ts";
+export { IRREVERSIBLE, isIrreversible } from "@qa/core/policy.ts";
 // esbuild/tsx may wrap named functions with __name(); give the page a no-op so serialized helpers run.
 export const NAME_SHIM = "window.__name = window.__name || function (f) { return f; };";
 

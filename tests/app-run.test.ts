@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import { resetAppSchema } from "./db-reset.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -49,7 +50,7 @@ before(async () => {
   process.env.QA_WEB_RUNS_DIR = outRoot;
   process.env.QA_WEB_QUEUE = `qa-web-runs-test-${process.pid}`; // never shared with a running dev worker
   mods = { db: await import("@qa/data/db.ts"), jobs: await import("@qa/worker/jobs.ts"), bus: await import("@qa/data/bus.ts") };
-  await mods.db.db().query("DROP TABLE IF EXISTS app_settings, app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
+  await resetAppSchema(mods.db.db());
   await mods.db.migrate();
   if (process.env.REDIS_URL) { const { Queue } = await import("bullmq"); const q = new Queue(process.env.QA_WEB_QUEUE!, { connection: { host: new URL(process.env.REDIS_URL).hostname, port: Number(new URL(process.env.REDIS_URL).port || 6379) } }); await q.obliterate({ force: true }); await q.close(); }
   mods.jobs.startWorker();

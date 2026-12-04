@@ -123,6 +123,37 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+interface ScopeDomain { host: string; confirmed_by_email: string | null; confirmed_at: string; source: string }
+/** The sites this workspace may test (scope allowlist). Owners and admins add or remove them; runs only start against these. */
+function AllowedSites({ canEdit }: { canEdit: boolean }) {
+  const [rows, setRows] = useState<ScopeDomain[]>(); const [host, setHost] = useState(""); const [ok, setOk] = useState(false); const [err, setErr] = useState("");
+  const load = useCallback(() => { api<ScopeDomain[]>("/settings/domains").then(setRows).catch((e) => setErr(e.message)); }, []);
+  useEffect(() => { load(); }, [load]);
+  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { const r = await api<{ domains: ScopeDomain[] }>("/settings/domains", { body: { host, confirm: ok } }); setRows(r.domains); setHost(""); setOk(false); } catch (x) { setErr((x as Error).message); } }
+  async function del(h: string) { if (!confirm(`Remove ${h}? Queued runs against it will not start.`)) return; setErr(""); try { setRows(await api<ScopeDomain[]>(`/settings/domains/${encodeURIComponent(h)}`, { method: "DELETE" })); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section title="Allowed sites" desc="Runs, including the OWASP ZAP security scan, only start against these sites. A site is added when an owner or admin confirms they own it or have the owner's written permission, here or in a session's first question.">
+      <ul className="mb-3 divide-y divide-line/60 rounded-md border border-line">
+        {rows?.map((d) => (
+          <li key={d.host} className="flex items-center gap-3 px-3 py-2 text-sm">
+            <span className="font-mono text-slate-200">{d.host}</span>
+            <span className="text-xs text-slate-500">confirmed {d.confirmed_by_email ? `by ${d.confirmed_by_email} ` : ""}on {new Date(d.confirmed_at).toLocaleDateString()}{d.source === "backfill" ? " (from an earlier session)" : d.source === "intake" ? " (in a session)" : ""}</span>
+            {canEdit && <button className="ml-auto text-xs text-slate-400 hover:text-red-300" onClick={() => del(d.host)}>Remove</button>}
+          </li>
+        ))}
+        {rows && !rows.length && <li className="px-3 py-3 text-sm text-slate-500">No sites yet. The first owner or admin to confirm a site in a session adds it here.</li>}
+      </ul>
+      {canEdit && (
+        <form onSubmit={add} className="space-y-2">
+          <div className="flex gap-2"><input className="input" placeholder="shop.example.com" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Site host name" /><button className="btn-primary shrink-0" disabled={!host.trim() || !ok}>Add site</button></div>
+          <label className="flex items-center gap-2 text-xs text-slate-400"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I own this site or have the owner's written permission to test it.</label>
+        </form>
+      )}
+      <Err m={err} />
+    </Section>
+  );
+}
+
 interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean; environmentName?: string }
 function Jira({ canEdit }: { canEdit: boolean }) {
   const [v, setV] = useState<JiraView>(); const [f, setF] = useState({ baseUrl: "", email: "", token: "", projectKey: "", issueType: "Bug", labels: "qa-orchestrator", environmentName: "" });
@@ -173,6 +204,7 @@ export default function Settings() {
             <h1 className="text-lg font-semibold text-slate-100">Settings &amp; vault</h1>
             <Vault />
             {me && <Members myRole={me.user.role} myId={me.user.id} />}
+            {me && <AllowedSites canEdit={me.user.role !== "member"} />}
             {me && <BrowserProfile canEdit={me.user.role !== "member"} />}
             {me && <Jira canEdit={me.user.role !== "member"} />}
             {me && <Account sso={me.user.sso} />}

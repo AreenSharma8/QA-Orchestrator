@@ -17,7 +17,7 @@ An AI-assisted QA (quality assurance) tool that tests a website the way a tester
 |---|---|
 | **TypeScript** (strict, ES2022, ESM) | All of the orchestrator (API, worker, runners, AI agent) and the web app |
 | **TSX / React (JSX)** | Web app pages and components |
-| **SQL** (PostgreSQL) | `db/schema.sql` (CLI store), `db/app.sql` (web app) |
+| **SQL** (PostgreSQL) | Numbered migrations in `packages/data/migrations/` (`0001_pipeline_store` … `0004_scope_allowlist`) |
 | **Python** | `ai/agent.py`: provider-agnostic LLM planner/summarizer for the CLI pipeline |
 | **CSS** (Tailwind utility classes + a small `globals.css`) | Web app styling |
 | **HTML** | Report templates (HTML rendered to PDF), DevTools-style evidence panels |
@@ -78,9 +78,9 @@ Main API areas: auth (password, SSO, bootstrap), workspaces and members (roles o
 | Technology | Version | Use |
 |---|---|---|
 | **Redis** | 7 (alpine, Docker) | Queue store and pub/sub bus |
-| **BullMQ** | 6.7.12 | Run queue: retries for infrastructure failures, hard time limit, one run at a time |
+| **BullMQ** | 6.7.12 | Delivers run ids (job id = run id): priorities (interactive > PR > scheduled), exponential retry backoff, stalled-job recovery, delayed re-delivery while a site is busy |
 | **ioredis** | 5.11 | Redis client (pub/sub bus for live events) |
-| In-memory fallback | — | Queue and bus work without Redis for tests and quick local use |
+| In-memory fallback | — | Queue (same priorities and retry delays) and bus work without Redis for tests and quick local use |
 
 ### 4.4 Database
 | Technology | Version | Use |
@@ -89,7 +89,11 @@ Main API areas: auth (password, SSO, bootstrap), workspaces and members (roles o
 | **pgvector** | — | `vector(128)` embeddings with an HNSW index for "seen this defect before" matching (CLI store) |
 | **node-postgres (`pg`)** | 8.23 | Database client, connection pool |
 
-Tables: `app_users`, `app_workspaces`, `app_memberships`, `app_auth_sessions`, `app_oidc_states`, `app_vault`, `app_test_sessions`, `app_messages`, `app_audit`, `app_settings`, `app_drafts` (web app); `runs`, `findings`, `test_catalogs` (CLI pipeline). Tests use a separate database (`qa_test`), never the development one (`qa`).
+Tables: `app_users`, `app_workspaces`, `app_memberships`, `app_auth_sessions`, `app_oidc_states`, `app_vault`, `app_test_sessions`, `app_messages`, `app_audit`, `app_settings`, `app_drafts`, `app_runs`, `app_run_events`, `app_run_steps`, `app_defects`, `app_scope_domains` (web app); `runs`, `findings`, `test_catalogs` (CLI pipeline); `schema_migrations`. Tests use a separate database (`qa_test`), never the development one (`qa`).
+
+**Migrations**: `migrate()` (run by the API at start) applies the numbered files not yet in `schema_migrations`, each in its own transaction, under a Postgres advisory lock. Each applied file's checksum is stored; editing an applied migration is refused, so schema changes are always a new file.
+
+**Run lifecycle**: a test session can have many runs (`app_runs`). States: `queued → running → passed | failed | cancelled`, with `retrying` (a retryable error with attempts left; 5 s, 10 s, 20 s backoff) and `interrupted` (its worker stopped and it stalled too often, or it is too old to restart). Every change is a numbered row in `app_run_events`; the session's state follows its latest run. Failed and interrupted runs form the dead-letter list (History page, "Retry run" in the chat). Steps and defects are indexed in `app_run_steps` / `app_defects`, keyed so a retry rewrites rather than duplicates. The worker sends a heartbeat every 15 s; a sweep at start (and every minute with Redis) re-delivers runs nothing is executing.
 
 ### 4.5 Browser automation
 | Technology | Version | Use |
@@ -173,7 +177,8 @@ How it is kept safe and fast:
 
 ## 6. Security and privacy model
 
-- **Scope first**: every run needs an authorization confirmation; private and internal hosts are blocked unless explicitly allowed; only the target's host (and allow-listed hosts) can be reached.
+- **Scope first**: runs (and the ZAP scan in them) only start against sites on the workspace's allowed list (`app_scope_domains`), each confirmed by an owner or admin, in the intake chat or in Settings; members cannot add sites. The worker checks the list again before running. Private and internal hosts are blocked unless explicitly allowed; only the target's host (and allow-listed hosts) can be reached.
+- **Action policy** (`packages/core/src/policy.ts`): every action the AI proposes is classed `read`, `safe`, `risky` or `blocked` before it runs. Risky (a Place Order click) needs the run's approval (the tester's Cash on Delivery opt-in) and Cash on Delivery selected; blocked is never allowed: pay, enter card/UPI/bank details, delete or deactivate, log out, leave the site. Approvals come from the plan, so the model cannot grant itself one.
 - **Secrets**: test accounts and test data live in an encrypted vault (AES-256-GCM, key in `QA_VAULT_KEY`); values are decrypted only inside the worker, never sent to the model or the browser UI, and removed from steps, logs, HAR, screenshots' text and reports. Values the tester types for forms are treated the same way.
 - **Accounts**: scrypt password hashes with per-user salt, HttpOnly session cookies (Secure on HTTPS), CSRF protection (custom header + Origin check), login throttling, roles, audit log.
 - **AI**: model text shown to users passes output guardrails; actions are validated in code; page content is treated as untrusted data.
@@ -202,6 +207,8 @@ How it is kept safe and fast:
 | `QA_WEB_WATCH` | Visible browser window |
 | `QA_AGENT_SCREENSHOT`, `QA_AGENT_BUDGET_S`, `QA_TESTER_BUDGET_S`, `QA_AGENT_HELP_WAIT_S`, `QA_INPUT_WAIT_S` | AI behaviour and time budgets |
 | `QA_WEB_RUN_LIMIT_S`, `QA_WEB_RUN_MAX_S` | Run time limit and cap |
+| `QA_WEB_CONCURRENCY`, `QA_PROJECT_CONCURRENCY` | Runs at a time per worker (default 1) and per site (default 1) |
+| `QA_RUN_ATTEMPTS`, `QA_RUN_MAX_RECOVERIES` | Executions per run for retryable errors (default 3); times a stalled run is picked up again before it ends as interrupted (default 2) |
 | `QA_ZAP`, `QA_DOCKER_CHECK_S` | Security scan switch and Docker wait |
 | `QA_WEB_RUNS_DIR`, `QA_WEB_UPLOADS_DIR` | Evidence and upload folders |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Single sign-on |

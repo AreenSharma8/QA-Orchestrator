@@ -4,11 +4,14 @@ export type { SessionState, Option, Question, Probe, CredentialAnswer, Intake, P
 import { db, audit } from "@qa/data/db.ts";
 import { checkAttachments, startReply, supersedeReplies } from "./assist.ts";
 import { agentModel } from "@qa/ai/client.ts";
-import type { AuthUser } from "./auth.ts";
+import { atLeast, type AuthUser } from "./auth.ts";
 import { isPrivateHost } from "@qa/core/scope.ts";
 import { putSecret, secretExists } from "@qa/data/vault.ts";
 import { newId } from "@qa/core/security.ts";
 import { enqueueRun } from "@qa/data/runs.ts";
+import { activeRunOf, getRun, runsOf, transition } from "@qa/data/runstore.ts";
+import { DEAD_STATES } from "@qa/core/runstate.ts";
+import { assertAllowed, confirmDomain, isAllowed } from "@qa/data/allowlist.ts";
 
 /**
  * Conversational intake (blueprint FR-01/FR-02): the user gives a URL, the server probes it once,
@@ -109,7 +112,9 @@ export async function listSessions(ws: string) {
 export async function getSession(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   const messages = (await db().query("SELECT id, role, body, created_at FROM app_messages WHERE session_id=$1 ORDER BY id", [sid])).rows;
-  return { id: s.id, target_url: s.target_url, state: s.state, intake: s.intake, run: (s as { run?: unknown }).run ?? null, messages };
+  const latest = (await runsOf(sid))[0];
+  const latestRun = latest ? { id: latest.id, state: latest.state, outcome: latest.outcome, attempt: latest.attempt, maxAttempts: latest.max_attempts, error: latest.error, errorKind: latest.error_kind, retryOf: latest.retry_of, createdAt: latest.created_at, finishedAt: latest.finished_at } : null;
+  return { id: s.id, target_url: s.target_url, state: s.state, intake: s.intake, run: (s as { run?: unknown }).run ?? null, latestRun, messages };
 }
 
 function probeSummary(p: Probe): string {
@@ -140,7 +145,14 @@ export async function answer(u: AuthUser, sid: string, raw: Record<string, unkno
   for (const [id, v] of Object.entries(raw ?? {})) {
     const q = intake.questions.find((x) => x.id === id);
     if (!q) throw err(400, `unknown question: ${id}`);
-    if (q.kind === "confirm") { if (v !== true) throw err(400, "Testing needs the authorization confirmation"); intake.answers[id] = true; shown.push("Authorization confirmed"); }
+    if (q.kind === "confirm") {
+      if (v !== true) throw err(400, "Testing needs the authorization confirmation");
+      // The site joins the workspace's allowed list when an owner or admin confirms; members can only test listed sites.
+      const listed = await isAllowed(u.workspaceId, s.target_url);
+      if (!listed && !atLeast(u.role, "admin")) throw err(403, `${new URL(s.target_url).hostname} is not on this workspace's list of allowed sites. Ask an owner or admin to confirm it (Settings → Allowed sites), then answer again.`);
+      const added = !listed && await confirmDomain(u, s.target_url, "intake", `confirmed in the intake chat of ${sid}`);
+      intake.answers[id] = true; shown.push(added ? "Authorization confirmed (site added to the allowed list)" : "Authorization confirmed");
+    }
     else if (q.kind === "choice") { if (!q.options.some((o) => o.value === v)) throw err(400, `${id}: invalid choice`); intake.answers[id] = v; shown.push(q.options.find((o) => o.value === v)!.label); }
     else if (q.kind === "multi") {
       const arr = Array.isArray(v) ? v.map(String) : [];
@@ -241,6 +253,7 @@ export const wantsOrder = (text: string) => /\b(place|placing)\s+(the\s+|an\s+|m
 async function rerunSession(u: AuthUser, s: { id: string; target_url: string; intake: Intake; run?: { unfollowed?: string[] } | null }, t: string) {
   const plan = s.intake.plan;
   if (!plan) { await addMessage(s.id, "ai", { text: "There is no plan to run yet: answer the questions above first." }); return getSession(u, s.id); }
+  await assertAllowed(u.workspaceId, s.target_url);
   const todo = (s.run?.unfollowed ?? []).filter((x) => !rerunIntent(x));
   const cod = plan.allowPlaceOrder || wantsOrder(t) || todo.some(wantsOrder);
   const steps = [(plan.expected ?? "").replace(cod ? /\s*stop before placing (the|any) order\.?/gi : /$^/, "").trim().replace(/[.\s]+$/, ""), ...todo.filter((x) => !wantsOrder(x) || !/^(so\s+)?re-?run/i.test(x))].filter(Boolean);
@@ -254,7 +267,7 @@ async function rerunSession(u: AuthUser, s: { id: string; target_url: string; in
   await addMessage(nid, "ai", { text: describePlan(newPlan).replace("Press Start to queue the run.", "Starting now.") });
   await addMessage(nid, "system", { text: "Run queued." });
   await audit(u.workspaceId, u.id, "session.rerun", { from: s.id, sid: nid, cod });
-  await enqueueRun(nid);
+  await enqueueRun(nid, { createdBy: u.id });
   await addMessage(s.id, "ai", { newSession: nid, text: `Started a new run with the same plan${todo.length ? `, including ${todo.length === 1 ? "the instruction" : `the ${todo.length} instructions`} that ${todo.length === 1 ? "was" : "were"} not carried out` : ""}.${cod ? " It may place one Cash on Delivery test order (never card or UPI)." : ""} Opening it now.` });
   return getSession(u, s.id);
 }
@@ -311,18 +324,42 @@ export async function say(u: AuthUser, sid: string, text: string, rawAttachments
 export async function start(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   if (s.state !== "ready" || !s.intake.plan) throw err(409, `cannot start: session is ${s.state}`);
-  await save(sid, "queued", { ...s.intake, queuedAt: new Date().toISOString() });
+  await assertAllowed(u.workspaceId, s.target_url);
+  await save(sid, "ready", { ...s.intake, queuedAt: new Date().toISOString() });
+  await enqueueRun(sid, { createdBy: u.id }); // creates the run record (the session becomes "queued") and queues it
   await addMessage(sid, "system", { text: "Run queued." });
   await audit(u.workspaceId, u.id, "session.start", { sid });
-  await enqueueRun(sid);
   return getSession(u, sid);
 }
-/** Stops a queued or running session; the runner checks the flag between steps. */
+/**
+ * Runs a session again after its run failed or was interrupted (the dead-letter list's "Retry"). The new run records
+ * which run it retries. Cancelled runs and finished runs are not retried here: "rerun" in the chat starts a new session.
+ */
+export async function retry(u: AuthUser, runId: string) {
+  const r = await getRun(runId);
+  if (!r || r.workspace_id !== u.workspaceId) throw err(404, "run not found");
+  if (!(DEAD_STATES as string[]).includes(r.state)) throw err(409, `only failed or interrupted runs can be retried (this one is ${r.state})`);
+  const s = await load(u, r.session_id);
+  if (!s.intake.plan) throw err(409, "the session has no plan to run");
+  await assertAllowed(u.workspaceId, s.target_url);
+  const { cancel: _c, ...intake } = s.intake as Intake & { cancel?: boolean };
+  await save(r.session_id, s.state, { ...intake, queuedAt: new Date().toISOString() } as Intake);
+  const run = await enqueueRun(r.session_id, { createdBy: u.id, retryOf: r.id });
+  await addMessage(r.session_id, "system", { text: `Retrying the ${r.state} run (${r.error ? r.error.slice(0, 120) : "no error recorded"}).` });
+  await audit(u.workspaceId, u.id, "run.retry", { sid: r.session_id, run: run.id, retryOf: r.id });
+  return getSession(u, r.session_id);
+}
+/** Stops a queued or running session: a run that has not started ends now; a running one stops at the runner's next check. */
 export async function cancel(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   if (s.state !== "queued" && s.state !== "running") throw err(409, `nothing to cancel (session is ${s.state})`);
   await db().query("UPDATE app_test_sessions SET intake = intake || '{\"cancel\": true}'::jsonb, updated_at=now() WHERE id=$1", [sid]);
-  if (s.state === "queued") { await save(sid, "failed", { ...s.intake, cancel: true } as Intake); await addMessage(sid, "system", { text: "Run cancelled before it started." }); }
+  const run = await activeRunOf(sid);
+  if (!run || run.state === "queued" || run.state === "retrying") {
+    if (run) await transition(run.id, "cancelled", { outcome: "cancelled", error_kind: "cancelled", error: "cancelled before it started", finished: true });
+    else await db().query("UPDATE app_test_sessions SET state='failed', updated_at=now() WHERE id=$1", [sid]);
+    await addMessage(sid, "system", { text: "Run cancelled before it started." });
+  }
   await audit(u.workspaceId, u.id, "session.cancel", { sid });
   return getSession(u, sid);
 }

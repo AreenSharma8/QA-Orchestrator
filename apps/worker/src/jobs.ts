@@ -2,8 +2,12 @@ import path from "node:path";
 import { loadImages } from "@qa/data/uploads.ts";
 import type { ImageIn } from "@qa/ai/client.ts";
 import fs from "node:fs";
-import { Worker, type Job } from "bullmq";
-import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile } from "@qa/data/runs.ts";
+import { Worker, DelayedError } from "bullmq";
+import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile, RetryLater, deliver, memoryQueued, runQueue, type RunJob } from "@qa/data/runs.ts";
+import { activeRunOf, getRun, heartbeat, noteRun, runningOnProject, saveDefects, saveSteps, transition, type RunRow } from "@qa/data/runstore.ts";
+import { backoffMs, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
+import type { Defect } from "@qa/core/events.ts";
+import { isAllowed } from "@qa/data/allowlist.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
 import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
@@ -12,31 +16,127 @@ import { liveRun, PROFILES, type Profile, type RunSummary } from "@qa/runner/liv
 import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
 
-/** Starts the BullMQ consumer in this process (serve does this unless QA_WEB_WORKER=0; `qa worker` runs only this). */
+const PROJECT_LIMIT = () => Number(process.env.QA_PROJECT_CONCURRENCY ?? 1); // runs at a time against one site
+const MAX_RECOVERIES = () => Number(process.env.QA_RUN_MAX_RECOVERIES ?? 2); // a stalled run is picked up again at most this often
+const HEARTBEAT_MS = 15_000, STALE_MS = 90_000;
+
+/** Starts the BullMQ consumer in this process (serve does this unless QA_WEB_WORKER=0; `npm run worker` runs only this). */
 export function startWorker(concurrency = Number(process.env.QA_WEB_CONCURRENCY ?? 1)) {
   if (!process.env.REDIS_URL || worker) return;
-  worker = new Worker(QUEUE, async (job: Job<{ sid: string }>) => processRun(job.data.sid, job.attemptsMade + 1 >= (job.opts.attempts ?? 1)),
-    { connection: redisConn(), concurrency, lockDuration: 60_000 });
-  worker.on("failed", (job, e) => console.error("[run] failed", job?.data.sid, e.message));
+  worker = new Worker<RunJob | { sid: string }>(QUEUE, async (job, token) => {
+    const runId = "runId" in job.data ? job.data.runId : (await activeRunOf(job.data.sid))?.id; // jobs queued before run records existed
+    if (!runId) return;
+    try { await processRun(runId); }
+    catch (e) {
+      if (e instanceof RetryLater && e.reason === "busy") { await job.moveToDelayed(Date.now() + e.delayMs, token); throw new DelayedError(); }
+      throw e; // a retry: BullMQ waits (exponential backoff) and delivers it again
+    }
+  }, { connection: redisConn(), concurrency, lockDuration: 60_000, maxStalledCount: MAX_RECOVERIES() });
+  // BullMQ gave up on a job (attempts used up, or stalled too often): end its run if it is still active.
+  worker.on("failed", (job, e) => {
+    const runId = job && "runId" in job.data ? job.data.runId : undefined;
+    console.error("[run] failed", runId ?? job?.data.sid, e.message);
+    if (runId) void endIfActive(runId, /stalled/i.test(e.message) ? "interrupted" : "failed", e.message, /stalled/i.test(e.message) ? "stalled" : "retryable");
+  });
+  recoveryTimer = setInterval(() => void recoverRuns({ startup: false }).catch((e: Error) => console.error("[recover]", e)), 60_000);
+  recoveryTimer.unref?.();
 }
-let worker: Worker | undefined;
-export async function stopJobs() { await worker?.close(); await closeQueue(); worker = undefined; }
+let worker: Worker | undefined, recoveryTimer: NodeJS.Timeout | undefined;
+export async function stopJobs() { clearInterval(recoveryTimer); await worker?.close(); await closeQueue(); worker = undefined; }
 
-async function setState(sid: string, state: string, run?: RunSummary) {
-  await db().query("UPDATE app_test_sessions SET state=$2, run=COALESCE($3, run), updated_at=now() WHERE id=$1", [sid, state, run ? JSON.stringify(run) : null]);
-  liveBus().publish(sid, { type: "state", state });
+/** Stores the run summary on the session (its state is kept by the run state machine) and tells watchers. */
+async function publishState(sid: string, run?: RunSummary) {
+  if (run) await db().query("UPDATE app_test_sessions SET run=$2, updated_at=now() WHERE id=$1", [sid, JSON.stringify(run)]);
+  const st = (await db().query("SELECT state FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.state;
+  if (st) liveBus().publish(sid, { type: "state", state: st });
 }
 async function say(sid: string, text: string, extra: Record<string, unknown> = {}) {
   await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'system',$2)", [sid, JSON.stringify({ text, ...extra })]);
 }
+/** Ends a run that is still queued/running/retrying (worker gave up, or the run was found abandoned). */
+async function endIfActive(runId: string, to: "failed" | "interrupted", error: string, kind: ErrorKind) {
+  const r = await getRun(runId);
+  if (!r || !isActive(r.state)) return;
+  await transition(runId, to, { error: error.slice(0, 500), error_kind: kind, outcome: "failed", finished: true });
+  await say(r.session_id, to === "interrupted"
+    ? "The run was interrupted (the worker running it stopped). Press “Retry run” to run it again."
+    : `Run failed: ${error.split("\n")[0].slice(0, 200)}. Press “Retry run” to run it again.`, { run: true });
+  await publishState(r.session_id);
+}
 
-setLocalRunner(processRun); // without Redis this process runs the in-memory queue
+/**
+ * Finds runs that nothing is executing and gets them moving again, or ends them:
+ * - a queued or retrying run whose job is gone (no Redis job, or the in-memory queue died with its process) is delivered again;
+ * - a running run whose worker stopped sending heartbeats is delivered again (processRun counts the recovery and ends it as
+ *   interrupted after QA_RUN_MAX_RECOVERIES), unless Redis still shows its job active (BullMQ's stall check handles that)
+ *   or the run is older than the longest a run may take, which ends it as interrupted;
+ * - a session left "queued"/"running" from before run records existed is marked failed.
+ */
+export async function recoverRuns({ startup }: { startup: boolean }) {
+  const RUN_MAX_MS = Number(process.env.QA_WEB_RUN_MAX_S ?? 2700) * 1000;
+  const rows = (await db().query(`SELECT * FROM app_runs WHERE state IN ('queued','running','retrying')
+     AND (state <> 'running' OR heartbeat_at IS NULL OR heartbeat_at < now() - make_interval(secs => $1))`, [STALE_MS / 1000])).rows as RunRow[];
+  const inMemory = new Set(memoryQueued());
+  for (const r of rows) {
+    const jobState = process.env.REDIS_URL ? await (await runQueue().getJob(r.id))?.getState().catch(() => undefined) : (inMemory.has(r.id) ? "waiting" : undefined);
+    if (jobState && ["waiting", "delayed", "prioritized", "waiting-children"].includes(jobState)) continue; // still queued
+    if (jobState === "active") continue; // a worker holds it; BullMQ re-delivers it if that worker died
+    if (!process.env.REDIS_URL && !startup) continue; // in-memory: only a fresh process can know its queue was lost
+    if (Date.now() - new Date(r.created_at).getTime() > RUN_MAX_MS) { await endIfActive(r.id, "interrupted", "the run was abandoned (its worker stopped) and is too old to restart", "stalled"); continue; }
+    console.log(`[recover] ${r.id} (${r.state}) has no worker: delivering it again`);
+    await deliver(r);
+  }
+  if (startup) {
+    const legacy = (await db().query(`SELECT s.id FROM app_test_sessions s WHERE s.state IN ('queued','running')
+       AND NOT EXISTS (SELECT 1 FROM app_runs r WHERE r.session_id = s.id AND r.state IN ('queued','running','retrying'))`)).rows as { id: string }[];
+    for (const { id } of legacy) {
+      await db().query("UPDATE app_test_sessions SET state='failed', updated_at=now() WHERE id=$1", [id]);
+      await say(id, "This run was interrupted when the servers stopped. Type “rerun” to start it again.", { run: true });
+    }
+    if (legacy.length) console.log(`[recover] ${legacy.length} session(s) left running from before run tracking marked failed`);
+  }
+}
 
-/** Runs one queued session. Browser/infrastructure errors throw so BullMQ retries; on the last attempt the session is marked failed. */
-export async function processRun(sid: string, lastAttempt: boolean): Promise<RunSummary | undefined> {
-  const row = (await db().query("SELECT id, workspace_id, target_url, state, intake FROM app_test_sessions WHERE id=$1", [sid])).rows[0] as { id: string; workspace_id: string; target_url: string; state: string; intake: Intake & { cancel?: boolean } } | undefined;
-  if (!row || !["queued", "running"].includes(row.state) || !row.intake.plan) return undefined; // cancelled or already handled
-  const plan = row.intake.plan, profile = await workspaceProfile(row.workspace_id);
+setLocalRunner((job) => processRun(job.runId)); // without Redis this process runs the in-memory queue
+
+/**
+ * Runs one run. Safe to deliver twice: a finished run is skipped, a run found "running" is a stalled execution picked up
+ * again (ends as interrupted after QA_RUN_MAX_RECOVERIES). Throws RetryLater to be delivered again (busy project or a
+ * retryable error with attempts left); every other error ends the run as failed.
+ */
+export async function processRun(runId: string): Promise<RunSummary | undefined> {
+  let run = await getRun(runId);
+  if (!run || !isActive(run.state)) return undefined; // cancelled, finished or unknown: nothing to do
+  const row = (await db().query("SELECT id, workspace_id, target_url, state, intake FROM app_test_sessions WHERE id=$1", [run.session_id])).rows[0] as { id: string; workspace_id: string; target_url: string; state: string; intake: Intake & { cancel?: boolean } } | undefined;
+  const sid = run.session_id;
+  if (!row?.intake.plan) { await endIfActive(runId, "failed", "the session has no plan", "fatal"); return undefined; }
+  if (row.intake.cancel && run.state !== "running") { await transition(runId, "cancelled", { outcome: "cancelled", error_kind: "cancelled", error: "cancelled before it started", finished: true }); await publishState(sid); return undefined; }
+  // Defence in depth: the site must still be on the workspace's allowed list (it may have been removed after queuing).
+  if (!(await isAllowed(run.workspace_id, run.project))) { await endIfActive(runId, "failed", `${run.project} is no longer on the workspace's list of allowed sites`, "fatal"); return undefined; }
+  // One run at a time per site (QA_PROJECT_CONCURRENCY): wait for a free slot without using up an attempt.
+  if (run.state !== "running" && await runningOnProject(run.project, runId) >= PROJECT_LIMIT()) {
+    await noteRun(runId, "waiting", { reason: "project busy", project: run.project });
+    throw new RetryLater(10_000, "busy", `another run on ${run.project} is in progress`);
+  }
+  if (run.state === "running") { // picked up again after the worker that had it stopped
+    if (run.recoveries >= MAX_RECOVERIES()) { await endIfActive(runId, "interrupted", "the run stalled too often", "stalled"); return undefined; }
+    run = (await transition(runId, "running", { recoveries: run.recoveries + 1 }, { recovered: true })).run;
+    await say(sid, "The worker running this test stopped; another worker picked it up and starts it again.");
+  } else {
+    run = (await transition(runId, "running", { attempt: run.attempt + 1, started: true })).run;
+  }
+  const pulse = setInterval(() => void heartbeat(runId).catch(() => {}), HEARTBEAT_MS);
+  try { return await execute(run, row); }
+  catch (e) { // failed before or after the browser part (vault, files, database): end the run instead of leaving it "running"
+    if (e instanceof RetryLater) throw e;
+    console.error("[run]", runId, e);
+    await endIfActive(runId, "failed", (e as Error).message ?? String(e), isRetryable(e) ? "retryable" : "fatal").catch(() => {});
+    return undefined;
+  } finally { clearInterval(pulse); }
+}
+
+async function execute(run: RunRow, row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }): Promise<RunSummary | undefined> {
+  const sid = row.id, plan = row.intake.plan!, profile = await workspaceProfile(row.workspace_id);
   let credentials: { username: string; password: string; name?: string } | undefined;
   if (plan.credentials) {
     const sec = await revealForRun(row.workspace_id, [plan.credentials.usernameId, plan.credentials.passwordId]);
@@ -56,8 +156,8 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   }
   const outDir = path.join(runsDir(), sid);
   fs.rmSync(outDir, { recursive: true, force: true });
-  await setState(sid, "running");
-  await say(sid, `Run started (${profile.name} profile, ${profile.width}×${profile.height}).`);
+  await publishState(sid);
+  await say(sid, `Run started (${profile.name} profile, ${profile.width}×${profile.height}${run.attempt > 1 ? `, attempt ${run.attempt} of ${run.max_attempts}` : ""}).`);
   const bus = liveBus(), hintImages = new Map<string, ImageIn | undefined>();
   let summary: RunSummary;
   try {
@@ -77,15 +177,33 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
       inputAnswer: async (id) => { const r = (await db().query("SELECT intake->'inputAnswers'->$2 AS a, (intake->'inputAnswers') ? $2 AS has FROM app_test_sessions WHERE id=$1", [sid, id])).rows[0]; return r?.has ? (r.a as Record<string, string> | null) : undefined; },
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
-  } catch (e) { // the browser could not even start
-    if (!lastAttempt) { await setState(sid, "queued"); await say(sid, `Runner error, retrying: ${(e as Error).message.split("\n")[0]}`); throw e; }
-    summary = { outcome: "failed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, pages: [], requests: 0, failedRequests: 0, defects: 0, steps: [], profile: profile.name, error: (e as Error).message.split("\n")[0] };
+  } catch (e) { // the browser could not even start, or the run itself crashed
+    const msg = (e as Error).message?.split("\n")[0] ?? String(e);
+    if (isRetryable(e) && run.attempt < run.max_attempts) {
+      const delay = backoffMs(run.attempt);
+      await transition(run.id, "retrying", { error: msg.slice(0, 500), error_kind: "retryable" }, { retryInMs: delay });
+      await publishState(sid);
+      await say(sid, `Runner error, retrying in ${Math.round(delay / 1000)} s (attempt ${run.attempt + 1} of ${run.max_attempts}): ${msg}`);
+      throw new RetryLater(delay, "retry", msg);
+    }
+    summary = { outcome: "failed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, pages: [], requests: 0, failedRequests: 0, defects: 0, steps: [], profile: profile.name, error: msg };
+    (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
-  const state = summary.outcome === "cancelled" ? "failed" : summary.outcome;
-  await setState(sid, state, summary);
+  // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
+  await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));
+  if (summary.defects) {
+    const defects = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, "defects.json"), "utf8")) as Defect[]; } catch { return []; } })();
+    await saveDefects(run, defects).catch((e) => console.error("[defects]", run.id, e));
+  }
+  const errorKind = (summary as RunSummary & { errorKind?: ErrorKind }).errorKind ?? "fatal";
+  await transition(run.id, summary.outcome === "cancelled" ? "cancelled" : summary.outcome === "failed" ? "failed" : "passed", {
+    outcome: summary.outcome, finished: true,
+    ...(summary.outcome === "failed" ? { error: (summary.error ?? "unknown error").slice(0, 500), error_kind: errorKind } : summary.outcome === "cancelled" ? { error_kind: "cancelled" as const } : {}),
+  }, { defects: summary.defects, durationMs: summary.durationMs });
+  await publishState(sid, summary);
   await say(sid, summary.outcome === "defect_detected" ? `Run finished with ${summary.defects} defect${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
-    : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}`, { run: true });
+    : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
   if (summary.defects) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
