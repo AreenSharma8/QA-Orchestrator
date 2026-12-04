@@ -1,5 +1,6 @@
 # Disposable, non-root runner image. Contains the orchestrator code + Playwright browsers.
-# Run with: --read-only --cap-drop ALL --memory --cpus --pids-limit (see packages/runner/src/executor.ts).
+# Started by packages/runner/src/isolation/docker.ts: --read-only, --cap-drop ALL, no-new-privileges, default seccomp, memory/CPU/PID limits,
+# an internal network whose only way out is the egress proxy (this same image), per-run volumes, no host mounts.
 FROM mcr.microsoft.com/playwright:v1.65.1-noble
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -15,6 +16,8 @@ COPY apps/web/package.json apps/web/
 COPY demo-app/package.json demo-app/
 # Only the root and the packages the runner needs (not the web app's Next.js): smaller image, far less memory to build.
 RUN npm ci --include-workspace-root --workspace=@qa/core --workspace=@qa/data --workspace=@qa/ai --workspace=@qa/runner --ignore-scripts && chown -R pwuser:pwuser /app
+# Mount points for the per-run volumes: a new named volume takes the owner of the folder it is mounted on.
+RUN mkdir -p /out /work && chown pwuser:pwuser /out /work
 COPY --chown=pwuser:pwuser packages packages
 USER pwuser
 ENV NODE_ENV=production HOME=/tmp

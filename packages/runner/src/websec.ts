@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import type { NetEntry } from "@qa/data/bus.ts";
 import { pathOf } from "@qa/core/evidence.ts";
-import { dockerStatus } from "./executor.ts";
+import { dockerStatus } from "./isolation/dockerstatus.ts";
 import { isPrivateHost } from "@qa/core/scope.ts";
 
 /**
@@ -76,7 +76,7 @@ export async function zapBaseline(target: string, outDir: string, timeoutMs: num
   if (!docker.ok) return { ran: false, note: `OWASP ZAP did not run: ${docker.reason}. Check that Docker Desktop is running, then run the test again.`, findings: [] };
   const dir = path.join(outDir, "zap"); fs.mkdirSync(dir, { recursive: true });
   const url = target.replace(/\/\/(localhost|127\.0\.0\.1)/, "//host.docker.internal");
-  const args = ["run", "--rm", "--user", "root", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
+  const args = ["run", "--rm", "--label", "qa.managed=1", "--label", "qa.kind=zap", "--label", `qa.created=${Math.floor(Date.now() / 1000)}`, "--label", "qa.max_runtime_s=900", "--user", "root", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
     "--add-host", "host.docker.internal:host-gateway", "-v", `${dir}:/zap/wrk:rw`, "ghcr.io/zaproxy/zaproxy:stable", "zap-baseline.py", "-t", url, "-J", "zap.json", "-m", "1", "-T", "3", "-I"];
   const name = `qa-zap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   args.splice(1, 0, "--name", name);

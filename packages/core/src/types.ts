@@ -43,6 +43,8 @@ export interface RunnerResult {
   limitations: string[];
   duration_ms: number;
   error?: string; // runner-level failure => environment_failure
+  /** Where the step ran (Phase 3): tier, sandbox timings and what the egress proxy allowed or blocked. */
+  sandbox?: { tier: "local" | "docker" | "microvm"; id: string; startMs: number; execMs: number; collectMs: number; stopMs: number; egress: { allowed: number; blocked: number; blockedHosts: string[] }; note?: string };
 }
 
 type StepBase =

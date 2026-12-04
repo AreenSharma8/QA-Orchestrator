@@ -141,10 +141,10 @@ How it is kept safe and fast:
 ### 4.9 Infrastructure and DevOps
 | Technology | Version | Use |
 |---|---|---|
-| **Docker Desktop** | 29.5 | Postgres, Redis, ZAP, isolated runner containers |
+| **Docker Desktop** | 29.10 | Postgres, Redis, ZAP, isolated runner containers |
 | **Docker Compose** | — | `docker-compose.yml` for Postgres (`127.0.0.1:15432`) and Redis (`127.0.0.1:6379`) |
-| Runner image | `docker/Dockerfile.runner` on `mcr.microsoft.com/playwright:v1.65.1-noble` | Non-root, read-only filesystem, `--cap-drop ALL`, memory/CPU/PID limits |
-| **npm workspaces** | — | Monorepo: `orchestrator`, `web`, `demo-app` |
+| Runner image | `docker/Dockerfile.runner` on `mcr.microsoft.com/playwright:v1.65.1-noble`, built by `npm run build:runner` from a staged copy (cloud-synced folders hold placeholder files Docker cannot read) | The step sandbox and its egress proxy |
+| **npm workspaces** | — | Monorepo: `apps/*`, `packages/*`, `demo-app` |
 | **GitHub** + **GitHub Actions** | — | Repository and CI workflow (typecheck, tests, QA run, evidence checks, artifact upload) |
 | Git | — | Conventional commit messages (`feat:`, `fix:`, `test:`, `docs:`) |
 
@@ -182,7 +182,8 @@ How it is kept safe and fast:
 - **Secrets**: test accounts and test data live in an encrypted vault (AES-256-GCM, key in `QA_VAULT_KEY`); values are decrypted only inside the worker, never sent to the model or the browser UI, and removed from steps, logs, HAR, screenshots' text and reports. Values the tester types for forms are treated the same way.
 - **Accounts**: scrypt password hashes with per-user salt, HttpOnly session cookies (Secure on HTTPS), CSRF protection (custom header + Origin check), login throttling, roles, audit log.
 - **AI**: model text shown to users passes output guardrails; actions are validated in code; page content is treated as untrusted data.
-- **Isolation**: runner containers run non-root with a read-only filesystem and no capabilities; ZAP runs in its own container and is removed if it times out.
+- **Isolation** (`packages/runner/src/isolation`): pipeline steps run through a `Runner` (`start` → `exec` / `collectEvidence` → `stop`). Tiers: **local** (child process, not isolated, development/CI), **docker** (default for the run API) and **microvm** (Firecracker, stub until a Linux/KVM host). A Docker sandbox is a fresh internal network with no route out, an egress proxy container as the only exit, per-run volumes (no host mounts, no Docker socket; files move with `docker exec` / `docker cp`), and a job container that is non-root, read-only, capability-free, `no-new-privileges`, under Docker's default seccomp profile, with memory (no swap), CPU, process and open-file limits. `stop()` removes all of it; a janitor (worker start, then every 10 minutes) removes anything left by a crash, including ZAP containers.
+- **Egress control**: the proxy allows only the run's scope hosts and ports, checks every resolved address again (a public name pointing at a private address is refused), never allows cloud metadata addresses (`169.254.169.254`, `metadata.google.internal` …), and logs every decision; blocked connections are listed in the run folder (`egress-blocked-<step>.jsonl`) and in the step's limitations.
 - **Orders and payments**: never paid; a Cash on Delivery test order only when the tester allows it.
 
 ## 7. Methodology
@@ -207,6 +208,7 @@ How it is kept safe and fast:
 | `QA_WEB_WATCH` | Visible browser window |
 | `QA_AGENT_SCREENSHOT`, `QA_AGENT_BUDGET_S`, `QA_TESTER_BUDGET_S`, `QA_AGENT_HELP_WAIT_S`, `QA_INPUT_WAIT_S` | AI behaviour and time budgets |
 | `QA_WEB_RUN_LIMIT_S`, `QA_WEB_RUN_MAX_S` | Run time limit and cap |
+| `QA_ISOLATION_TIER`, `QA_RUNNER_IMAGE`, `QA_EGRESS_PROXY`, `QA_JANITOR`, `QA_JANITOR_MIN` | Force a runner tier; runner image; egress proxy for the local tier (`0` = off); janitor on/off and interval |
 | `QA_WEB_CONCURRENCY`, `QA_PROJECT_CONCURRENCY` | Runs at a time per worker (default 1) and per site (default 1) |
 | `QA_RUN_ATTEMPTS`, `QA_RUN_MAX_RECOVERIES` | Executions per run for retryable errors (default 3); times a stalled run is picked up again before it ends as interrupted (default 2) |
 | `QA_ZAP`, `QA_DOCKER_CHECK_S` | Security scan switch and Docker wait |

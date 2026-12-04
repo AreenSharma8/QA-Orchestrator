@@ -45,6 +45,8 @@ export async function runPlaywright(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
     ...(watch ? { channel: process.env.QA_BROWSER_CHANNEL ?? "chrome" } : {}),
     args: watch ? ["--window-size=1500,920", "--window-position=0,0", ...(process.env.QA_DEVTOOLS ? ["--auto-open-devtools-for-tabs"] : [])] : ["--no-sandbox"],
     headless: !watch, slowMo: watch ? 350 : 0,
+    // In a sandbox all traffic goes through the run's egress proxy (Chromium still reaches loopback directly).
+    ...(process.env.QA_EGRESS_PROXY_URL ? { proxy: { server: process.env.QA_EGRESS_PROXY_URL } } : {}),
   });
   const version = browser.version();
   const context = await browser.newContext({ viewport: watch ? null : { width: 1366, height: 850 }, serviceWorkers: "block", acceptDownloads: false, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce", recordVideo: { dir, size: { width: 1280, height: 720 } } });

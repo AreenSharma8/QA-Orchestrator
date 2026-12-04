@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test --test-timeout=300000 tests/*.test.ts",
     "qa:kana": "npm run build:runner && tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.config.json --repo targets/kana-by-kavya --isolation docker --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs full-flow QA with test accounts\"",
-    "build:runner": "docker build -q -f docker/Dockerfile.runner -t qa-runner:dev .",
+    "build:runner": "tsx apps/cli/scripts/build-runner.ts",
     "demo:login": "tsx apps/cli/src/cli.ts run --config demo-app/qa.login.config.json --repo demo-app --start --allow-private --authorized-by \"local demo\"",
     "report:embed": "tsx apps/cli/scripts/embed-report.ts",
     "qa:kana:watch": "tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.public.config.json --repo targets/kana-by-kavya --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs QA with test accounts\" --watch",

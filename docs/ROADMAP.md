@@ -52,6 +52,9 @@ Data model note: the tables written today are added now (runs, run events, steps
 5. Tier policy chosen by the job (trusted → Docker; user URLs/production → microVM or managed sandbox); `FirecrackerRunner` stub.
 6. Acceptance tests: metadata address blocked, fork bomb contained, no files leak between runs, orphan removed by the janitor, start-up and run times recorded per tier.
 
+**Phase 3 status: done for pipeline steps.** `packages/runner/src/isolation/`: `runner.ts` (interface, tier policy), `local.ts`, `docker.ts`, `firecracker.ts` (stub with the intended design), `egress-proxy.ts` (policy in `packages/core/src/egress.ts`), `janitor.ts`. The executor talks only to runners; the worker runs the janitor. Acceptance tests in `tests/isolation.test.ts` (Docker ones run when Docker and the runner image are available) all pass; the seeded demo catches every bug in both the local and the Docker tier. Measured on this laptop: local start 5 ms, Docker start about 2.3 s and stop about 1.2 s per step.
+Not yet: live web runs from the app still run inside the worker process (their screencast, chat hand-off and form-value requests need a two-way channel to the sandbox, which Phase 4's event stream provides); they then move onto the same Runner interface. In the Docker tier, project scripts get the repository without `node_modules`.
+
 ### Phase 4: Live stream and evidence
 1. SSE with `Last-Event-ID`: missed events replayed from `run_events`.
 2. Screencast backpressure: capped frame rate (2–5 fps), JPEG quality ~60, frames dropped when the client falls behind; only key screenshots stored.

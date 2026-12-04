@@ -42,7 +42,7 @@ export function startWorker(concurrency = Number(process.env.QA_WEB_CONCURRENCY 
   recoveryTimer.unref?.();
 }
 let worker: Worker | undefined, recoveryTimer: NodeJS.Timeout | undefined;
-export async function stopJobs() { clearInterval(recoveryTimer); await worker?.close(); await closeQueue(); worker = undefined; }
+export async function stopJobs() { clearInterval(recoveryTimer); clearInterval(janitorTimer); janitorTimer = undefined; await worker?.close(); await closeQueue(); worker = undefined; }
 
 /** Stores the run summary on the session (its state is kept by the run state machine) and tells watchers. */
 async function publishState(sid: string, run?: RunSummary) {
@@ -96,6 +96,24 @@ export async function recoverRuns({ startup }: { startup: boolean }) {
     if (legacy.length) console.log(`[recover] ${legacy.length} session(s) left running from before run tracking marked failed`);
   }
 }
+
+/**
+ * Janitor: removes leftover sandboxes (containers, egress proxies, networks, volumes, ZAP scans) older than their maximum
+ * runtime. Runs at start and every QA_JANITOR_MIN minutes (default 10); does nothing when Docker is not running.
+ */
+export function startJanitor() {
+  if (janitorTimer || process.env.QA_JANITOR === "0") return;
+  const sweep = async () => {
+    const { sweepSandboxes } = await import("@qa/runner/isolation/janitor.ts");
+    const r = await sweepSandboxes();
+    const n = r.containers.length + r.networks.length + r.volumes.length;
+    if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
+  };
+  void sweep().catch((e) => console.error("[janitor]", e));
+  janitorTimer = setInterval(() => void sweep().catch((e) => console.error("[janitor]", e)), Number(process.env.QA_JANITOR_MIN ?? 10) * 60_000);
+  janitorTimer.unref?.();
+}
+let janitorTimer: NodeJS.Timeout | undefined;
 
 setLocalRunner((job) => processRun(job.runId)); // without Redis this process runs the in-memory queue
 
