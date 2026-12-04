@@ -196,3 +196,14 @@ test("ADF conversion: headings, ordered and bullet lists, paragraphs", () => {
   assert.equal((doc.content[5] as any).content[0].text, '{"a": 1}'); assert.equal((doc.content[6] as any).attrs.level, 4);
   assert.equal((doc.content[1] as any).content.length, 2);
 });
+
+test("run PDF: drafts still missing (the run writes them in the background) are made on the spot instead of an error", { skip, timeout: 120_000 }, async () => {
+  const { db } = await import("../src/app/db.ts");
+  const before = ((await owner.req("GET", `/sessions/${sid}/drafts`)).json as any[]).length;
+  await db().query("DELETE FROM app_drafts WHERE session_id=$1 AND defect_id='D1'", [sid]);
+  const r = await fetch(`${base}/api/sessions/${sid}/report.pdf`, { headers: { cookie: owner.jar } });
+  assert.equal(r.status, 200, await r.clone().text().catch(() => ""));
+  assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+  const after = (await owner.req("GET", `/sessions/${sid}/drafts`)).json as any[];
+  assert.equal(after.length, before); assert.ok(after.some((d) => d.defect_id === "D1"), "the missing draft was made");
+});

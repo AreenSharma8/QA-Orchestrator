@@ -211,12 +211,96 @@ export function describePlan(p: Plan): string {
 }
 
 /** Free text in the chat. Only QA-related input is accepted; everything else gets a fixed reply. */
-export async function say(u: AuthUser, sid: string, text: string, rawAttachments?: unknown) {
+/**
+ * Values typed for a form, matched to its fields: "Label: value" pairs, or values in field order separated by new
+ * lines, semicolons or commas (in that order of preference). "skip" (or nothing) means no values.
+ */
+export function parseInputAnswer(text: string, fields: { key: string; label: string }[]): Record<string, string> | null {
+  const t = String(text ?? "").trim();
+  if (!t || /^(skip|no|none|you choose|choose yourself)\.?$/i.test(t)) return null;
+  const parts = (/\n/.test(t) ? t.split(/\r?\n/) : /;/.test(t) ? t.split(";") : t.split(",")).map((x) => x.trim()).filter((x, i, a) => x || i < a.length - 1);
+  const out: Record<string, string> = {}, norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const byLabel = parts.map((p) => /^([^:=]{1,40})[:=]\s*(.*)$/.exec(p)).map((m) => m && fields.find((f) => norm(f.label) === norm(m[1]) || norm(f.label).startsWith(norm(m[1])) && norm(m[1]).length >= 3) ? { f: fields.find((f) => norm(f.label) === norm(m[1]) || norm(f.label).startsWith(norm(m[1])))!, v: m[2].trim() } : null);
+  if (byLabel.length && byLabel.every(Boolean)) { for (const x of byLabel) out[x!.f.key] = x!.v.slice(0, 200); return out; }
+  // "first name Areen, last name Sharma": each part starts with a field's label (the longest that fits), the rest is the value.
+  const words = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+  const byPrefix = parts.map((p) => {
+    const pw = words(p);
+    const f = [...fields].sort((a, b) => words(b.label).length - words(a.label).length).find((x) => { const lw = words(x.label).slice(0, 3); return lw.length > 0 && lw.every((w, i) => pw[i] === w) && pw.length > lw.length; });
+    if (!f) return null;
+    const n = words(f.label).slice(0, 3).length;
+    const rest = p.trim().split(/\s+/).slice(n).join(" ").replace(/^(is|as|=|:|-)\s+/i, "").trim();
+    return rest ? { f, v: rest } : null;
+  });
+  if (byPrefix.length && byPrefix.every(Boolean)) { for (const x of byPrefix) out[x!.f.key] = x!.v.slice(0, 200); return out; }
+  fields.forEach((f, i) => { if (parts[i] !== undefined && parts[i] !== "") out[f.key] = parts[i].slice(0, 200); });
+  return out;
+}
+
+/** "rerun", "run it again", "start the test", "test again"…: the tester wants a (new) run. */
+export function rerunIntent(text: string): boolean {
+  let s = String(text ?? "").trim().toLowerCase();
+  for (let i = 0; i < 4; i++) s = s.replace(/^(please|pls|ok|okay|so|now|then|can you|could you|go ahead and|just)[\s,]+/, "");
+  return /^(re-?run|re-?start|run (it |this |the [a-z ]{0,40})?again|test (it |this |the site )?again|start (it|again|a new run|the (test|tests|run|workflow|flow)( again)?)\b|start\.?$|go\.?$)/.test(s);
+}
+/** The tester asks for the order to be placed (Cash on Delivery is the only kind ever placed). */
+export const wantsOrder = (text: string) => /\b(place|placing)\s+(the\s+|an\s+|my\s+)?order\b|order\s+placement|cash\s+on\s+delivery|\bcod\b/i.test(text);
+
+/**
+ * A new run of a finished session from the chat: same target and plan, plus the tester's instructions that were
+ * not carried out. Asking for the order to be placed ("rerun and place the order") allows one Cash on Delivery test
+ * order. The new session is queued at once; the reply in the old session links to it.
+ */
+async function rerunSession(u: AuthUser, s: { id: string; target_url: string; intake: Intake; run?: { unfollowed?: string[] } | null }, t: string) {
+  const plan = s.intake.plan;
+  if (!plan) { await addMessage(s.id, "ai", { text: "There is no plan to run yet: answer the questions above first." }); return getSession(u, s.id); }
+  const todo = (s.run?.unfollowed ?? []).filter((x) => !rerunIntent(x));
+  const cod = plan.allowPlaceOrder || wantsOrder(t) || todo.some(wantsOrder);
+  const steps = [(plan.expected ?? "").replace(cod ? /\s*stop before placing (the|any) order\.?/gi : /$^/, "").trim().replace(/[.\s]+$/, ""), ...todo.filter((x) => !wantsOrder(x) || !/^(so\s+)?re-?run/i.test(x))].filter(Boolean);
+  if (cod && !steps.some((x) => /place\s*(the\s*)?order/i.test(x))) steps.push("choose Cash on Delivery and click Place Order");
+  const expected = steps.length ? `${steps.join(", then ")}.` : undefined;
+  const newPlan: Plan = { ...plan, allowPlaceOrder: cod, expected };
+  const intake: Intake = { probe: s.intake.probe, questions: s.intake.questions, answers: { ...s.intake.answers, ...(cod ? { placeOrder: "cod" } : {}), ...(expected ? { expected } : {}) }, plan: newPlan, queuedAt: new Date().toISOString() };
+  const nid = newId("ts");
+  await db().query("INSERT INTO app_test_sessions(id, workspace_id, created_by, target_url, state, intake) VALUES ($1,$2,$3,$4,'queued',$5)", [nid, u.workspaceId, u.id, s.target_url, JSON.stringify(intake)]);
+  await addMessage(nid, "system", { text: `New run of ${s.id}, started from the chat ("${t.slice(0, 80)}").` });
+  await addMessage(nid, "ai", { text: describePlan(newPlan).replace("Press Start to queue the run.", "Starting now.") });
+  await addMessage(nid, "system", { text: "Run queued." });
+  await audit(u.workspaceId, u.id, "session.rerun", { from: s.id, sid: nid, cod });
+  await enqueueRun(nid);
+  await addMessage(s.id, "ai", { newSession: nid, text: `Started a new run with the same plan${todo.length ? `, including ${todo.length === 1 ? "the instruction" : `the ${todo.length} instructions`} that ${todo.length === 1 ? "was" : "were"} not carried out` : ""}.${cod ? " It may place one Cash on Delivery test order (never card or UPI)." : ""} Opening it now.` });
+  return getSession(u, s.id);
+}
+
+export async function say(u: AuthUser, sid: string, text: string, rawAttachments?: unknown, rawInputs?: unknown) {
   const receivedAt = Date.now();
   const s = await load(u, sid);
   const t = String(text ?? "").trim().slice(0, 1000);
   const attachments = checkAttachments(sid, rawAttachments);
-  if (!t && !attachments.length) throw err(400, "empty message");
+  const inputs = rawInputs && typeof rawInputs === "object" && !Array.isArray(rawInputs) ? rawInputs as Record<string, unknown> : undefined;
+  if (!t && !attachments.length && !inputs) throw err(400, "empty message");
+  // The chat drives the orchestrator: "start" before a run, "rerun" after one.
+  if (t && !attachments.length && !inputs && rerunIntent(t)) {
+    if (s.state === "ready") { await addMessage(sid, "user", { text: t }); return start(u, sid); }
+    if (["completed", "defect_detected", "failed"].includes(s.state)) { await addMessage(sid, "user", { text: t }); return rerunSession(u, s as Parameters<typeof rerunSession>[1], t); }
+    if (s.state === "queued" || s.state === "running") { await addMessage(sid, "user", { text: t }); await addMessage(sid, "ai", { text: "This run is still going. Type “rerun” when it ends to start a new one, or tell me what to do now." }); return getSession(u, sid); }
+  }
+  if (s.state === "queued" || s.state === "running") {
+    // The AI asked for form values and is waiting: this message is the answer (values are not echoed back).
+    const open = (await db().query("SELECT id, body FROM app_messages WHERE session_id=$1 AND role='ai' AND body ? 'inputRequest' AND NOT COALESCE((body->>'answered')::boolean, false) ORDER BY id DESC LIMIT 1", [sid])).rows[0] as { id: number; body: { inputRequest: { id: string; fields: { key: string; label: string }[] } } } | undefined;
+    if (open) {
+      const fields = open.body.inputRequest.fields;
+      const values = inputs ? Object.fromEntries(fields.filter((f) => String(inputs[f.key] ?? "").trim()).map((f) => [f.key, String(inputs[f.key]).trim().slice(0, 200)])) : parseInputAnswer(t, fields);
+      const got = values ? fields.filter((f) => values[f.key]) : [];
+      await db().query("UPDATE app_test_sessions SET intake = jsonb_set(intake, '{inputAnswers}', COALESCE(intake->'inputAnswers', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb)), updated_at=now() WHERE id=$1", [sid, open.body.inputRequest.id, JSON.stringify(got.length ? values : null)]);
+      await db().query("UPDATE app_messages SET body = body || '{\"answered\": true}'::jsonb WHERE id=$1", [open.id]);
+      await addMessage(sid, "user", { text: got.length ? `Values for: ${got.map((f) => f.label).join(", ")} (hidden)` : "Skip: choose the values yourself", inputAnswer: true });
+      const missing = fields.length - got.length;
+      await addMessage(sid, "ai", { text: got.length ? `Got it. Typing ${got.length} value${got.length === 1 ? "" : "s"} into the form now${missing > 0 ? ` (${missing} field${missing === 1 ? "" : "s"} left empty)` : ""}.` : "Okay, I'll carry on without your values." });
+      await audit(u.workspaceId, u.id, "session.inputs", { sid, fields: got.length });
+      return getSession(u, sid);
+    }
+  }
   const pendingText = s.intake.questions.find((q) => q.kind === "text" && s.intake.answers[q.id] === undefined);
   if (s.state === "clarifying" && pendingText && t && !attachments.length) return answer(u, sid, { [pendingText.id]: t });
   if (s.state === "queued" || s.state === "running") {

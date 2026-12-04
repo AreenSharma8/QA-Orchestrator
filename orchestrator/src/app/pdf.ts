@@ -5,7 +5,7 @@ import { db, audit } from "./db.ts";
 import type { AuthUser } from "./auth.ts";
 import type { Defect } from "./bus.ts";
 import { consoleAround, type ConsoleMsg } from "./evidence.ts";
-import { harAround, toAdf } from "./jira.ts";
+import { createDrafts, harAround, toAdf } from "./jira.ts";
 import { runsDir } from "./jobs.ts";
 import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
 import type { UiPage } from "./uireview.ts";
@@ -75,7 +75,10 @@ export async function draftPdf(u: AuthUser, draftId: string): Promise<{ file: st
 /** Every defect of a run in one PDF: cover page with the issue list, then one report per defect. */
 export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; name: string }> {
   const { s, dir, defects, consoleMsgs } = await sessionFacts(u.workspaceId, sid);
-  const drafts = (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY issue_no NULLS LAST, defect_id", [u.workspaceId, sid])).rows as DraftRow[];
+  const load = async () => (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY issue_no NULLS LAST, defect_id", [u.workspaceId, sid])).rows as DraftRow[];
+  let drafts = await load();
+  // The run writes its drafts in the background (with the AI, slow on a small model): any still missing are made now, without it.
+  if (drafts.length < defects.length) { await createDrafts(u.workspaceId, sid); drafts = await load(); }
   const sec = readJson<SecResult | null>(path.join(dir, "security.json"), null), ui = readJson<UiPage[]>(path.join(dir, "ui.json"), []);
   if (!drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
   if (!drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");

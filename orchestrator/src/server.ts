@@ -45,11 +45,19 @@ export async function serve(port: number): Promise<void> {
     app.use("/api", appRouter());
     if (process.env.QA_WEB_WORKER !== "0") (await import("./app/jobs.ts")).startWorker(); // BullMQ consumer for web runs
   }
+  // Port 8080 is the API, not the app: a browser that opens it is sent to the web app.
+  const appUrl = (process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "");
+  app.get("/", (req, res) => {
+    if (webApp && (req.header("accept") ?? "").includes("text/html")) return res.redirect(302, `${appUrl}/`);
+    res.json({ service: "AI QA Orchestrator API", app: webApp ? appUrl : undefined, health: "/healthz", webApi: webApp ? "/api" : undefined, runApi: key ? "Bearer key required: POST /runs, GET /runs/:job, GET /projects/:project/defects" : "off (set QA_API_KEY to turn it on)" });
+  });
   // Legacy machine API (Bearer key). Everything below is disabled when QA_API_KEY is not set.
   app.use((req, res, next) => {
+    // Without a key the machine API is off: unknown addresses are "not found", not "unauthorized".
+    if (!key || key.length < 16) return res.status(404).json({ error: "not found", hint: webApp ? `The app is at ${appUrl}; this port only serves its API under /api.` : "The run API is off (set QA_API_KEY)." });
     const h = req.header("authorization") ?? "";
-    if (key && key.length >= 16 && h.startsWith("Bearer ") && timingSafe(h.slice(7), key)) return next();
-    res.status(401).json({ error: "unauthorized" });
+    if (h.startsWith("Bearer ") && timingSafe(h.slice(7), key)) return next();
+    res.status(401).json({ error: "unauthorized", hint: "Send Authorization: Bearer <QA_API_KEY>." });
   });
 
   app.post("/runs", async (req, res) => {

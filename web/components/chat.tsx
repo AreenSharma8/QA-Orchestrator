@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { api, uploadImage, type Attachment, type Question, type ReplyTiming, type TestSession, type VaultItem } from "@/lib/api";
+import { api, uploadImage, type Attachment, type InputField, type Question, type ReplyTiming, type TestSession, type VaultItem } from "@/lib/api";
 import { clock, fmtMs } from "@/lib/format";
 import type { Live } from "./live";
 
@@ -140,6 +140,31 @@ function ReplyTimingLine({ t }: { t: ReplyTiming }) {
   );
 }
 
+/** The AI's request for form values: one input per field, or Skip. Values can also be typed in the chat, comma-separated. */
+function InputRequestForm({ fields, open, busy, onSend }: { fields: InputField[]; open: boolean; busy: boolean; onSend: (values: Record<string, string> | null) => void }) {
+  const [v, setV] = useState<Record<string, string>>({});
+  if (!open) return <p className="mt-1 text-[11px] text-slate-400">Answered.</p>;
+  return (
+    <form className="mt-2 space-y-2 rounded-md border border-line bg-ink/60 p-2" onSubmit={(e) => { e.preventDefault(); onSend(v); }}>
+      {fields.map((f) => (
+        <label key={f.key} className="block text-[11px] text-slate-300">{f.label}{f.required && <span className="text-red-300"> *</span>}
+          {f.type === "select" && f.options?.length ? (
+            <select className="input mt-0.5" value={v[f.key] ?? ""} onChange={(e) => setV({ ...v, [f.key]: e.target.value })}><option value="">Choose…</option>{f.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
+          ) : f.type === "textarea" ? (
+            <textarea className="input mt-0.5 min-h-[44px]" autoComplete="off" value={v[f.key] ?? ""} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />
+          ) : (
+            <input className="input mt-0.5" autoComplete="off" type={["email", "tel", "number", "url", "date"].includes(f.type) ? f.type : "text"} value={v[f.key] ?? ""} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />
+          )}
+        </label>
+      ))}
+      <div className="flex gap-2">
+        <button className="btn-primary flex-1" disabled={busy || !Object.values(v).some((x) => x.trim())}>Fill these</button>
+        <button type="button" className="btn border border-line px-3 text-slate-300 hover:text-white" disabled={busy} onClick={() => onSend(null)}>Skip</button>
+      </div>
+    </form>
+  );
+}
+
 export function ChatPane({ session, live, onSession, onNew }: { session?: TestSession; live: Live; onSession: (s: TestSession) => void; onNew: () => void }) {
   const [url, setUrl] = useState(""); const [text, setText] = useState("");
   const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
@@ -158,9 +183,11 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
   const running = session?.state === "queued" || session?.state === "running";
   const stuck = running && !!lastAsk?.body.help && session!.messages.at(-1) === lastAsk; // the AI's question is the newest message
   const writing = !!session?.messages.some((m) => m.body.pending);
+  const openInputs = running ? [...(session?.messages ?? [])].reverse().find((m) => m.body.inputRequest && !m.body.answered) : undefined;
   const now = useNow(writing || !!live.ai);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (stuck) input.current?.focus(); }, [stuck]);
+  useEffect(() => { if (stuck || openInputs) input.current?.focus(); }, [stuck, openInputs?.id]);
+  const sendInputs = (values: Record<string, string> | null) => { if (session) void run(() => api<TestSession>(`/sessions/${session.id}/messages`, { body: values ? { text: "", inputs: values } : { text: "skip" } })); };
 
   /** Adds images (picker, drop or paste): each is prepared and uploaded at once, so Send is instant. */
   function addFiles(list: File[]) {
@@ -193,7 +220,11 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
     const t = text.trim(), atts = ready.map((f) => ({ id: f.att!.id, name: f.name }));
     setSending({ text: t, files: ready }); setText(""); setFiles((fs) => fs.filter((f) => f.state === "error"));
     setBusy(true); setErr("");
-    try { onSession(await api<TestSession>(`/sessions/${session.id}/messages`, { body: { text: t, attachments: atts } })); }
+    try {
+      const s = await api<TestSession>(`/sessions/${session.id}/messages`, { body: { text: t, attachments: atts } });
+      const next = s.messages.at(-1)?.body.newSession; // "rerun" started a new session: switch to it
+      onSession(next ? await api<TestSession>(`/sessions/${next}`) : s);
+    }
     catch (e) { setErr((e as Error).message); setText(t); }
     finally { setBusy(false); setSending(undefined); }
   }
@@ -238,6 +269,8 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
                   {m.body.cancelled && <p className="mt-1 text-xs text-slate-400">{m.body.superseded ? "Stopped: you sent a new message, answered below." : "Stopped."}</p>}
                   {m.body.error && <p className="mt-1 text-xs text-red-300">{m.body.error}</p>}
                   {m.body.timing && !m.body.pending && <ReplyTimingLine t={m.body.timing} />}
+                  {m.body.newSession && <button className="mt-1.5 text-xs text-blue-300 hover:text-blue-200" onClick={() => void api<TestSession>(`/sessions/${m.body.newSession}`).then(onSession)}>Open the new run →</button>}
+                  {m.body.inputRequest && <InputRequestForm fields={m.body.inputRequest.fields} open={!m.body.answered && running} busy={busy} onSend={sendInputs} />}
                   {m === lastAsk && session.state === "clarifying" && pending.length > 0 && (
                     <QuestionForm key={pending.map((q) => q.id).join()} questions={pending} busy={busy} onSubmit={(a) => run(() => api<TestSession>(`/sessions/${session.id}/answers`, { body: { answers: a } }))} />
                   )}
@@ -259,9 +292,10 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           {err && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />
         </div>
-        <form className={`border-t p-3 ${stuck ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <form className={`border-t p-3 ${stuck || openInputs ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
           {running && live.ai && <p className="mb-1.5 flex items-center gap-1.5 text-[11px] text-violet-300" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI is thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></p>}
-          {running && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your answer." : "AI confused or slow? Tell it what to do. It stops its current task and does yours next."}</p>}
+          {openInputs && <p className="mb-1.5 text-[11px] text-amber-200">The AI is waiting for form values: use the form above, or type them separated by commas in this order: {openInputs.body.inputRequest!.fields.map((f) => f.label).join(", ")}. Type “skip” to let it choose.</p>}
+          {running && !openInputs && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your answer." : "AI confused or slow? Tell it what to do. It stops its current task and does yours next."}</p>}
           {files.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {files.map((f) => (
@@ -279,7 +313,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           <div className="flex gap-2">
             <input ref={picker} type="file" accept={ACCEPT.join(",")} multiple className="hidden" onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
             <button type="button" className="btn shrink-0 border border-line px-2 text-slate-300 hover:text-white" aria-label="Attach images" title="Attach images (PNG, JPG, WEBP), or drop or paste them here" disabled={files.length >= MAX_FILES} onClick={() => { replaceKey.current = undefined; picker.current?.click(); }}>📎</button>
-            <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={running ? "Tell the AI what to do, e.g. open a product and add it to the cart…" : "Message the AI, or paste a screenshot…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} onFocus={warm}
+            <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={openInputs ? openInputs.body.inputRequest!.fields.map((f) => f.label).join(", ") : running ? "Tell the AI what to do, e.g. open a product and add it to the cart…" : "Message the AI, or paste a screenshot…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} onFocus={warm}
               onPaste={(e) => { const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/")); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }} />
             <button className="btn-primary" disabled={!canSend} aria-label={running ? "Send hint" : "Send"} title={uploading ? "Waiting for the images to upload" : undefined}>→</button>
           </div>

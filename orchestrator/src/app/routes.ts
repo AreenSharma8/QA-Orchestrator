@@ -104,7 +104,7 @@ export function appRouter(): express.Router {
   r.post("/sessions", A.requireUser(), h(async (req, res) => res.status(201).json(await I.createSession(req.user!, str(req.body?.url, 2000)))));
   r.get("/sessions/:id", A.requireUser(), h(async (req, res) => res.json(await I.getSession(req.user!, String(req.params.id)))));
   r.post("/sessions/:id/answers", A.requireUser(), h(async (req, res) => res.json(await I.answer(req.user!, String(req.params.id), req.body?.answers ?? {}))));
-  r.post("/sessions/:id/messages", A.requireUser(), h(async (req, res) => res.json(await I.say(req.user!, String(req.params.id), String(req.body?.text ?? ""), req.body?.attachments))));
+  r.post("/sessions/:id/messages", A.requireUser(), h(async (req, res) => res.json(await I.say(req.user!, String(req.params.id), String(req.body?.text ?? ""), req.body?.attachments, req.body?.inputs))));
   r.post("/sessions/:id/messages/:mid/cancel", A.requireUser(), h(async (req, res) => {
     const sid = String(req.params.id), mid = Number(req.params.mid); await I.getSession(req.user!, sid); // workspace check
     const own = (await db().query("SELECT 1 FROM app_messages WHERE id=$1 AND session_id=$2", [mid, sid])).rowCount;

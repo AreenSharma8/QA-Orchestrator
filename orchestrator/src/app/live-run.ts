@@ -12,11 +12,10 @@ export async function typeInto(loc: Locator, value: string) {
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
 import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
-import { securityCheck, type SecResult } from "./websec.ts";
+import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
 import type { ConsoleMsg } from "./evidence.ts";
-import { agentModel, AgentUnavailable, hintOf, observe, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type Hint, type TestDatum } from "./agent.ts";
+import { agentModel, AgentUnavailable, hintOf, observe, type FormField, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type Hint, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "../scope.ts";
-import { dockerStatus } from "../executor.ts";
 import { isIrreversible, NAME_SHIM } from "../discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "./bus.ts";
 import { scrubHar, scrubHeaders, scrubText } from "./scrub.ts";
@@ -43,6 +42,10 @@ export interface RunInput {
   hints?: () => Promise<(string | Hint)[]>;
   /** When the session was queued (for the queue wait in the timing). */
   queuedAt?: string;
+  /** Posts a request for form values to the session chat (id, text, fields). */
+  askInputs?: (req: { id: string; text: string; fields: FormField[] }) => Promise<void>;
+  /** The tester's answer to a request: values by field key, null when they skipped, undefined while unanswered. */
+  inputAnswer?: (id: string) => Promise<Record<string, string> | null | undefined>;
   /** Posts the AI agent's question to the session chat. */
   ask?: (text: string) => Promise<void>;
 }
@@ -50,6 +53,12 @@ export interface RunInput {
  * How long a stuck AI agent waits for a tester hint: QA_AGENT_HELP_WAIT_S, else 60 s when someone is watching
  * (visible browser, or the tester already sent a hint in this run) and 0 (no waiting) otherwise.
  */
+/** How long the run waits for form values in the chat: QA_INPUT_WAIT_S, else 180 s when someone is watching, else 0 (no asking). */
+export function inputWaitSeconds(watching: boolean): number {
+  const v = process.env.QA_INPUT_WAIT_S;
+  if (v !== undefined && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Math.min(900, Number(v)));
+  return watching ? 180 : 0;
+}
 export function helpWaitSeconds(watching: boolean): number {
   const v = process.env.QA_AGENT_HELP_WAIT_S;
   if (v !== undefined && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Math.min(600, Number(v)));
@@ -62,6 +71,8 @@ export interface RunSummary {
   browser?: string; appBuild?: string; trace?: string; traceNote?: string; console?: string;
   uiPages?: number; security?: { findings: number; high: number; medium: number; zapRan: boolean; note: string };
   timing?: RunTiming;
+  /** Tester messages that came in too late to be carried out (a rerun from the chat includes them). */
+  unfollowed?: string[];
 }
 /** How long each part of the run took, and the model calls (count, total, average, slowest, with an image or not). */
 export interface RunTiming {
@@ -76,6 +87,8 @@ const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|no
 const WRONG_PASSWORD = /(wrong|incorrect|invalid) (password|credentials)|password (is )?(wrong|incorrect)/i;
 const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
 const TESTER_BUDGET_MS = Number(process.env.QA_TESTER_BUDGET_S ?? 300) * 1000; // each batch of tester instructions gets at least this much AI time
+/** Time spent waiting for the tester and their instructions can lengthen a run, up to this cap from its start. */
+const RUN_MAX_MS = Number(process.env.QA_WEB_RUN_MAX_S ?? 2700) * 1000;
 /** An "anything to check?" answer written as steps to carry out ("click…", "go to… then…", several lines) runs as a task, not a pass/fail check. */
 export const looksLikeSteps = (t: string) => /\n\s*\S/.test(t.trim()) || /→|->|\bthen\b/i.test(t) || /^\s*[-*\d.)\s]*(click|go|open|select|choose|add|proceed|fill|enter|type|navigate|move|scroll|log ?in|sign ?(in|up)|search|check ?out|buy|pick)\b/i.test(t);
 const SLOW_MS = Number(process.env.QA_SLOW_PAGE_MS ?? 10_000); // page counts as slow when requests have not settled by then
@@ -83,6 +96,8 @@ const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
 
 export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const t0 = Date.now(), startedAt = new Date().toISOString();
+  /** Moves the run's time limit later (time spent waiting for the tester, their instructions), never past RUN_MAX_MS. */
+  const extendRun = (until: number) => { inp.deadline = Math.max(inp.deadline, Math.min(t0 + RUN_MAX_MS, until)); };
   fs.mkdirSync(path.join(inp.outDir, "shots"), { recursive: true });
   const secrets = [...(inp.credentials ? [inp.credentials.username, inp.credentials.password] : []), ...(inp.data ?? []).map((d) => d.value)];
   const target = new URL(inp.target), site = target.hostname.replace(/^www\./, "");
@@ -91,7 +106,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const loginFormMissing = (aiTried: boolean) => defect({ kind: "check_failed", title: "Login form not found", detail: `No password field on the start page, behind a login link, or at /login${aiTried ? "; the AI agent could not find one either" : ""}` });
   const consoleMsgs: ConsoleMsg[] = [], initiators = new Map<string, string>();
   let typedSecret = false, browserVersion = "", appBuild = "";
-  const uiPages: UiPage[] = []; let sec: SecResult | undefined;
+  const uiPages: UiPage[] = []; let sec: SecResult | undefined, unfollowed: string[] = [];
   let loginGap = false, journeyGap = false, guessing = false, agent: AgentReport | undefined; // guessing: a 404 on a URL we guessed is not a site defect
   const seen = new Set<string>(); let shots = 0, reqId = 0, lastFrame = 0, login: RunSummary["login"] = "skipped";
   // Step texts can quote page content (field values, "Welcome <email>"): the test account is removed before they are stored or streamed.
@@ -103,7 +118,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   // Load the model now, while the browser starts: the first call otherwise waits ~20-30 s for it.
   if (agentModel()) { const tw = Date.now(); void warmUp().then((ms) => { warmUpMs = ms; if (ms !== undefined) sideStage("Load the AI model (in the background)", tw); }); }
   // Wake Docker now if the security check will need it (a paused Docker Desktop engine can take a while to answer).
-  if (inp.plan.flows.includes("security") && process.env.QA_ZAP !== "0") { const td = Date.now(); void dockerStatus().then((d) => sideStage(d.ok ? `Wake Docker for the security check (Docker ${d.version})` : `Docker check: ${d.reason}`, td)); }
+  // The OWASP ZAP scan only needs the public site: it starts now and runs in Docker while the browser works
+  // (it takes several minutes on a live site); the security step at the end collects its result.
+  let zapEarly: Promise<ZapResult> | undefined; const zapStop = new AbortController();
+  if (inp.plan.flows.includes("security") && process.env.QA_ZAP !== "0") {
+    const tz = Date.now();
+    zapEarly = zapBaseline(inp.target, inp.outDir, Math.max(120_000, Math.min(480_000, inp.deadline - Date.now() - 120_000)), zapStop.signal)
+      .catch((e: Error) => ({ ran: false, note: `OWASP ZAP did not run: ${e.message}`, findings: [] }))
+      .finally(() => sideStage("OWASP ZAP scan (in Docker, from the start of the run)", tz));
+  }
   const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text: scrubText(text, secrets)!, status, at: new Date().toISOString() }; steps.push(s); inp.emit({ type: "step", ...s }); if (process.env.QA_DEBUG_STEPS) console.log("[step]", s.status, s.text); };
   const onSite = (u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === site || h.endsWith(`.${site}`); } catch { return false; } };
 
@@ -422,6 +445,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         const q = scrubText(question, secrets)!;
         await inp.ask!(`${q} Type a hint in the chat below (for example "click Login Here first"). I'll wait ${wait} s, then carry on without one.`).catch(() => {});
         step(`AI agent is stuck and asked you for a hint in the chat (waiting up to ${wait} s)`, "warn");
+        const th = Date.now();
+        try {
         for (const until = Date.now() + wait * 1000; Date.now() < until;) {
           await checkpoint();
           const h = await inp.hints!().catch(() => [] as (string | Hint)[]);
@@ -430,8 +455,34 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         }
         step("No hint came in; the AI agent carries on", "info");
         return undefined;
+        } finally { extendRun(inp.deadline + (Date.now() - th)); }
       } : undefined,
-      takeover: !!inp.hints }; // a chat message during the run ends the AI's current task and becomes the next one
+      takeover: !!inp.hints, // a chat message during the run ends the AI's current task and becomes the next one
+      formsAsked: new Set<string>(),
+      allowCodOrder: !!inp.plan.allowPlaceOrder,
+      askInputs: inp.askInputs && inp.inputAnswer ? async (fields, where) => {
+        const wait = inputWaitSeconds(WATCH || (inp.hints ? (await inp.hints()).length > 0 : false));
+        if (!wait) return undefined;
+        const id = `in-${Date.now().toString(36)}`, names = fields.map((f) => f.label);
+        await inp.askInputs!({ id, fields, text: `I found ${fields.length} field${fields.length === 1 ? "" : "s"} to fill on ${where}: ${names.join(", ")}. Enter the values in the form below, or type them in the chat separated by commas in this order (use ; or new lines if a value has a comma). Type "skip" to let me choose test values. I'll wait ${wait} s. Payment fields are never filled.` }).catch(() => {});
+        step(`AI is asking you for ${fields.length} form value(s) on ${where} in the chat (waiting up to ${wait} s)`, "warn");
+        const tw = Date.now();
+        try {
+        for (const until = Date.now() + wait * 1000; Date.now() < until;) {
+          await checkpoint();
+          const a = await inp.inputAnswer!(id).catch(() => undefined);
+          if (a === null) { step("You skipped the form: the AI fills it only if the task needs it", "info"); return undefined; }
+          if (a) {
+            // Your values are kept out of logs, prompts, the HAR and the report, like the test account.
+            for (const [k, v] of Object.entries(a)) if (v && v.trim().length >= 3) { secrets.push(v.trim()); (actx.data ??= []).push({ name: `input.${k}`, kind: "other", value: v.trim() }); }
+            return a;
+          }
+          await page!.waitForTimeout(1500);
+        }
+        step("No values came in for the form; the AI carries on", "info");
+        return undefined;
+        } finally { extendRun(inp.deadline + (Date.now() - tw)); } // the time you took to answer does not count against the run
+      } : undefined };
     phase("plan");
     let planning: Promise<void> | undefined;
     if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
@@ -622,6 +673,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
      * and runs now. A newer message ends it and the newer batch runs instead. Returns true when any ran.
      */
     let tookOver = false;
+    /** What the AI is told about orders: only Cash on Delivery, and only when the run allows it. */
+    const orderRule = inp.plan.allowPlaceOrder ? "If the steps ask to place the order, choose Cash on Delivery first, then click Place Order; never pay by card or UPI." : "Never place an order or pay.";
     const followTester = async (): Promise<boolean> => {
       if (!actx.hints || stop || !agentOk()) return false;
       let ran = false;
@@ -630,10 +683,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         if (all.length <= followed) break;
         const fresh = all.slice(followed), earlier = all.slice(Math.max(0, followed - 3), followed);
         followed = all.length; ran = tookOver = true;
+        extendRun(Date.now() + TESTER_BUDGET_MS + 240_000); // room for the instructions, then security and the report
         actx.deadline = Math.max(actx.deadline, Math.min(inp.deadline - 180_000, Date.now() + TESTER_BUDGET_MS));
         phase("act");
-        const text = `Do what the tester asks${fresh.length > 1 ? ", in this order" : ""}: ${fresh.map((h) => h.text.trim()).join(" Then: ")}${earlier.length ? ` (Earlier messages, for context only: ${earlier.map((h) => h.text.trim()).join(" / ")})` : ""}. Never place an order or pay. Finish with done when it is done.`;
-        const r = await runOne({ id: `G-tester-${followed}`, kind: "task", origin: "user", text });
+        const text = `Do what the tester asks${fresh.length > 1 ? ", in this order" : ""}: ${fresh.map((h) => h.text.trim()).join(" Then: ")}${earlier.length ? ` (Earlier messages, for context only: ${earlier.map((h) => h.text.trim()).join(" / ")})` : ""}. ${orderRule} Finish with done when it is done.`;
+        const r = await runOne({ id: `G-tester-${followed}`, kind: "task", origin: "user", text, instruction: fresh.length === 1 ? fresh[0].text.trim() : undefined });
         if (!r) break;
         if (r.outcome === "replaced") { step("Newer messages came in; the AI follows those instead", "info"); continue; }
         step(r.outcome === "done" ? `Your instructions are done${r.reason ? `: ${r.reason}` : ""}` : `The AI could not finish your instructions (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
@@ -676,7 +730,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         // Written as steps to carry out: a task (text-only steps, no verdict) rather than a pass/fail check.
         phase("act");
         await open(inp.target, "Back to the start page for your steps");
-        const r = await runOne({ id: "G-user-steps", kind: "task", origin: "user", text: `Follow the tester's steps: ${inp.plan.expected.replace(/\s*\n\s*/g, " / ")}. Never place an order or pay. Finish with done when the steps are done.` });
+        const r = await runOne({ id: "G-user-steps", kind: "task", origin: "user", text: `Follow the tester's steps: ${inp.plan.expected.replace(/\s*\n\s*/g, " / ")}. ${orderRule} Finish with done when the steps are done.` });
         if (r?.outcome === "replaced") await followTester();
         else if (r) step(r.outcome === "done" ? `Your steps are done: ${r.reason}` : `The AI could not finish your steps (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
       } else if (inp.plan.expected) await verify({ id: "G-user", kind: "verify", origin: "user", text: inp.plan.expected });
@@ -717,15 +771,31 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     // ---- SECURITY: OWASP ZAP baseline (passive) + header / cookie / traffic checks ----
     if (inp.plan.flows.includes("security")) {
       await checkpoint();
-      step("Security check · OWASP ZAP baseline (passive scan, about 2 minutes) and header, cookie and traffic checks");
+      step(`Security check · header, cookie and traffic checks${zapEarly ? ", and the OWASP ZAP scan that started with the run" : ""}`);
       const tokenKeys = await page.evaluate(() => { try { return Object.keys(localStorage).filter((k) => /token|jwt|auth|session|access/i.test(k)); } catch { return []; } }).catch(() => [] as string[]);
       const loginPost = [...net].reverse().find((n) => n.method === "POST" && /login|signin|auth/i.test(n.url));
-      sec = await securityCheck(inp.target, inp.outDir, net, { tokenKeys, loginPostUrl: loginPost?.url }, { zapTimeoutMs: Math.max(60_000, Math.min(300_000, inp.deadline - Date.now() - 30_000)) });
+      let zapRes = zapEarly ? await zapEarly : undefined;
+      if (zapRes && !zapRes.ran && /in time/.test(zapRes.note)) {
+        // On a busy machine (browser + AI model + ZAP) the scan can starve; the browser and the model are idle now.
+        if (ideas) await ideas;
+        extendRun(Date.now() + 420_000);
+        step("OWASP ZAP did not finish while the browser and the AI were busy; scanning again now that they are idle (up to 6 minutes)", "info");
+        const tz = Date.now();
+        zapRes = await zapBaseline(inp.target, inp.outDir, Math.max(120_000, Math.min(360_000, inp.deadline - Date.now() - 60_000)), zapStop.signal).catch((e: Error) => ({ ran: false, note: `OWASP ZAP did not run: ${e.message}`, findings: [] }));
+        sideStage("OWASP ZAP scan, second try", tz);
+      }
+      sec = await securityCheck(inp.target, inp.outDir, net, { tokenKeys, loginPostUrl: loginPost?.url }, { zap: zapRes ? Promise.resolve(zapRes) : undefined });
       const hi = sec.findings.filter((f) => f.risk === "High").length, med = sec.findings.filter((f) => f.risk === "Medium").length;
       step(`Security check done: ${sec.findings.length} finding(s) (${hi} high, ${med} medium). ${sec.zap.note}`, hi ? "fail" : med ? "warn" : "pass");
     }
     await followTester(); // messages sent during the security check
     if (ideas) await ideas;
+    await followTester(); // ...and while the UI ideas were written
+    if (inp.hints) {
+      const all = (await actx.hints!().catch(() => [])).map(hintOf);
+      unfollowed = all.slice(followed).map((h) => h.text);
+      if (unfollowed.length) step(`Not carried out: ${unfollowed.length} message(s) came in when the AI could no longer act (${unfollowed.map((x) => `"${x.slice(0, 60)}"`).join(", ")}). Type "rerun" in the chat to start a new run that does them.`, "warn");
+    }
 
     // ---- REPORT ----
     stage("Report");
@@ -743,6 +813,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
 
   async function finish(outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
     stage("Save evidence");
+    zapStop.abort(); // a scan still going when the run stops (cancelled or failed) is removed
     // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
     let trace: string | undefined, traceNote: string | undefined;
     if (context) {
@@ -770,7 +841,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
       har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent,
       browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
-      uiPages: uiPages.length || undefined,
+      uiPages: uiPages.length || undefined, unfollowed: unfollowed.length ? unfollowed : undefined,
       security: sec ? { findings: sec.findings.length, high: sec.findings.filter((f) => f.risk === "High").length, medium: sec.findings.filter((f) => f.risk === "Medium").length, zapRan: sec.zap.ran, note: sec.zap.note } : undefined,
     };
     stage();

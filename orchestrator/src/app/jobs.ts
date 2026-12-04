@@ -95,6 +95,8 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
           : { text: String(x.text ?? ""), images: (x.attachments ?? []).flatMap((id) => { if (!hintImages.has(id)) hintImages.set(id, loadImages(sid, [id])[0]); const im = hintImages.get(id); return im ? [im] : []; }) });
       },
       queuedAt: row.intake.queuedAt,
+      askInputs: async (req) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: req.text, inputRequest: { id: req.id, fields: req.fields.map(({ key, label, type, required, options }) => ({ key, label, type, required, options })) } })]); bus.publish(sid, { type: "chat" }); },
+      inputAnswer: async (id) => { const r = (await db().query("SELECT intake->'inputAnswers'->$2 AS a, (intake->'inputAnswers') ? $2 AS has FROM app_test_sessions WHERE id=$1", [sid, id])).rows[0]; return r?.has ? (r.a as Record<string, string> | null) : undefined; },
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
   } catch (e) { // the browser could not even start
@@ -106,6 +108,7 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
   await say(sid, summary.outcome === "defect_detected" ? `Run finished with ${summary.defects} defect${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}`, { run: true });
+  if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
   if (summary.defects) await (await import("./jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   return summary;

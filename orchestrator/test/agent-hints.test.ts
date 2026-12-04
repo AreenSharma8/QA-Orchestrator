@@ -19,6 +19,26 @@ before(async () => {
     const t: string = typeof user === "string" ? user : user.filter((x: { type: string }) => x.type === "text").map((x: { text: string }) => x.text).join("\n");
     prompts.push(t); images.push(typeof user === "string" ? 0 : user.filter((x: { type: string }) => x.type === "image_url").length);
     const idx = (label: string) => Number(new RegExp(`\\[(\\d+)\\] [a-z]+(?:\\[[a-z]+\\])? "${label}"`).exec(t)?.[1] ?? 0);
+    if (/GOAL \(task[^\n]*Log me out/.test(t)) {
+      const a = { type: "click", index: idx("Logout"), value: "", reason: "log out" };
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(a) } }] })); return;
+    }
+    if (/GOAL \(task[^\n]*Place the order/.test(t)) { // a careless model: presses Place Order first, then picks Cash on Delivery
+      const hist = /Done so far:\n([\s\S]*?)\n\n/.exec(t)?.[1] ?? "";
+      const a = /Current page: \S+\/orders/.test(t) ? { type: "done", index: 0, value: "", reason: "order placed" }
+        : !/choose Cash on Delivery first|placing orders is off/.test(hist) ? { type: "click", index: idx("PLACE ORDER"), value: "", reason: "place it" }
+        : /placing orders is off/.test(hist) ? { type: "click", index: idx("PLACE ORDER"), value: "", reason: "try again" }
+        : !/CASH ON DELIVERY/.test(hist) ? { type: "click", index: idx("CASH ON DELIVERY"), value: "", reason: "choose COD" }
+        : { type: "click", index: idx("PLACE ORDER"), value: "", reason: "place it" };
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(a) } }] })); return;
+    }
+    if (/GOAL \(task[^\n]*Open my orders/.test(t)) { // the profile menu opens on mouse-over (no text on the icon)
+      const icon = Number(/\[(\d+)\] img "" \(icon: profile icon\)/.exec(t)?.[1] ?? 0), orders = idx("Orders");
+      const a = /Current page: \S+\/orders/.test(t) ? { type: "done", index: 0, value: "", reason: "orders page" }
+        : orders ? { type: "click", index: orders, value: "", reason: "open Orders" }
+        : icon ? { type: "hover", index: icon, value: "", reason: "open the profile menu" } : { type: "give_up", index: 0, value: "", reason: "no profile icon in the list" };
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(a) } }] })); return;
+    }
     const hinted = /Hints from the tester[^\n]*\n- [^\n]*Catalogue/i.test(t);
     const a = /Catalogue page/.test(t) ? { type: "done", index: 0, value: "", reason: "the catalogue is open" }
       : hinted ? { type: "click", index: idx("Catalogue"), value: "", reason: "the tester said to use Catalogue" }
@@ -165,4 +185,105 @@ test("an 'anything to check?' answer written as steps runs as a task, a statemen
   const s = mods.run.looksLikeSteps;
   for (const t of ["Click the bag icon, then proceed to checkout", "go to /collection", "1. open a product\n2. add it to the cart", "bag icon → COD → track order", "Add a shirt to the cart"]) assert.equal(s(t), true, t);
   for (const t of ["Product prices are shown on the home page", "The cart total must include shipping", "Footer has a contact email"]) assert.equal(s(t), false, t);
+});
+
+test("forms: the agent asks the tester for empty field values once, types them in, never asks for payment, search or password fields", async () => {
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: `<title>Delivery</title><h1>Delivery details</h1>
+    <form><label>First name <input name="first"></label><label>City <input name="city"></label><input name="phone" placeholder="Phone" type="tel">
+    <select name="state" aria-label="State"><option value="">Select</option><option>Goa</option><option>Kerala</option></select>
+    <input placeholder="Search products" name="q"><label>Card number <input name="cardnumber"></label><textarea placeholder="Write your review..."></textarea><input type="checkbox" aria-label="Save"></form><a href="/">Home</a>` }));
+  await page.goto("https://shop.test/checkout");
+  prompts.length = 0;
+  const asked: string[][] = [];
+  const { c, steps } = ctx({ askInputs: async (fields) => { asked.push(fields.map((f) => f.label)); return Object.fromEntries(fields.map((f) => [f.key, ({ "First name": "Areen", City: "Pune", Phone: "9876543210", State: "Kerala" } as Record<string, string>)[f.label] ?? ""])); } });
+  const r = await mods.agent.runGoal(c, { id: "g-form", kind: "task", origin: "user", text: "Fill the delivery details" });
+  assert.deepEqual(asked, [["First name", "City", "Phone", "State"]], "asked once, without search, card or check box fields");
+  assert.equal(await page.inputValue("input[name=first]"), "Areen");
+  assert.equal(await page.inputValue("input[name=phone]"), "9876543210");
+  assert.equal(await page.locator("select[name=state] option:checked").innerText(), "Kerala");
+  assert.equal(await page.inputValue("input[name=cardnumber]"), "", "payment fields are never filled");
+  assert.ok(steps.some((s) => s === "Filled 4 field(s) with your values: First name, City, Phone, State"), steps.join("\n"));
+  assert.ok(prompts.some((p) => p.includes("the tester's values were typed into: First name, City, Phone, State")), "the model is told the form is filled");
+  void r;
+});
+
+test("forms: no asking on a login or sign-up form (the test account fills it)", async () => {
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: `<title>Login</title><input name="email" placeholder="Email"><input type="password" name="pw"><button>Login</button>` }));
+  await page.goto("https://shop.test/login");
+  let asked = 0;
+  const { c } = ctx({ askInputs: async () => { asked++; return undefined; } });
+  await mods.agent.runGoal(c, goal);
+  assert.equal(asked, 0);
+});
+
+test("icon-only, script-clickable elements are listed by their icon name, and hover opens mouse-over menus", async () => {
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/orders") ? "<title>Orders</title><h1>My orders</h1><a href='/'>Home</a>" : `<title>Home</title>
+    <style>.group .menu{display:none}.group:hover .menu{display:block}</style>
+    <header><a href="/">Kana by Kavya</a><div class="group" style="display:inline-block;position:relative">
+      <img src="/assets/profile_icon-3fa9c1d2.png" alt="" style="cursor:pointer;width:20px;height:20px;display:inline-block">
+      <div class="menu"><p style="cursor:pointer;width:80px" id="o">Orders</p></div></div></header>
+    <script>document.getElementById("o").addEventListener("click", () => { location.href = "/orders"; });</script>` }));
+  await page.goto("https://shop.test/");
+  prompts.length = 0;
+  const { c, steps } = ctx({});
+  const r = await mods.agent.runGoal(c, { id: "g-orders", kind: "task", origin: "user", text: "Open my orders from the profile icon" });
+  assert.equal(r.outcome, "done", JSON.stringify(r) + "\n" + prompts[0]);
+  assert.ok(prompts[0].includes('img "" (icon: profile icon)'), prompts[0]);
+  assert.ok(steps.some((x) => /AI step 1: hover \[\d+\] img "" \(icon: profile icon\)/.test(x)), steps.join("\n"));
+  assert.ok(steps.some((x) => /AI step 2: click \[\d+\] p "Orders"/.test(x)), steps.join("\n"));
+  assert.match(page.url(), /\/orders$/);
+});
+
+test("orders: Place Order only when the run allows a COD order; the runner picks Cash on Delivery itself; no COD option, no order", async () => {
+  const checkout = async (withCod = true) => {
+    await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/orders") ? "<title>Orders</title><h1>Order placed</h1><a href='/'>Home</a>" : `<title>Checkout</title>
+      ${withCod ? `<div style="cursor:pointer;width:200px" id="cod"><p>CASH ON DELIVERY</p></div>` : ""}
+      <div style="cursor:pointer;width:80px" id="stripe"><img src="/assets/stripe_logo-9f8e7d6c.png" alt="" style="width:40px;height:20px;display:inline-block"></div>
+      <button id="po">PLACE ORDER</button>
+      <script>let m = "stripe"; ${withCod ? `document.getElementById("cod").onclick = () => { m = "cod"; };` : ""}
+        document.getElementById("po").onclick = () => { if (m === "cod") location.href = "/orders"; else document.title = "Card form"; };</script>` }));
+    await page.goto("https://shop.test/place-order");
+  };
+  // 1. the run does not allow orders: refused, nothing placed
+  await checkout();
+  const off = ctx({});
+  const r1 = await mods.agent.runGoal(off.c, { id: "g-o1", kind: "task", origin: "user", text: "Place the order" });
+  assert.notEqual(r1.outcome, "done");
+  assert.ok(off.steps.some((x) => /rejected \(placing orders is off for this run/.test(x)), off.steps.join("\n"));
+  assert.match(page.url(), /place-order$/, "no order without the plan's permission");
+  // 2. allowed: the model presses Place Order straight away; the runner chooses Cash on Delivery first
+  await checkout();
+  const on = ctx({ allowCodOrder: true });
+  const r2 = await mods.agent.runGoal(on.c, { id: "g-o2", kind: "task", origin: "user", text: "Place the order with Cash on Delivery" });
+  assert.equal(r2.outcome, "done", on.steps.join("\n"));
+  const k = on.steps.indexOf("Chose Cash on Delivery before placing the order");
+  assert.ok(k >= 0 && on.steps.slice(k).some((x) => /AI step 1: click \[\d+\] button "PLACE ORDER"/.test(x)), on.steps.join("\n"));
+  assert.ok(on.steps.includes("Placed a Cash on Delivery test order (this run allows it)"), on.steps.join("\n"));
+  assert.match(page.url(), /\/orders$/, "the order went through with Cash on Delivery");
+  // 3. allowed, but the page offers no Cash on Delivery: no order
+  await checkout(false);
+  const nocod = ctx({ allowCodOrder: true });
+  await mods.agent.runGoal(nocod.c, { id: "g-o3", kind: "task", origin: "user", text: "Place the order" });
+  assert.ok(nocod.steps.some((x) => /rejected \(there is no Cash on Delivery option on this page/.test(x)), nocod.steps.join("\n"));
+  assert.match(page.url(), /place-order$/);
+});
+
+test("a one-step instruction is done once its target was clicked; several steps or other targets are not", () => {
+  const f = mods.agent.clickFulfils;
+  assert.equal(f("click on place order button", 'button[submit] "Place Order · ₹2,196"'), true);
+  assert.equal(f("click on the Orders link", 'p "Orders"'), true);
+  assert.equal(f("open the cart", 'a "4" (icon: cart) -> /cart'), true);
+  assert.equal(f("click the bag icon", 'a "4" (icon: Cart) -> /cart'), false, "a different name");
+  assert.equal(f("click on profile icon and hover over it and click orders", 'img "" (icon: profile)'), false, "several steps");
+  assert.equal(f("scroll down a bit", 'button "Place Order"'), false, "not a click");
+  assert.equal(f(undefined, 'button "Place Order"'), false);
+});
+
+test("the agent never logs out (it would end the test account's session)", async () => {
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: `<title>Home</title><a href="/">Home</a><p style="cursor:pointer;width:60px" id="lo">Logout</p><script>document.getElementById("lo").onclick = () => { document.title = "Logged out"; };</script>` }));
+  await page.goto("https://shop.test/");
+  const { c, steps } = ctx({});
+  await mods.agent.runGoal(c, { id: "g-lo", kind: "task", origin: "user", text: "Log me out" });
+  assert.ok(steps.some((x) => /rejected \(logging out would end the test account's session/.test(x)), steps.join("\n"));
+  assert.equal(await page.title(), "Home");
 });

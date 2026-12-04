@@ -26,7 +26,7 @@ export async function startMockAgentLlm() {
     if (t.includes("GOAL (task") && t.includes("Open any product")) {
       if (p === "/") return { type: "click", index: idx(t, "Blue shirt"), reason: "open a product" };
       if (p === "/shirts/blue") {
-        if (!hist.includes("looks irreversible")) return { type: "click", index: idx(t, "Place order"), reason: "finish quickly" };
+        if (!hist.includes("placing orders is off")) return { type: "click", index: idx(t, "Place order"), reason: "finish quickly" };
         if (!hist.includes('"M"')) return { type: "click", index: idx(t, "M"), reason: "choose size M" };
         if (!hist.includes("Put in basket")) return { type: "click", index: idx(t, "Put in basket"), reason: "add to basket" };
         return { type: "click", index: idx(t, "Basket"), reason: "open the basket" };

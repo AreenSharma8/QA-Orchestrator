@@ -25,10 +25,12 @@ export type Question =
 export interface Probe { url: string; finalUrl: string; status: number; ms: number; title: string; spa: boolean; hasLogin: boolean; hasSignup: boolean; hasCart: boolean; hasCheckout: boolean; payments: string[]; error?: string }
 export interface Plan { flows: string[]; credentials?: { label: string }; expected?: string; allowPlaceOrder: boolean; host: string }
 export type SessionState = "idle" | "clarifying" | "ready" | "queued" | "running" | "defect_detected" | "completed" | "failed";
+export interface InputField { key: string; label: string; type: string; required: boolean; options?: string[] }
 export interface Attachment { id: string; type: string; size: number; name?: string }
 export interface ReplyTiming { receivedAt: string; ackMs: number; firstWordsMs?: number; totalMs?: number; stages: { name: string; ms: number }[]; images: number }
 export interface Message { id: number; role: "ai" | "user" | "system"; body: { text: string; questions?: string[]; ready?: boolean; hint?: boolean; help?: boolean; attachments?: Attachment[];
-  ai?: boolean; pending?: boolean; status?: string; timing?: ReplyTiming; model?: string; cancelled?: boolean; superseded?: boolean; error?: string }; created_at: string }
+  ai?: boolean; pending?: boolean; status?: string; timing?: ReplyTiming; model?: string; cancelled?: boolean; superseded?: boolean; error?: string;
+  inputRequest?: { id: string; fields: InputField[] }; answered?: boolean; inputAnswer?: boolean; newSession?: string }; created_at: string }
 export interface RunTiming { queuedMs?: number; warmUpMs?: number; stages: { name: string; startedAt: string; ms: number; parallel?: boolean }[];
   ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } } }
 export interface PerfRun { id: string; target_url: string; state: SessionState; created_at: string; outcome: string | null; duration_ms: number | null; timing: RunTiming | null; ai_calls: number | null }

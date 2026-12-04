@@ -1,0 +1,81 @@
+# Re-architecture roadmap
+
+The plan agreed on 4 December 2026, adapted to this codebase. Each phase ends with every test passing and its own commit(s). Phases 1–3 are blockers; the rest depend on them.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Backend framework | **Fastify** (schema validation, throughput). All Express routes are rewritten. |
+| Repository | **Full monorepo**: `apps/web`, `apps/api`, `apps/worker`, `apps/cli`, `packages/core`, `packages/runner`, plus `packages/data` (database, migrations, queue, live bus) and `packages/ai` (model client), which api and worker both need. |
+| AI | One **provider-neutral client** (OpenAI-compatible, JSON-schema output, streaming). Two tiers set in `.env`: a fast text model for routine steps (e.g. OpenCode DeepSeek v4.1 Flash free) and a vision model for screenshots and verdicts (e.g. Gemini free tier). Local Ollama stays a fallback. Decisions cached by page fingerprint. |
+| Isolation | **Runner interface now**, with a hardened **DockerRunner** (tier 1), egress allowlist, janitor and clean-state guarantees. A **FirecrackerRunner** is stubbed behind the same interface for a Linux/KVM host (KVM exists in this laptop's WSL2, but 8 GB RAM is too little for a microVM fleet). |
+| Not possible from this machine | Real Safari, macOS, iOS, Windows VMs and Android farms need Apple hardware, Windows licences or device providers. The runner interface leaves a slot for them. |
+
+## Where today's code goes
+
+| Today | New home |
+|---|---|
+| `web/` | `apps/web` (Next.js 16 latest patch, Tailwind v4) |
+| `orchestrator/src/server.ts`, `app/routes.ts`, `auth.ts`, `oidc.ts`, `intake.ts`, `assist.ts`, `vault.ts`, `jira.ts`, `pdf.ts`, `mock-jira.ts` | `apps/api` (Fastify) |
+| `app/jobs.ts` (worker part) | `apps/worker` |
+| `cli.ts`, `pipeline.ts`, `report.ts`, `store.ts`, `summarize.ts`, `embed.ts`, `catalog/store.ts`, `scripts/` | `apps/cli` |
+| `types.ts`, `scope.ts`, `guardrails.ts`, `fingerprint.ts`, `score.ts`, `redact.ts`, `memory.ts`, `testcases.ts`, `testdata.ts`, `detect.ts`, `plan.ts`, `catalog/*` (except store), `app/scrub.ts`, `app/security.ts`, `app/evidence.ts`, shared types (plan, intake, run summary, defects) | `packages/core` (+ new `policy.ts`: action policy) |
+| `app/db.ts`, `app/bus.ts`, queue producer from `app/jobs.ts`, uploads/run paths from `app/assist.ts`, `db/*.sql` | `packages/data` (+ migration runner, `run_events`) |
+| `llm.ts`, model client from `app/agent.ts` (`chatJson`, `chatStream`, `warmUp`) | `packages/ai` |
+| `runners/*`, `executor.ts`, `runner-cli.ts`, `discovery/*`, `app/live-run.ts`, agent loop from `app/agent.ts`, `uireview.ts`, `websec.ts`, `annotate.ts`, `panels.ts`, `report-html.ts` | `packages/runner` (+ `Runner` interface) |
+| `demo-app/`, `ai/` (Python), `docker/`, `targets/` | unchanged (`ai/` later folds into `packages/ai`) |
+
+## Phases
+
+### Phase 1: Stack and structure
+1. Monorepo restructure as above, cycles broken (shared types and the queue producer move down into packages). Behaviour unchanged; all tests pass.
+2. Fastify replaces Express: same routes and responses, schema validation on every body and query, SSE, raw image uploads, cookies, CSRF, OIDC.
+3. Tailwind v4 (official upgrade tool, CSS-first config), Next.js latest 16.x patch, BullMQ latest 6.x, versions pinned.
+
+### Phase 2: Foundation
+1. **Migrations**: numbered SQL files with a runner and a `schema_migrations` table (replaces "run every .sql at start").
+2. **Data model**: projects, flow-catalog versions, runs, steps, evidence, defects, regressions, browser/OS matrix results.
+3. **Job state machine**: `queued → running → passed | failed | cancelled`, side states `retrying`, `interrupted`; every transition written to `run_events` with a sequence number (the database is the source of truth, Redis only delivers).
+4. Idempotent steps (`run_id + step_id`), retries only for retryable errors with exponential backoff, cancellation checked between steps, stalled-job recovery that ends as `interrupted` after N recoveries (fixes runs left "running" when the servers stop), dead-letter queue with a retry button, per-project and global concurrency, PR runs above scheduled checks.
+5. **Action policy** module: every action is `read`, `safe`, `risky` (needs an approval token, e.g. a Cash on Delivery order) or `blocked` (pay, delete, log out, leave scope). The agent cannot bypass it.
+6. **Scope allowlist**: registered, owner-confirmed domains; ZAP and hosted runs only against them.
+
+### Phase 3: Isolation
+1. `Runner` interface (`start`, `exec`, `collectEvidence`, `stop`); the job system only talks to it.
+2. `DockerRunner`: non-root, read-only root filesystem, dropped capabilities, seccomp, CPU/memory/PID/time limits, no Docker socket or host mounts, a fresh network and profile per run.
+3. Egress proxy with the registered domains; private ranges and `169.254.169.254` blocked and logged.
+4. Janitor job removing containers older than their maximum runtime; clean state between runs.
+5. Tier policy chosen by the job (trusted → Docker; user URLs/production → microVM or managed sandbox); `FirecrackerRunner` stub.
+6. Acceptance tests: metadata address blocked, fork bomb contained, no files leak between runs, orphan removed by the janitor, start-up and run times recorded per tier.
+
+### Phase 4: Live stream and evidence
+1. SSE with `Last-Event-ID`: missed events replayed from `run_events`.
+2. Screencast backpressure: capped frame rate (2–5 fps), JPEG quality ~60, frames dropped when the client falls behind; only key screenshots stored.
+3. Evidence to object storage (MinIO locally, S3 in production) with size limits and retention.
+4. Redaction enforced in one place before any storage, AI call, log or report.
+
+### Phase 5: Faster AI decisions
+1. Provider-neutral client with two tiers (fast text / vision) configured in `.env`.
+2. Decision cache by page fingerprint + goal; per-run AI budget; timing per call (already recorded).
+3. Self-healing locators: role → label → text → test ID → AI, every healing logged and flagged for review.
+
+### Phase 6: Cross-browser visual grid
+1. Chromium, Firefox and WebKit on Linux (Docker tier); desktop, tablet and phone widths for each key route and state.
+2. One baseline per browser/OS; pixel diff with thresholds plus structural checks (overflow, clipped text, overlaps, missing images, differing computed styles).
+3. Stability: frozen animations, fixed clock and seed, masked dynamic areas.
+4. Console and network errors per browser; a browser × route grid with side-by-side diffs in the report; approved differences on an allowlist.
+
+### Phase 7: Flow discovery and reports
+1. Crawler with an exploration budget, page-state fingerprints, login through the vault, a reviewable flow catalog.
+2. Reports: run timeline from `run_events`, the visual grid, flake rates, defect fingerprints and regressions, a versioned quality score with its inputs.
+
+### Phase 8: PR-scoped runs and monitoring
+1. Changed files → routes and flows; only affected tests against a per-PR preview.
+2. Scheduled read-only checks (BullMQ repeatable jobs); alerts on confirmed failures (two of three runs), not single flakes.
+
+### Phase 9: Real browsers and operating systems
+Real Safari, Windows Chrome/Edge, macOS, iOS and Android through VM or device providers behind the `Runner` interface.
+
+### Throughout
+OpenTelemetry tracing from API through queue to runner; metrics for queue depth, run duration and failure rate; flake quarantine; Docker Compose for development, Linux KVM hosts and an egress allowlist in production.

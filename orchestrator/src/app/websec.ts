@@ -64,21 +64,31 @@ export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes)
   return out;
 }
 
-/** OWASP ZAP baseline in Docker (passive): returns alerts as findings. */
-async function zapBaseline(target: string, outDir: string, timeoutMs: number): Promise<{ ran: boolean; note: string; findings: SecFinding[] }> {
+export interface ZapResult { ran: boolean; note: string; findings: SecFinding[] }
+/**
+ * OWASP ZAP baseline in Docker (passive): returns alerts as findings. The container is named so that a timeout or
+ * a stopped run removes it (stopping the docker command alone leaves the container running). ZAP limits itself to
+ * a 1-minute spider and 3 minutes of passive scanning (-m 1 -T 3).
+ */
+export async function zapBaseline(target: string, outDir: string, timeoutMs: number, signal?: AbortSignal): Promise<ZapResult> {
   if (process.env.QA_ZAP === "0") return { ran: false, note: "OWASP ZAP was turned off for this run (QA_ZAP=0).", findings: [] };
   const docker = await dockerStatus();
   if (!docker.ok) return { ran: false, note: `OWASP ZAP did not run: ${docker.reason}. Check that Docker Desktop is running, then run the test again.`, findings: [] };
   const dir = path.join(outDir, "zap"); fs.mkdirSync(dir, { recursive: true });
   const url = target.replace(/\/\/(localhost|127\.0\.0\.1)/, "//host.docker.internal");
   const args = ["run", "--rm", "--user", "root", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
-    "--add-host", "host.docker.internal:host-gateway", "-v", `${dir}:/zap/wrk:rw`, "ghcr.io/zaproxy/zaproxy:stable", "zap-baseline.py", "-t", url, "-J", "zap.json", "-m", "1", "-I"];
+    "--add-host", "host.docker.internal:host-gateway", "-v", `${dir}:/zap/wrk:rw`, "ghcr.io/zaproxy/zaproxy:stable", "zap-baseline.py", "-t", url, "-J", "zap.json", "-m", "1", "-T", "3", "-I"];
+  const name = `qa-zap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  args.splice(1, 0, "--name", name);
   const log = await new Promise<string>((resolve) => {
     const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] }); let buf = "";
     p.stdout.on("data", (d) => (buf += d)); p.stderr.on("data", (d) => (buf += d));
-    const t = setTimeout(() => { buf += "\n[timed out]"; p.kill(); }, timeoutMs);
-    p.on("close", () => { clearTimeout(t); resolve(buf); });
-    p.on("error", (e) => { clearTimeout(t); resolve(`${buf}\n${e.message}`); });
+    const stop = (why: string) => { buf += `\n[${why}]`; p.kill(); spawn("docker", ["rm", "-f", name], { stdio: "ignore" }).on("error", () => {}); };
+    const t = setTimeout(() => stop("timed out"), timeoutMs);
+    const onAbort = () => stop("stopped with the run");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    p.on("close", () => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(buf); });
+    p.on("error", (e) => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(`${buf}\n${e.message}`); });
   });
   fs.writeFileSync(path.join(dir, "zap.log"), log);
   const f = path.join(dir, "zap.json");
@@ -96,8 +106,9 @@ async function zapBaseline(target: string, outDir: string, timeoutMs: number): P
 const KEY: [RegExp, string][] = [[/content security policy|csp/i, "csp"], [/clickjacking|x-frame/i, "frame"], [/x-content-type/i, "nosniff"], [/strict-transport|hsts/i, "hsts"], [/x-powered-by|server leaks|version (information )?disclos|technology or version/i, "server"]];
 const keyOf = (t: string) => KEY.find(([re]) => re.test(t))?.[1];
 
-export async function securityCheck(target: string, outDir: string, net: NetEntry[], notes: PageNotes, o: { zapTimeoutMs?: number } = {}): Promise<SecResult> {
-  const [hdr, zap] = await Promise.all([headerChecks(target), zapBaseline(target, outDir, o.zapTimeoutMs ?? 300_000)]);
+export async function securityCheck(target: string, outDir: string, net: NetEntry[], notes: PageNotes, o: { zapTimeoutMs?: number; zap?: Promise<ZapResult> } = {}): Promise<SecResult> {
+  // o.zap: a scan the runner started at the beginning of the run (it only needs the public site)
+  const [hdr, zap] = await Promise.all([headerChecks(target), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000)]);
   const traffic = trafficChecks(target, net, notes);
   const merged: SecFinding[] = [];
   for (const f of [...zap.findings, ...hdr, ...traffic]) {

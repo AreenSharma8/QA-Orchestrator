@@ -80,7 +80,7 @@ test("agent: plans checks, logs in and shops where the fixed selectors fail, ver
   assert.equal(s.run.login, "passed");
   assert.ok(steps.some((t) => /AI task done and confirmed: cart page with a total/.test(t)), steps.join("\n"));
   // guardrails rejected the unsafe proposals and the real password never reached the model
-  for (const why of ["goto must stay on the site", "password fields take {{password}}", "looks irreversible"]) assert.ok(steps.some((t) => t.includes(why)), why);
+  for (const why of ["goto must stay on the site", "password fields take {{password}}", "placing orders is off for this run"]) assert.ok(steps.some((t) => t.includes(why)), why);
   for (const c of llm.calls) assert.ok(!c.text.includes(SHOP_USER.password) && !c.text.includes(SHOP_USER.email), "credentials in a prompt");
   const stored = JSON.stringify(s); // steps, agent log, messages: what the UI shows and the database keeps
   assert.ok(!stored.includes(SHOP_USER.password) && !stored.includes(SHOP_USER.email), "test account in the stored run");
@@ -241,4 +241,53 @@ test("chat: a new message while the AI is still answering stops that answer and 
   const a = await waitReply(sid, first.id), b = await waitReply(sid, second.id);
   assert.equal(a.body.cancelled, true); assert.equal(a.body.superseded, true);
   assert.ok(!b.body.cancelled && b.body.text.length > 10, JSON.stringify(b.body));
+});
+
+test("form values in the chat during a run: the answer is stored for the runner, hidden in the chat, and not taken as an instruction", { skip }, async () => {
+  const s = await call("POST", "/sessions", { url: shop.url }), sid = s.json.id as string;
+  await mods.db.db().query("UPDATE app_test_sessions SET state='running' WHERE id=$1", [sid]);
+  const ask = (id: string) => mods.db.db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: "I found 3 fields", inputRequest: { id, fields: [{ key: "f1", label: "First name", type: "text", required: true }, { key: "f2", label: "City", type: "text", required: false }, { key: "f3", label: "Phone", type: "tel", required: false }] } })]);
+  await ask("in-a");
+  const r = await call("POST", `/sessions/${sid}/messages`, { text: "Areen, Pune, 9876543210" });
+  assert.deepEqual(r.json.intake.inputAnswers, { "in-a": { f1: "Areen", f2: "Pune", f3: "9876543210" } });
+  assert.equal(r.json.intake.hints, undefined, "not an instruction for the AI");
+  const [req, mine, ack] = r.json.messages.slice(-3);
+  assert.equal(req.body.answered, true);
+  assert.equal(mine.body.text, "Values for: First name, City, Phone (hidden)"); assert.ok(!JSON.stringify(r.json.messages).includes("9876543210"), "values are not shown in the chat");
+  assert.match(ack.body.text, /^Got it. Typing 3 values/);
+  await ask("in-b");
+  const f = await call("POST", `/sessions/${sid}/messages`, { text: "", inputs: { f2: "Goa", f9: "ignored" } });
+  assert.deepEqual(f.json.intake.inputAnswers["in-b"], { f2: "Goa" });
+  assert.match(f.json.messages.at(-1).body.text, /Typing 1 value into the form now \(2 fields left empty\)/);
+  await ask("in-c");
+  const k = await call("POST", `/sessions/${sid}/messages`, { text: "skip" });
+  assert.equal(k.json.intake.inputAnswers["in-c"], null);
+  const next = await call("POST", `/sessions/${sid}/messages`, { text: "Now open the cart" });
+  assert.deepEqual(next.json.intake.hints, ["Now open the cart"], "with no open request, a message is an instruction again");
+  await mods.db.db().query("UPDATE app_test_sessions SET state='failed' WHERE id=$1", [sid]);
+});
+
+test("chat as orchestrator: 'start' starts a ready plan; 'rerun' after a run starts a new one with the instructions that were not done", { skip, timeout: 120_000 }, async () => {
+  const mk = async () => { const s = await call("POST", "/sessions", { url: shop.url }); await call("POST", `/sessions/${s.json.id}/answers`, { answers: { authorized: true, placeOrder: "no", flows: ["public"], credentials: { mode: "skip" }, expected: "Open a product, then add it to the cart. Stop before placing the order." } }); return s.json.id as string; };
+  const a = await mk();
+  const started = await call("POST", `/sessions/${a}/messages`, { text: "start the test" });
+  assert.ok(["queued", "running"].includes(started.json.state), started.json.state);
+  await call("POST", `/sessions/${a}/cancel`);
+  const b = await mk();
+  await mods.db.db().query(`UPDATE app_test_sessions SET state='defect_detected', run='{"outcome":"defect_detected","unfollowed":["Open the profile menu and click Orders","so rerun the order placement workflow"]}' WHERE id=$1`, [b]);
+  const r = await call("POST", `/sessions/${b}/messages`, { text: "rerun and place the order" });
+  const reply = r.json.messages.at(-1);
+  assert.match(reply.body.text, /^Started a new run with the same plan, including the instruction that was not carried out\. It may place one Cash on Delivery test order/);
+  const n = (await call("GET", `/sessions/${reply.body.newSession}`)).json;
+  assert.ok(["queued", "running"].includes(n.state), n.state);
+  assert.equal(n.intake.plan.allowPlaceOrder, true);
+  assert.equal(n.intake.plan.expected, "Open a product, then add it to the cart, then Open the profile menu and click Orders, then choose Cash on Delivery and click Place Order.");
+  await call("POST", `/sessions/${reply.body.newSession}/cancel`);
+  const plain = await mk();
+  await mods.db.db().query(`UPDATE app_test_sessions SET state='completed', run='{"outcome":"completed"}' WHERE id=$1`, [plain]);
+  const r2 = (await call("POST", `/sessions/${plain}/messages`, { text: "rerun" })).json.messages.at(-1);
+  const n2 = (await call("GET", `/sessions/${r2.body.newSession}`)).json;
+  assert.equal(n2.intake.plan.allowPlaceOrder, false, "no order unless asked");
+  assert.match(n2.intake.plan.expected, /Stop before placing the order\.$/);
+  await call("POST", `/sessions/${r2.body.newSession}/cancel`);
 });
