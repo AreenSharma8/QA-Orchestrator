@@ -1,0 +1,10 @@
+{
+  "name": "@qa/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Domain model: types, scope, guardrails, scoring, fingerprints, catalogs, redaction, crypto helpers, evidence titles",
+  "exports": {
+    "./*": "./src/*"
+  }
+}

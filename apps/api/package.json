@@ -1,0 +1,17 @@
+{
+  "name": "@qa/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Web app API and machine API",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@qa/core": "*",
+    "@qa/data": "*",
+    "@qa/ai": "*",
+    "@qa/runner": "*",
+    "@qa/pipeline": "*"
+  }
+}

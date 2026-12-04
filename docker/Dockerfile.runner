@@ -1,13 +1,22 @@
 # Disposable, non-root runner image. Contains the orchestrator code + Playwright browsers.
-# Run with: --read-only --cap-drop ALL --memory --cpus --pids-limit (see orchestrator/src/executor.ts).
+# Run with: --read-only --cap-drop ALL --memory --cpus --pids-limit (see packages/runner/src/executor.ts).
 FROM mcr.microsoft.com/playwright:v1.65.1-noble
 WORKDIR /app
 COPY package.json package-lock.json ./
-COPY orchestrator/package.json orchestrator/
+COPY packages/core/package.json packages/core/
+COPY packages/data/package.json packages/data/
+COPY packages/ai/package.json packages/ai/
+COPY packages/runner/package.json packages/runner/
+COPY packages/pipeline/package.json packages/pipeline/
+COPY apps/api/package.json apps/api/
+COPY apps/worker/package.json apps/worker/
+COPY apps/cli/package.json apps/cli/
+COPY apps/web/package.json apps/web/
 COPY demo-app/package.json demo-app/
-RUN npm ci --workspaces --include-workspace-root --ignore-scripts && chown -R pwuser:pwuser /app
-COPY --chown=pwuser:pwuser orchestrator orchestrator
+# Only the root and the packages the runner needs (not the web app's Next.js): smaller image, far less memory to build.
+RUN npm ci --include-workspace-root --workspace=@qa/core --workspace=@qa/data --workspace=@qa/ai --workspace=@qa/runner --ignore-scripts && chown -R pwuser:pwuser /app
+COPY --chown=pwuser:pwuser packages packages
 USER pwuser
 ENV NODE_ENV=production HOME=/tmp
 ENTRYPOINT []
-CMD ["node_modules/.bin/tsx", "orchestrator/src/runner-cli.ts"]
+CMD ["node_modules/.bin/tsx", "packages/runner/src/runner-cli.ts"]

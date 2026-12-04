@@ -1,0 +1,16 @@
+{
+  "name": "@qa/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Run worker (BullMQ consumer)",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@qa/core": "*",
+    "@qa/data": "*",
+    "@qa/ai": "*",
+    "@qa/runner": "*"
+  }
+}

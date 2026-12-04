@@ -1,0 +1,125 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import type { NetEntry } from "@qa/data/bus.ts";
+import { pathOf } from "@qa/core/evidence.ts";
+import { dockerStatus } from "./executor.ts";
+import { isPrivateHost } from "@qa/core/scope.ts";
+
+/**
+ * Basic security check for a web run: OWASP ZAP baseline (passive scan, 1-minute spider, no attacks) in Docker,
+ * response-header and cookie checks on the target, and checks on the traffic the run captured.
+ * Findings are things to review and report; none of this is an active penetration test.
+ */
+export interface SecFinding { id: string; risk: "High" | "Medium" | "Low" | "Info"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }
+export interface SecResult { findings: SecFinding[]; zap: { ran: boolean; note: string; alerts: number }; checked: string[] }
+export interface PageNotes { tokenKeys: string[]; loginPostUrl?: string }
+
+const RISK_ORDER = { High: 0, Medium: 1, Low: 2, Info: 3 } as const;
+const strip = (h: string) => String(h ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+/** Header and cookie checks on one GET of the target (the same checks a browser's DevTools "Security" view would point at). */
+async function headerChecks(target: string): Promise<SecFinding[]> {
+  const out: SecFinding[] = [];
+  let res: Response;
+  try { res = await fetch(target, { redirect: "follow", headers: { "user-agent": "AgenticQA-SecurityCheck/1.0" }, signal: AbortSignal.timeout(20_000) }); } catch { return out; }
+  const h = (n: string) => res.headers.get(n) ?? "";
+  const https = new URL(res.url || target).protocol === "https:", where = [pathOf(res.url || target)];
+  const add = (risk: SecFinding["risk"], title: string, description: string, solution: string, cwe?: string) => out.push({ id: "", risk, title, where, description, solution, source: "Header check", cwe });
+  const csp = h("content-security-policy");
+  if (!csp) add("Medium", "Content Security Policy (CSP) header not set", "Without a CSP the browser will run any script injected into the page, so an XSS bug has full effect.", "Send a Content-Security-Policy header that allows only your own scripts and the payment/analytics hosts you use.", "693");
+  if (!h("x-frame-options") && !/frame-ancestors/i.test(csp)) add("Medium", "Missing anti-clickjacking protection", "The site can be shown inside an invisible frame on another site and users tricked into clicking (login, pay).", "Send X-Frame-Options: DENY or CSP frame-ancestors 'none'.", "1021");
+  if (!/nosniff/i.test(h("x-content-type-options"))) add("Low", "X-Content-Type-Options header missing", "Browsers may guess file types and run uploaded or misnamed files as scripts.", "Send X-Content-Type-Options: nosniff.", "693");
+  if (https && !h("strict-transport-security")) add("Low", "Strict-Transport-Security (HSTS) not set", "Browsers may still try plain HTTP first, which can be intercepted.", "Send Strict-Transport-Security: max-age=31536000; includeSubDomains.", "319");
+  if (!h("referrer-policy")) add("Info", "Referrer-Policy not set", "Full page URLs may be sent to other sites in the Referer header.", "Send Referrer-Policy: strict-origin-when-cross-origin.");
+  const powered = h("x-powered-by"), server = h("server");
+  if (powered || /\d/.test(server)) add("Low", "Server technology or version disclosed", `Response headers reveal ${[powered && `X-Powered-By: ${powered}`, /\d/.test(server) && `Server: ${server}`].filter(Boolean).join(", ")}.`, "Remove X-Powered-By and version numbers from the Server header.", "200");
+  for (const c of res.headers.getSetCookie?.() ?? []) {
+    const name = c.split("=")[0], miss = [!/;\s*httponly/i.test(c) && "HttpOnly", https && !/;\s*secure/i.test(c) && "Secure", !/;\s*samesite=/i.test(c) && "SameSite"].filter(Boolean);
+    if (miss.length) add("Medium", `Cookie "${name}" without ${miss.join(", ")}`, "Cookies without these flags can be read by scripts, sent over plain HTTP or sent with cross-site requests.", "Set HttpOnly, Secure and SameSite=Lax (or Strict) on session cookies.", "1004");
+  }
+  return out;
+}
+
+/** Checks on the traffic and page state captured during the run. */
+export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes): SecFinding[] {
+  const out: SecFinding[] = [];
+  const add = (risk: SecFinding["risk"], title: string, where: string[], description: string, solution: string, cwe?: string) => out.push({ id: "", risk, title, where: [...new Set(where)].slice(0, 6), description, solution, source: "Traffic check", cwe });
+  const leak = net.filter((n) => /buffering timed out|Mongo(ose|Server|Network)?Error|ECONNREFUSED|at [\w.<>]+ \([^)]*\.js:\d+|SQLSTATE|syntax error at or near|Traceback \(most recent call last\)|stack":/i.test(n.responseBody ?? ""));
+  if (leak.length) add("Medium", "Internal error details exposed to users (database / stack messages)", leak.map((n) => `${n.method} ${pathOf(n.url)}`),
+    `API responses contain raw internal error text, e.g. "${(leak[0].responseBody ?? "").slice(0, 120)}". This reveals the technology and internals to anyone and is shown to users.`,
+    "Log the details on the server and return a generic message with an error ID; never send driver or stack messages to the client.", "209");
+  const ok200 = net.filter((n) => n.status >= 200 && n.status < 300 && (n.type === "xhr" || n.type === "fetch") && /"success"\s*:\s*false/.test(n.responseBody ?? ""));
+  if (ok200.length) add("Low", "API reports failures with HTTP 200", ok200.map((n) => `${n.method} ${pathOf(n.url)}`), "Failed operations answer with status 200 and success:false, so monitoring, caches and clients treat them as successes.", "Return 4xx/5xx status codes for failures.", "754");
+  const corsAll = net.filter((n) => (n.type === "xhr" || n.type === "fetch") && n.responseHeaders?.["access-control-allow-origin"] === "*" && /user|login|order|cart|account|profile/i.test(n.url));
+  if (corsAll.length) add("Low", "Wildcard CORS on account/order APIs", corsAll.map((n) => `${n.method} ${pathOf(n.url)}`), "These APIs allow any website to call them from a visitor's browser (Access-Control-Allow-Origin: *). With token-based auth this widens the impact of a stolen token.", "Allow only your own front-end origin on user, cart and order APIs.", "942");
+  if (target.startsWith("https:")) {
+    const mixed = net.filter((n) => n.url.startsWith("http:"));
+    if (mixed.length) add("Medium", "Mixed content: resources loaded over plain HTTP", mixed.map((n) => n.url), "Parts of the HTTPS page load over HTTP and can be read or changed in transit.", "Load every resource over HTTPS.", "319");
+  }
+  const secretUrl = net.filter((n) => /[?&](password|pass|pwd|token|access_token|secret)=/i.test(n.url));
+  if (secretUrl.length) add("High", "Secrets sent in the URL", secretUrl.map((n) => `${n.method} ${pathOf(n.url)}`), "Passwords or tokens in URLs end up in browser history, server logs and Referer headers.", "Send them in the request body or headers.", "598");
+  if (notes.loginPostUrl && notes.loginPostUrl.startsWith("http:") && !isPrivateHost(new URL(notes.loginPostUrl).hostname)) add("High", "Login sent over plain HTTP", [pathOf(notes.loginPostUrl)], "The password is sent unencrypted.", "Serve the login API over HTTPS only.", "319");
+  if (notes.tokenKeys.length) add("Low", "Session token stored in localStorage", notes.tokenKeys.map((k) => `localStorage["${k}"]`), "Any script on the page (including one injected through an XSS bug or a compromised third-party script) can read the token and take over the session.", "Prefer an HttpOnly, Secure, SameSite cookie for the session; if a token must stay in storage, keep it short-lived and add a CSP.", "922");
+  return out;
+}
+
+export interface ZapResult { ran: boolean; note: string; findings: SecFinding[] }
+/**
+ * OWASP ZAP baseline in Docker (passive): returns alerts as findings. The container is named so that a timeout or
+ * a stopped run removes it (stopping the docker command alone leaves the container running). ZAP limits itself to
+ * a 1-minute spider and 3 minutes of passive scanning (-m 1 -T 3).
+ */
+export async function zapBaseline(target: string, outDir: string, timeoutMs: number, signal?: AbortSignal): Promise<ZapResult> {
+  if (process.env.QA_ZAP === "0") return { ran: false, note: "OWASP ZAP was turned off for this run (QA_ZAP=0).", findings: [] };
+  const docker = await dockerStatus();
+  if (!docker.ok) return { ran: false, note: `OWASP ZAP did not run: ${docker.reason}. Check that Docker Desktop is running, then run the test again.`, findings: [] };
+  const dir = path.join(outDir, "zap"); fs.mkdirSync(dir, { recursive: true });
+  const url = target.replace(/\/\/(localhost|127\.0\.0\.1)/, "//host.docker.internal");
+  const args = ["run", "--rm", "--user", "root", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
+    "--add-host", "host.docker.internal:host-gateway", "-v", `${dir}:/zap/wrk:rw`, "ghcr.io/zaproxy/zaproxy:stable", "zap-baseline.py", "-t", url, "-J", "zap.json", "-m", "1", "-T", "3", "-I"];
+  const name = `qa-zap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  args.splice(1, 0, "--name", name);
+  const log = await new Promise<string>((resolve) => {
+    const p = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] }); let buf = "";
+    p.stdout.on("data", (d) => (buf += d)); p.stderr.on("data", (d) => (buf += d));
+    const stop = (why: string) => { buf += `\n[${why}]`; p.kill(); spawn("docker", ["rm", "-f", name], { stdio: "ignore" }).on("error", () => {}); };
+    const t = setTimeout(() => stop("timed out"), timeoutMs);
+    const onAbort = () => stop("stopped with the run");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    p.on("close", () => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(buf); });
+    p.on("error", (e) => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(`${buf}\n${e.message}`); });
+  });
+  fs.writeFileSync(path.join(dir, "zap.log"), log);
+  const f = path.join(dir, "zap.json");
+  if (!fs.existsSync(f)) return { ran: false, note: `OWASP ZAP did not produce a report${/timed out/.test(log) ? " in time" : ""} (see zap/zap.log).`, findings: [] };
+  const z = JSON.parse(fs.readFileSync(f, "utf8")) as { site?: { alerts?: { name: string; riskcode: string; desc: string; solution: string; cweid?: string; instances?: { uri: string }[] }[] }[] };
+  const findings: SecFinding[] = [];
+  for (const site of z.site ?? []) for (const a of site.alerts ?? []) {
+    const risk = (({ "3": "High", "2": "Medium", "1": "Low" } as Record<string, SecFinding["risk"]>)[a.riskcode] ?? "Info");
+    findings.push({ id: "", risk, title: a.name, where: [...new Set((a.instances ?? []).map((x) => pathOf(x.uri)))].slice(0, 6), description: strip(a.desc).slice(0, 500), solution: strip(a.solution).slice(0, 400), source: "OWASP ZAP baseline", cwe: a.cweid && a.cweid !== "-1" ? a.cweid : undefined });
+  }
+  return { ran: true, note: `OWASP ZAP baseline ran (passive scan, 1-minute spider): ${findings.length} alert type(s).`, findings };
+}
+
+/** Same issue from ZAP and our header check: keep one, mark both sources. */
+const KEY: [RegExp, string][] = [[/content security policy|csp/i, "csp"], [/clickjacking|x-frame/i, "frame"], [/x-content-type/i, "nosniff"], [/strict-transport|hsts/i, "hsts"], [/x-powered-by|server leaks|version (information )?disclos|technology or version/i, "server"]];
+const keyOf = (t: string) => KEY.find(([re]) => re.test(t))?.[1];
+
+export async function securityCheck(target: string, outDir: string, net: NetEntry[], notes: PageNotes, o: { zapTimeoutMs?: number; zap?: Promise<ZapResult> } = {}): Promise<SecResult> {
+  // o.zap: a scan the runner started at the beginning of the run (it only needs the public site)
+  const [hdr, zap] = await Promise.all([headerChecks(target), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000)]);
+  const traffic = trafficChecks(target, net, notes);
+  const merged: SecFinding[] = [];
+  for (const f of [...zap.findings, ...hdr, ...traffic]) {
+    const k = keyOf(f.title), same = k ? merged.find((m) => keyOf(m.title) === k) : undefined;
+    if (same) { if (!same.source.includes(f.source)) same.source += ` + ${f.source}`; same.where = [...new Set([...same.where, ...f.where])].slice(0, 6); continue; }
+    merged.push({ ...f });
+  }
+  merged.sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk]);
+  merged.forEach((f, i) => (f.id = `S${i + 1}`));
+  const res: SecResult = { findings: merged, zap: { ran: zap.ran, note: zap.note, alerts: zap.findings.length },
+    checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage"] };
+  fs.writeFileSync(path.join(outDir, "security.json"), JSON.stringify(res, null, 2));
+  return res;
+}

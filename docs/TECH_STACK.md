@@ -9,7 +9,7 @@ An AI-assisted QA (quality assurance) tool that tests a website the way a tester
 | Mode | Entry point | What it does |
 |---|---|---|
 | **Web app** (main product) | `npm run serve` (API) + `npm run web:dev` (UI) | A three-panel workspace: chat intake with the AI, a live view of the browser under test, and a network inspector with Jira drafts. A run logs in, browses, shops, fills forms, reviews the UI, runs a security scan and produces one PDF of all defects. The tester can steer the AI from the chat during a run. |
-| **CLI pipeline** | `npx tsx orchestrator/src/cli.ts run …` | Repository-level QA for CI: detects the stack, plans approved tools, runs static checks, project scripts, API checks, Playwright browser checks and a security baseline, scores the result and writes an HTML/PDF report. Also *discovery* (crawl a site and build a test catalog) and *catalog regression* runs. |
+| **CLI pipeline** | `npx tsx apps/cli/src/cli.ts run …` | Repository-level QA for CI: detects the stack, plans approved tools, runs static checks, project scripts, API checks, Playwright browser checks and a security baseline, scores the result and writes an HTML/PDF report. Also *discovery* (crawl a site and build a test catalog) and *catalog regression* runs. |
 
 ## 2. Languages
 
@@ -62,7 +62,7 @@ Next.js web app (React UI) ──/api proxy──► Express API (:8080) ──�
 | **TypeScript** | 5.9.3 | Typed components and API client (`web/lib/api.ts`) |
 | Browser APIs | — | `EventSource` (live stream), `fetch`, `canvas` + `createImageBitmap` (resize/convert attached images), drag-and-drop, clipboard paste |
 
-### 4.2 Backend / API (`orchestrator/src/server.ts`, `orchestrator/src/app/`)
+### 4.2 Backend / API (`apps/api/`)
 | Technology | Version | Use |
 |---|---|---|
 | **Node.js** | 24 | Runtime |

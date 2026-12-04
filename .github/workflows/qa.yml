@@ -37,12 +37,12 @@ jobs:
         run: npm run web:build
       - name: QA run against seeded demo app (exact revision recorded)
         run: >
-          node --import tsx orchestrator/src/cli.ts run
+          node --import tsx apps/cli/src/cli.ts run
           --config demo-app/qa.config.json --repo demo-app --start --allow-private
           --authorized-by "CI: demo app started inside this job" --revision "${{ github.sha }}"
           --out runs --data data
       - name: Assert seeded bugs were caught with evidence
-        run: node --import tsx orchestrator/scripts/assert-demo.ts runs
+        run: node --import tsx apps/cli/scripts/assert-demo.ts runs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

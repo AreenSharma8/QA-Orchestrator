@@ -1,0 +1,10 @@
+{
+  "name": "@qa/ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Provider-neutral model client",
+  "exports": {
+    "./*": "./src/*"
+  }
+}
