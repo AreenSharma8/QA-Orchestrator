@@ -13,6 +13,7 @@
     "@qa/ai": "*",
     "@qa/runner": "*",
     "@qa/reports": "*",
-    "@qa/pipeline": "*"
+    "@qa/pipeline": "*",
+    "fastify": "^5.12.8"
   }
 }

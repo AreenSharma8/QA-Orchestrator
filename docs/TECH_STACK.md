@@ -31,7 +31,7 @@ An AI-assisted QA (quality assurance) tool that tests a website the way a tester
 Browser (tester)
    │  http://localhost:3000
    ▼
-Next.js web app (React UI) ──/api proxy──► Express API (:8080) ─────► PostgreSQL 16 + pgvector
+Next.js web app (React UI) ──/api proxy──► Fastify API (:8080) ─────► PostgreSQL 16 + pgvector
    ▲                                          │   │                      (users, sessions, chat,
    │  Server-Sent Events (live frames,        │   │                       vault, drafts, audit)
    │  steps, network, chat stream)            │   └──► Redis 7 (BullMQ queue + pub/sub)
@@ -66,7 +66,7 @@ Next.js web app (React UI) ──/api proxy──► Express API (:8080) ──�
 | Technology | Version | Use |
 |---|---|---|
 | **Node.js** | 24 | Runtime |
-| **Express** | 5.3 | HTTP API: web app API under `/api` (cookie sessions), legacy machine API (Bearer key) |
+| **Fastify** | 5.12 | HTTP API: web app API under `/api` (cookie sessions, CSRF hook, body type schemas), legacy machine API (Bearer key) |
 | **tsx** | 4.23 | Runs TypeScript directly (no build step) |
 | **Server-Sent Events** | — | Live run stream: browser frames, steps, network entries, defects, AI status, streamed chat replies |
 | **jose** | 6 | OpenID Connect single sign-on (authorization code + PKCE, ID token verification) |

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import http from "node:http";
-import express from "express";
+import Fastify from "fastify";
 import pg from "pg";
 import { startForeverShop } from "./fixtures/forever-shop.ts";
 
@@ -37,9 +37,9 @@ before(async () => {
   mods = { db: await import("@qa/data/db.ts"), jobs: await import("@qa/worker/jobs.ts"), bus: await import("@qa/data/bus.ts") };
   await mods.db.db().query("DROP TABLE IF EXISTS app_drafts, app_settings, app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
   await mods.db.migrate();
-  const { appRouter } = await import("@qa/api/routes.ts");
-  const app = express(); app.use(express.json()); app.use("/api", appRouter());
-  server = app.listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
+  const { appRoutes } = await import("@qa/api/routes.ts");
+  const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });
+  await app.listen({ port: 0, host: "127.0.0.1" }); server = app.server;
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`; process.env.APP_ORIGIN = base;
   shop = await startForeverShop();
   slowShop = await startForeverShop(0, { brokenProducts: true, loginDelayMs: 5000 }); // like the live site: a product-list error toast and a slow login API

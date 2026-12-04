@@ -1,10 +1,14 @@
-import type { Request, Response, NextFunction } from "express";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { db, audit } from "@qa/data/db.ts";
 import { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
 export { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
 import { cookie, hashPassword, newId, newToken, parseCookies, passwordProblem, sha256, verifyPassword } from "@qa/core/security.ts";
 
-declare global { namespace Express { interface Request { user?: AuthUser } } }
+declare module "fastify" { interface FastifyRequest { user?: AuthUser } }
+
+/** What the session helpers need from a request / reply: the cookie header in, Set-Cookie out. */
+type WithCookies = { headers: { cookie?: string } };
+type CookieSink = { header(name: string, value: string): unknown };
 
 export const SESSION_COOKIE = "qa_session";
 const SESSION_TTL_S = 12 * 3600;
@@ -14,22 +18,22 @@ export const normEmail = (e: unknown) => String(e ?? "").trim().toLowerCase();
 export const validEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 254;
 
 // ---------------- sessions ----------------
-export async function startSession(res: Response, userId: string, workspaceId: string | null) {
+export async function startSession(res: CookieSink, userId: string, workspaceId: string | null) {
   const token = newToken();
   await db().query("INSERT INTO app_auth_sessions(token_hash, user_id, workspace_id, expires_at) VALUES ($1,$2,$3, now() + make_interval(secs => $4))", [sha256(token), userId, workspaceId, SESSION_TTL_S]);
-  res.append("Set-Cookie", cookie(SESSION_COOKIE, token, { maxAgeS: SESSION_TTL_S, secure: secureCookies() }));
+  res.header("set-cookie", cookie(SESSION_COOKIE, token, { maxAgeS: SESSION_TTL_S, secure: secureCookies() }));
 }
-export async function endSession(req: Request, res: Response) {
+export async function endSession(req: WithCookies, res: CookieSink) {
   const t = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (t) await db().query("DELETE FROM app_auth_sessions WHERE token_hash=$1", [sha256(t)]);
-  res.append("Set-Cookie", cookie(SESSION_COOKIE, "", { maxAgeS: 0, secure: secureCookies() }));
+  res.header("set-cookie", cookie(SESSION_COOKIE, "", { maxAgeS: 0, secure: secureCookies() }));
 }
 /** First workspace of the user (used when a session has none). */
 async function defaultWorkspace(userId: string): Promise<string | null> {
   const r = await db().query("SELECT workspace_id FROM app_memberships WHERE user_id=$1 ORDER BY workspace_id LIMIT 1", [userId]);
   return r.rows[0]?.workspace_id ?? null;
 }
-export async function loadUser(req: Request): Promise<AuthUser | undefined> {
+export async function loadUser(req: WithCookies): Promise<AuthUser | undefined> {
   const t = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!t) return undefined;
   const r = await db().query(
@@ -47,21 +51,20 @@ export async function loadUser(req: Request): Promise<AuthUser | undefined> {
 
 // ---------------- middleware ----------------
 /** CSRF defence for cookie auth: unsafe methods need our custom header (forces a CORS preflight cross-site) and, when sent, a matching Origin. */
-export function csrf(req: Request, res: Response, next: NextFunction) {
-  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-  const origin = req.header("origin");
-  if (origin && origin !== appOrigin()) return res.status(403).json({ error: "origin not allowed" });
-  if (req.header("x-qa-csrf") !== "1") return res.status(403).json({ error: "missing x-qa-csrf header" });
-  next();
+export async function csrf(req: FastifyRequest, reply: FastifyReply) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+  const origin = req.headers.origin;
+  if (origin && origin !== appOrigin()) return reply.code(403).send({ error: "origin not allowed" });
+  if (req.headers["x-qa-csrf"] !== "1") return reply.code(403).send({ error: "missing x-qa-csrf header" });
 }
+/** Route hook (onRequest, so a refused request is answered before its body is read). Sets req.user. */
 export function requireUser(min: Role = "member", allowPasswordChange = false) {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
     const u = await loadUser(req);
-    if (!u) return res.status(401).json({ error: "sign in required" });
-    if (u.mustChangePassword && !allowPasswordChange) return res.status(403).json({ error: "password change required", code: "must_change_password" });
-    if (!atLeast(u.role, min)) return res.status(403).json({ error: `requires ${min} role` });
+    if (!u) return reply.code(401).send({ error: "sign in required" });
+    if (u.mustChangePassword && !allowPasswordChange) return reply.code(403).send({ error: "password change required", code: "must_change_password" });
+    if (!atLeast(u.role, min)) return reply.code(403).send({ error: `requires ${min} role` });
     req.user = u;
-    next();
   };
 }
 
@@ -156,7 +159,7 @@ export async function createWorkspace(userId: string, name: string) {
   await audit(wid, userId, "workspace.create", { name });
   return wid;
 }
-export async function switchWorkspace(req: Request, userId: string, wid: string) {
+export async function switchWorkspace(req: WithCookies, userId: string, wid: string) {
   const ok = (await db().query("SELECT 1 FROM app_memberships WHERE user_id=$1 AND workspace_id=$2", [userId, wid])).rowCount;
   if (!ok) throw Object.assign(new Error("not a member of that workspace"), { status: 403 });
   const t = parseCookies(req.headers.cookie)[SESSION_COOKIE];

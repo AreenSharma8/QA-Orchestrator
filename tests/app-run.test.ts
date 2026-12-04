@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import http from "node:http";
-import express from "express";
+import Fastify from "fastify";
 import pg from "pg";
 import { startShop, SHOP_USER } from "./fixtures/shop-site.ts";
 
@@ -53,9 +53,9 @@ before(async () => {
   await mods.db.migrate();
   if (process.env.REDIS_URL) { const { Queue } = await import("bullmq"); const q = new Queue(process.env.QA_WEB_QUEUE!, { connection: { host: new URL(process.env.REDIS_URL).hostname, port: Number(new URL(process.env.REDIS_URL).port || 6379) } }); await q.obliterate({ force: true }); await q.close(); }
   mods.jobs.startWorker();
-  const { appRouter } = await import("@qa/api/routes.ts");
-  const app = express(); app.use(express.json()); app.use("/api", appRouter());
-  server = app.listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
+  const { appRoutes } = await import("@qa/api/routes.ts");
+  const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });
+  await app.listen({ port: 0, host: "127.0.0.1" }); server = app.server;
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`; process.env.APP_ORIGIN = base;
   shop = await startShop();
   await owner.post("/auth/bootstrap", { email: "owner@example.com", name: "Owner", password: "Owner-pass-2026", workspace: "QA" });

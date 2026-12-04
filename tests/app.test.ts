@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import crypto from "node:crypto";
-import express from "express";
+import Fastify from "fastify";
 import { startMockOidc } from "./mock-oidc.ts";
 
 /**
@@ -48,9 +48,9 @@ before(async () => {
   mod = { db: await import("@qa/data/db.ts"), vault: await import("@qa/data/vault.ts"), oidc: await import("@qa/api/oidc.ts") };
   await mod.db.db().query("DROP TABLE IF EXISTS app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
   await mod.db.migrate();
-  const { appRouter } = await import("@qa/api/routes.ts");
-  const app = express(); app.use(express.json()); app.use("/api", appRouter());
-  server = app.listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
+  const { appRoutes } = await import("@qa/api/routes.ts");
+  const app = Fastify({ forceCloseConnections: true }); await app.register(appRoutes, { prefix: "/api" });
+  await app.listen({ port: 0, host: "127.0.0.1" }); server = app.server;
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   process.env.APP_ORIGIN = base; // SSO redirects come back to this server
   site = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end("<html><head><title>Test Shop</title></head><body><form><input type=email><input type=password><button>Log in</button></form><a href=/signup>Sign up</a><a href=/cart>Cart</a><button>Checkout</button><script src=https://checkout.razorpay.com/v1/checkout.js></script></body></html>"); });
