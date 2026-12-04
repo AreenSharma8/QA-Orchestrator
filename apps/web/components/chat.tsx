@@ -121,7 +121,7 @@ function Thumbs({ sid, items }: { sid: string; items: Attachment[] }) {
     <div className="mb-1.5 flex flex-wrap gap-1.5">
       {items.map((a) => (
         <a key={a.id} href={`/api/sessions/${sid}/uploads/${a.id}`} target="_blank" rel="noreferrer" title={a.name ?? "Attached image"}>
-          <img src={`/api/sessions/${sid}/uploads/${a.id}`} alt={a.name ?? "Attached image"} className="h-16 w-16 rounded border border-white/20 object-cover" />
+          <img src={`/api/sessions/${sid}/uploads/${a.id}`} alt={a.name ?? "Attached image"} className="h-16 w-16 rounded-sm border border-white/20 object-cover" />
         </a>
       ))}
     </div>
@@ -263,7 +263,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
                       <span className="h-2 w-2 animate-ping rounded-full bg-blue-300" />
                       <span>{status ?? "Working…"}</span>
                       {since !== undefined && <span className="font-mono text-slate-400">{clock(now - since)}</span>}
-                      <button className="ml-auto rounded border border-line px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-red-400 hover:text-red-300" onClick={() => stop(m.id)}>Stop</button>
+                      <button className="ml-auto rounded-sm border border-line px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-red-400 hover:text-red-300" onClick={() => stop(m.id)}>Stop</button>
                     </div>
                   )}
                   {m.body.cancelled && <p className="mt-1 text-xs text-slate-400">{m.body.superseded ? "Stopped: you sent a new message, answered below." : "Stopped."}</p>}
@@ -281,7 +281,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           {sending && (
             <div className="flex justify-end">
               <div className="max-w-[92%] rounded-lg bg-brand/60 px-3 py-2 text-sm text-white">
-                {sending.files.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{sending.files.map((f) => <img key={f.key} src={f.preview} alt={f.name} className="h-16 w-16 rounded object-cover opacity-80" />)}</div>}
+                {sending.files.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{sending.files.map((f) => <img key={f.key} src={f.preview} alt={f.name} className="h-16 w-16 rounded-sm object-cover opacity-80" />)}</div>}
                 {sending.text && <p className="whitespace-pre-wrap">{sending.text}</p>}
                 <p className="mt-0.5 text-[10px] text-blue-100/80">Sending…</p>
               </div>
@@ -289,7 +289,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           )}
           {(session.state === "queued" || session.state === "running") && <button className="btn-danger w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/cancel`, { method: "POST" }))}>Cancel run</button>}
           {session.state === "ready" && <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/start`, { method: "POST" }))}>Start run</button>}
-          {err && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
+          {err && <p role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
           <div ref={end} />
         </div>
         <form className={`border-t p-3 ${stuck || openInputs ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
@@ -301,11 +301,11 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
               {files.map((f) => (
                 <div key={f.key} className="relative">
                   <button type="button" title="Replace this image" onClick={() => { replaceKey.current = f.key; picker.current?.click(); }} className="block">
-                    <img src={f.preview} alt={f.name} className={`h-14 w-14 rounded border object-cover ${f.state === "error" ? "border-red-400 opacity-50" : "border-line"} ${f.state === "ready" ? "" : "opacity-70"}`} />
+                    <img src={f.preview} alt={f.name} className={`h-14 w-14 rounded-sm border object-cover ${f.state === "error" ? "border-red-400 opacity-50" : "border-line"} ${f.state === "ready" ? "" : "opacity-70"}`} />
                   </button>
-                  {(f.state === "preparing" || f.state === "uploading") && <span className="absolute inset-0 flex items-center justify-center rounded bg-ink/50 text-[9px] text-slate-200">{f.state === "preparing" ? "preparing…" : "uploading…"}</span>}
+                  {(f.state === "preparing" || f.state === "uploading") && <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-ink/50 text-[9px] text-slate-200">{f.state === "preparing" ? "preparing…" : "uploading…"}</span>}
                   <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.key)} className="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-slate-700 text-[11px] leading-5 text-white hover:bg-crimson">×</button>
-                  {f.error && <p className="mt-0.5 max-w-[7rem] text-[9px] leading-tight text-red-300">{f.error}</p>}
+                  {f.error && <p className="mt-0.5 max-w-28 text-[9px] leading-tight text-red-300">{f.error}</p>}
                 </div>
               ))}
             </div>

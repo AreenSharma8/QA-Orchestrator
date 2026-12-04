@@ -56,10 +56,10 @@ Next.js web app (React UI) ──/api proxy──► Fastify API (:8080) ──�
 ### 4.1 Frontend (`web/`)
 | Technology | Version | Use |
 |---|---|---|
-| **Next.js** (App Router) | 16.4.6 | Pages: workspace (`/`), login, history, settings, exports; `/api` proxy (rewrites); security headers |
-| **React** | 19.2 | UI components: chat pane, live viewport pane, network pane, Jira pane, shell |
-| **Tailwind CSS** + PostCSS + Autoprefixer | 3.4 / 8.5 / 10.7 | Styling (dark theme, utility classes) |
-| **TypeScript** | 5.9.3 | Typed components and API client (`web/lib/api.ts`) |
+| **Next.js** (App Router) | 16.5.0 | Pages: workspace (`/`), login, history, settings, exports; `/api` proxy (rewrites); security headers |
+| **React** | 19.3.1 | UI components: chat pane, live viewport pane, network pane, Jira pane, shell |
+| **Tailwind CSS** v4 + `@tailwindcss/postcss` | 4.3.5 | Styling (dark theme, utility classes). CSS-first config: theme colours and fonts in `@theme`, component classes as `@utility` in `app/globals.css`; no `tailwind.config.ts` |
+| **TypeScript** | 5.9.3 | Typed components and API client (`apps/web/lib/api.ts`) |
 | Browser APIs | — | `EventSource` (live stream), `fetch`, `canvas` + `createImageBitmap` (resize/convert attached images), drag-and-drop, clipboard paste |
 
 ### 4.2 Backend / API (`apps/api/`)
@@ -78,7 +78,7 @@ Main API areas: auth (password, SSO, bootstrap), workspaces and members (roles o
 | Technology | Version | Use |
 |---|---|---|
 | **Redis** | 7 (alpine, Docker) | Queue store and pub/sub bus |
-| **BullMQ** | 6.7 | Run queue: retries for infrastructure failures, hard time limit, one run at a time |
+| **BullMQ** | 6.7.12 | Run queue: retries for infrastructure failures, hard time limit, one run at a time |
 | **ioredis** | 5.11 | Redis client (pub/sub bus for live events) |
 | In-memory fallback | — | Queue and bus work without Redis for tests and quick local use |
 
@@ -210,3 +210,7 @@ How it is kept safe and fast:
 ## 9. Development environment
 
 Windows 11, Node.js 24, Python 3.14, Docker Desktop 29.5, Ollama 0.40, GTX 1650 Ti (4 GB) with 8 GB RAM. Ports: web 3000, API 8080, Postgres 15432, Redis 6379, Ollama 11434.
+
+## Version pinning
+
+Every external dependency is pinned to an exact version (no `^` ranges) in each `package.json`, and `.npmrc` sets `save-exact=true` so `npm install <pkg>` keeps it that way. `package-lock.json` is committed; Docker images install with `npm ci`. Upgrades are deliberate: bump the version, run the tests, commit.

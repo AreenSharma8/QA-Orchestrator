@@ -29,10 +29,10 @@ export function TopBar({ me, active, onWorkspaceChange }: { me?: Me; active?: { 
   return (
     <header className="flex h-12 shrink-0 items-center gap-4 border-b border-line bg-slate-950 px-4">
       <Link href="/" className="flex items-center gap-2 font-semibold text-slate-100">
-        <span className="flex h-6 w-6 items-center justify-center rounded bg-brand font-mono text-[10px] font-bold text-white">QA</span>AI QA Orchestrator
+        <span className="flex h-6 w-6 items-center justify-center rounded-sm bg-brand font-mono text-[10px] font-bold text-white">QA</span>AI QA Orchestrator
       </Link>
       <nav className="flex gap-1">
-        {nav.map(([href, label]) => <Link key={href} href={href} className={`rounded px-2.5 py-1 text-sm ${path === href ? "bg-panel text-slate-100" : "text-slate-400 hover:text-slate-200"}`}>{label}</Link>)}
+        {nav.map(([href, label]) => <Link key={href} href={href} className={`rounded-sm px-2.5 py-1 text-sm ${path === href ? "bg-panel text-slate-100" : "text-slate-400 hover:text-slate-200"}`}>{label}</Link>)}
       </nav>
       {active && (
         <div className="ml-2 flex min-w-0 items-center gap-2 text-sm text-slate-400">
@@ -41,7 +41,7 @@ export function TopBar({ me, active, onWorkspaceChange }: { me?: Me; active?: { 
       )}
       <div className="ml-auto flex items-center gap-3 text-sm">
         {me && me.workspaces.length > 0 && (
-          <select aria-label="Workspace" className="rounded border border-line bg-ink px-2 py-1 text-sm" value={me.workspaceId} onChange={(e) => switchWs(e.target.value)}>
+          <select aria-label="Workspace" className="rounded-sm border border-line bg-ink px-2 py-1 text-sm" value={me.workspaceId} onChange={(e) => switchWs(e.target.value)}>
             {me.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name} ({w.role})</option>)}
           </select>
         )}

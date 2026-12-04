@@ -67,14 +67,14 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
       ) : !done ? (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
           <p className="text-xs text-slate-500">Drafts are written when the run finishes.</p>
-          {live.defects.map((d) => <div key={d.id} className="rounded border border-line bg-ink/60 p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
+          {live.defects.map((d) => <div key={d.id} className="rounded-sm border border-line bg-ink/60 p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
         </div>
       ) : !drafts.length ? (
         <p className="p-4 text-sm text-slate-500">No defects in this run, so there is nothing to report.</p>
       ) : (<>
         <div className="flex gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
           {drafts.map((d) => (
-            <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>
+            <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>
               {d.defect_id}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
             </button>
           ))}
@@ -82,8 +82,8 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
         {cur && (
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-xs">
             {cur.status === "exported" ? (
-              <div className="rounded border border-emerald-500/40 bg-emerald-500/10 p-2 text-emerald-200">Exported as <a className="font-mono underline" href={cur.jira_url ?? "#"} target="_blank" rel="noreferrer">{cur.jira_key}</a>{cur.error ? ` — ${cur.error}` : ""}</div>
-            ) : cur.status === "failed" && cur.error && <div role="alert" className="rounded border border-crimson/40 bg-crimson/10 p-2 text-red-300">Last push failed: {cur.error}</div>}
+              <div className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 p-2 text-emerald-200">Exported as <a className="font-mono underline" href={cur.jira_url ?? "#"} target="_blank" rel="noreferrer">{cur.jira_key}</a>{cur.error ? ` — ${cur.error}` : ""}</div>
+            ) : cur.status === "failed" && cur.error && <div role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 p-2 text-red-300">Last push failed: {cur.error}</div>}
             <label className="label" htmlFor="jsum">Summary</label>
             <input id="jsum" className="input" value={edit.summary ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, summary: e.target.value })} maxLength={250} />
             <div className="grid grid-cols-2 gap-2">
@@ -95,11 +95,11 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
             <div className="flex items-center gap-2">
               <span className="label mb-0">Report</span>
               <div className="ml-auto flex gap-1">
-                {(["preview", "edit"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={`rounded px-2 py-0.5 text-[11px] ${mode === m ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>{m === "preview" ? "Preview" : "Edit text"}</button>)}
+                {(["preview", "edit"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={`rounded-sm px-2 py-0.5 text-[11px] ${mode === m ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>{m === "preview" ? "Preview" : "Edit text"}</button>)}
               </div>
             </div>
             {mode === "edit"
-              ? <textarea aria-label="Report text" className="input min-h-[320px] font-mono text-[11px]" value={edit.description ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
+              ? <textarea aria-label="Report text" className="input min-h-[320px] font-mono text-[11px] leading-5" value={edit.description ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
               : <ReportPreview text={edit.description ?? ""} priority={edit.priority ?? cur.priority} images={session && defect ? shots(session.id, defect) : []} />}
             <div className="label">Attachments</div>
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_png} disabled={cur.status === "exported" || !(defect?.screenshot || defect?.consoleShot || defect?.networkShot)} onChange={(e) => setEdit({ ...edit, attach_png: e.target.checked })} />Screenshots: failure (annotated), Console view, Network view</label>
@@ -147,7 +147,7 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
     list = undefined;
   };
   for (const line of lines) {
-    if (/^```/.test(line)) { if (code) { out.push(<pre key={out.length} className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-ink p-2 font-mono text-[11px] text-slate-300">{code.join("\n")}</pre>); code = undefined; } else { flush(); code = []; } continue; }
+    if (/^```/.test(line)) { if (code) { out.push(<pre key={out.length} className="overflow-x-auto whitespace-pre-wrap break-all rounded-sm bg-ink p-2 font-mono text-[11px] text-slate-300">{code.join("\n")}</pre>); code = undefined; } else { flush(); code = []; } continue; }
     if (code) { code.push(line); continue; }
     const ol = /^\d+\.\s+(.*)$/.exec(line), ul = /^[-•]\s+(.*)$/.exec(line);
     if (ol || ul) { if (!list || list.ordered !== !!ol) { flush(); list = { ordered: !!ol, items: [] }; } list.items.push((ol ?? ul)![1]); continue; }
@@ -156,7 +156,7 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
     const h2 = /^##\s+(.*)$/.exec(line), h3 = /^###\s+(.*)$/.exec(line);
     if (h2) {
       out.push(<div key={out.length} className="mt-3 border-t border-line/60 pt-2 font-semibold text-slate-100">{h2[1]}</div>);
-      if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded border border-line object-cover object-top" /><span className="text-[10px] text-slate-500">{im.label}</span></a>)}</div>);
+      if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded-sm border border-line object-cover object-top" /><span className="text-[10px] text-slate-500">{im.label}</span></a>)}</div>);
     } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{h3[1]}</div>);
     else if (line.trim()) out.push(<p key={out.length} className="text-slate-200">{line}</p>);
   }

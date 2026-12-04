@@ -1,20 +1,97 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
 
-html, body { height: 100%; }
-body { @apply bg-ink text-slate-200 font-sans antialiased; }
-::selection { background: #2563eb55; }
-* { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+@theme {
+  --color-slate-950: #0b1120;
 
-@layer components {
-  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
-  .btn-primary { @apply btn bg-brand text-white hover:bg-blue-500; }
-  .btn-ghost { @apply btn border border-line text-slate-300 hover:bg-panel; }
-  .btn-danger { @apply btn border border-crimson/40 text-red-300 hover:bg-crimson/10; }
-  .input { @apply w-full rounded-md border border-line bg-ink px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-brand focus:outline-none; }
-  .label { @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400; }
-  .card { @apply rounded-lg border border-line bg-panel; }
-  .pane-title { @apply flex items-center justify-between border-b border-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400; }
-  .badge { @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium; }
+  --color-ink: #0f172a;
+  --color-panel: #1e293b;
+  --color-line: #334155;
+  --color-brand: #2563eb;
+  --color-crimson: #ef4444;
+
+  --font-sans: Inter, Geist, ui-sans-serif, system-ui, Segoe UI, sans-serif;
+  --font-mono: JetBrains Mono, Fira Code, ui-monospace, Consolas, monospace;
+}
+
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+}
+
+/* Tailwind v3 defaults that v4's preflight dropped: pointer cursor on buttons, gray-400 placeholders. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility btn-primary {
+  @apply btn bg-brand text-white hover:bg-blue-500;
+}
+
+@utility btn-ghost {
+  @apply btn border border-line text-slate-300 hover:bg-panel;
+}
+
+@utility btn-danger {
+  @apply btn border border-crimson/40 text-red-300 hover:bg-crimson/10;
+}
+
+@utility input {
+  @apply w-full rounded-md border border-line bg-ink px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-brand focus:outline-hidden;
+}
+
+@utility label {
+  @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400;
+}
+
+@utility card {
+  @apply rounded-lg border border-line bg-panel;
+}
+
+@utility pane-title {
+  @apply flex items-center justify-between border-b border-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400;
+}
+
+@utility badge {
+  @apply inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium;
+}
+
+@layer utilities {
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    @apply bg-ink text-slate-200 font-sans antialiased;
+  }
+  ::selection {
+    background: #2563eb55;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 transparent;
+  }
 }

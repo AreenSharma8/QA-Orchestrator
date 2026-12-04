@@ -43,7 +43,7 @@ export default function LoginPage() {
           <div><label className="label" htmlFor="email">Email</label><input id="email" type="email" className="input" value={f.email} onChange={set("email")} required autoComplete="email" /></div>
           <div><label className="label" htmlFor="pw">Password</label><input id="pw" type="password" className="input" value={f.password} onChange={set("password")} required minLength={setup ? 10 : 1} autoComplete={setup ? "new-password" : "current-password"} />
             {setup && <p className="mt-1 text-xs text-slate-500">At least 10 characters with a letter and a digit.</p>}</div>
-          {error && <p role="alert" className="rounded border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+          {error && <p role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{error}</p>}
           <button className="btn-primary w-full" disabled={busy || !status}>{busy ? "Please wait…" : setup ? "Create account" : "Sign in"}</button>
           {status?.sso && !setup && (<>
             <div className="flex items-center gap-2 text-xs text-slate-500"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>

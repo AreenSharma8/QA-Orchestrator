@@ -31,7 +31,7 @@ The plan agreed on 4 December 2026, adapted to this codebase. Each phase ends wi
 ### Phase 1: Stack and structure
 1. Monorepo restructure as above, cycles broken (shared types and the queue producer move down into packages). Behaviour unchanged; all tests pass.
 2. Fastify replaces Express: same routes and responses, schema validation on every body, SSE, raw image uploads, cookies, CSRF, OIDC. **Done:** `apps/api/src/routes.ts` is a Fastify plugin (`appRoutes`, prefix `/api`); shared helpers in `apps/api/src/http.ts`. Express stays only in `demo-app`, the test target.
-3. Tailwind v4 (official upgrade tool, CSS-first config), Next.js latest 16.x patch, BullMQ latest 6.x, versions pinned.
+3. Tailwind v4 (official upgrade tool, CSS-first config), Next.js latest 16.x patch, BullMQ latest 6.x, versions pinned. **Done:** Tailwind 4.3.5 via `@tailwindcss/upgrade` (v3 border, cursor and placeholder defaults kept), Next.js 16.5.0, React 19.3.1, BullMQ 6.7.12; all versions exact, `.npmrc` `save-exact=true`. TypeScript 7 and ioredis 6 are new majors and are left for a separate upgrade.
 
 ### Phase 2: Foundation
 1. **Migrations**: numbered SQL files with a runner and a `schema_migrations` table (replaces "run every .sql at start").

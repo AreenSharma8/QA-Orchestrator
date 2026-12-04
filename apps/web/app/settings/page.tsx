@@ -61,7 +61,7 @@ function Members({ myRole, myId }: { myRole: Role; myId: string }) {
               <td className="py-1.5"><div className="text-slate-200">{m.name}</div><div className="text-xs text-slate-500">{m.email}</div></td>
               <td className="text-xs text-slate-400">{[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</td>
               <td>{admin && m.id !== myId ? (
-                <select className="rounded border border-line bg-ink px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
+                <select className="rounded-sm border border-line bg-ink px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
                   {(["owner", "admin", "member"] as Role[]).map((r) => <option key={r}>{r}</option>)}
                 </select>) : <span className="text-slate-300">{m.role}{m.id === myId ? " (you)" : ""}</span>}</td>
               <td className="text-right">{admin && m.id !== myId && <button className="text-xs text-red-300 hover:text-red-200" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}</td>
