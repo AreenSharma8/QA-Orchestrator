@@ -8,6 +8,9 @@ import { activeRunOf, getRun, heartbeat, noteRun, runningOnProject, saveDefects,
 import { backoffMs, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
 import type { Defect } from "@qa/core/events.ts";
 import { isAllowed } from "@qa/data/allowlist.ts";
+import { eventId, runEmitter, storeLiveEvent, pruneLiveEvents } from "@qa/data/live.ts";
+import { uploadRunEvidence, sweepEvidence } from "@qa/data/evidence.ts";
+import { forgetSecrets, registerSecrets } from "@qa/core/redaction.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
 import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
@@ -45,10 +48,14 @@ let worker: Worker | undefined, recoveryTimer: NodeJS.Timeout | undefined;
 export async function stopJobs() { clearInterval(recoveryTimer); clearInterval(janitorTimer); janitorTimer = undefined; await worker?.close(); await closeQueue(); worker = undefined; }
 
 /** Stores the run summary on the session (its state is kept by the run state machine) and tells watchers. */
-async function publishState(sid: string, run?: RunSummary) {
+async function publishState(sid: string, run?: RunSummary, runId?: string) {
   if (run) await db().query("UPDATE app_test_sessions SET run=$2, updated_at=now() WHERE id=$1", [sid, JSON.stringify(run)]);
   const st = (await db().query("SELECT state FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.state;
-  if (st) liveBus().publish(sid, { type: "state", state: st });
+  if (!st) return;
+  const e = { type: "state" as const, state: st };
+  // Stored with the run's live events when the run is known, so a reconnecting browser replays it in order.
+  const seq = runId ? await storeLiveEvent(runId, e).catch(() => undefined) : undefined;
+  liveBus().publish(sid, e, seq ? eventId(runId!, seq) : undefined);
 }
 async function say(sid: string, text: string, extra: Record<string, unknown> = {}) {
   await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'system',$2)", [sid, JSON.stringify({ text, ...extra })]);
@@ -61,7 +68,7 @@ async function endIfActive(runId: string, to: "failed" | "interrupted", error: s
   await say(r.session_id, to === "interrupted"
     ? "The run was interrupted (the worker running it stopped). Press “Retry run” to run it again."
     : `Run failed: ${error.split("\n")[0].slice(0, 200)}. Press “Retry run” to run it again.`, { run: true });
-  await publishState(r.session_id);
+  await publishState(r.session_id, undefined, runId);
 }
 
 /**
@@ -108,6 +115,8 @@ export function startJanitor() {
     const r = await sweepSandboxes();
     const n = r.containers.length + r.networks.length + r.volumes.length;
     if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
+    const events = await pruneLiveEvents(), ev = await sweepEvidence();
+    if (events || ev.objects) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s) removed`);
   };
   void sweep().catch((e) => console.error("[janitor]", e));
   janitorTimer = setInterval(() => void sweep().catch((e) => console.error("[janitor]", e)), Number(process.env.QA_JANITOR_MIN ?? 10) * 60_000);
@@ -128,7 +137,7 @@ export async function processRun(runId: string): Promise<RunSummary | undefined>
   const row = (await db().query("SELECT id, workspace_id, target_url, state, intake FROM app_test_sessions WHERE id=$1", [run.session_id])).rows[0] as { id: string; workspace_id: string; target_url: string; state: string; intake: Intake & { cancel?: boolean } } | undefined;
   const sid = run.session_id;
   if (!row?.intake.plan) { await endIfActive(runId, "failed", "the session has no plan", "fatal"); return undefined; }
-  if (row.intake.cancel && run.state !== "running") { await transition(runId, "cancelled", { outcome: "cancelled", error_kind: "cancelled", error: "cancelled before it started", finished: true }); await publishState(sid); return undefined; }
+  if (row.intake.cancel && run.state !== "running") { await transition(runId, "cancelled", { outcome: "cancelled", error_kind: "cancelled", error: "cancelled before it started", finished: true }); await publishState(sid, undefined, runId); return undefined; }
   // Defence in depth: the site must still be on the workspace's allowed list (it may have been removed after queuing).
   if (!(await isAllowed(run.workspace_id, run.project))) { await endIfActive(runId, "failed", `${run.project} is no longer on the workspace's list of allowed sites`, "fatal"); return undefined; }
   // One run at a time per site (QA_PROJECT_CONCURRENCY): wait for a free slot without using up an attempt.
@@ -150,7 +159,7 @@ export async function processRun(runId: string): Promise<RunSummary | undefined>
     console.error("[run]", runId, e);
     await endIfActive(runId, "failed", (e as Error).message ?? String(e), isRetryable(e) ? "retryable" : "fatal").catch(() => {});
     return undefined;
-  } finally { clearInterval(pulse); }
+  } finally { clearInterval(pulse); forgetSecrets(runId); }
 }
 
 async function execute(run: RunRow, row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }): Promise<RunSummary | undefined> {
@@ -174,14 +183,18 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   }
   const outDir = path.join(runsDir(), sid);
   fs.rmSync(outDir, { recursive: true, force: true });
-  await publishState(sid);
+  await publishState(sid, undefined, run.id);
   await say(sid, `Run started (${profile.name} profile, ${profile.width}×${profile.height}${run.attempt > 1 ? `, attempt ${run.attempt} of ${run.max_attempts}` : ""}).`);
   const bus = liveBus(), hintImages = new Map<string, ImageIn | undefined>();
+  // Everything this run emits goes through its emitter (redacted, numbered, stored, then published), and its secrets are
+  // known to the central redaction while it runs (AI calls, logs, uploads).
+  const live = runEmitter(run);
+  registerSecrets(run.id, [credentials?.username, credentials?.password, ...data.map((d) => d.value)]);
   let summary: RunSummary;
   try {
     summary = await liveRun({
       target: row.target_url, plan, outDir, profile, credentials, data, deadline: Date.now() + RUN_LIMIT_MS,
-      emit: (e) => bus.publish(sid, e),
+      emit: (e) => live.emit(e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
       hints: async () => {
         const h = (await db().query("SELECT intake->'hints' AS h FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.h;
@@ -200,13 +213,15 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     if (isRetryable(e) && run.attempt < run.max_attempts) {
       const delay = backoffMs(run.attempt);
       await transition(run.id, "retrying", { error: msg.slice(0, 500), error_kind: "retryable" }, { retryInMs: delay });
-      await publishState(sid);
+      await live.flush(); forgetSecrets(run.id);
+      await publishState(sid, undefined, run.id);
       await say(sid, `Runner error, retrying in ${Math.round(delay / 1000)} s (attempt ${run.attempt + 1} of ${run.max_attempts}): ${msg}`);
       throw new RetryLater(delay, "retry", msg);
     }
     summary = { outcome: "failed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, pages: [], requests: 0, failedRequests: 0, defects: 0, steps: [], profile: profile.name, error: msg };
     (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
+  await live.flush(); // every live event is stored before the run's final state
   // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
   await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));
   if (summary.defects) {
@@ -218,12 +233,15 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     outcome: summary.outcome, finished: true,
     ...(summary.outcome === "failed" ? { error: (summary.error ?? "unknown error").slice(0, 500), error_kind: errorKind } : summary.outcome === "cancelled" ? { error_kind: "cancelled" as const } : {}),
   }, { defects: summary.defects, durationMs: summary.durationMs });
-  await publishState(sid, summary);
+  await publishState(sid, summary, run.id);
   await say(sid, summary.outcome === "defect_detected" ? `Run finished with ${summary.defects} defect${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
   if (summary.defects) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
+  // Evidence to object storage (when configured): text files redacted, size limits, retention.
+  await uploadRunEvidence({ ...run, workspace_id: row.workspace_id }, outDir).catch((e) => console.error("[evidence]", sid, (e as Error).message));
+  forgetSecrets(run.id);
   return summary;
 }

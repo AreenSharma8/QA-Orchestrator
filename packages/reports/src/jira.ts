@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { ensureRunDir } from "@qa/data/evidence.ts";
+import { redactText } from "@qa/core/redaction.ts";
 import path from "node:path";
 import { db, audit } from "@qa/data/db.ts";
 import type { AuthUser } from "@qa/core/roles.ts";
@@ -212,7 +214,7 @@ const readJson = <T>(f: string, dflt: T): T => { try { return JSON.parse(fs.read
 async function reportCtx(ws: string, sid: string) {
   const row = (await db().query("SELECT target_url, run FROM app_test_sessions WHERE id=$1 AND workspace_id=$2", [sid, ws])).rows[0];
   if (!row) throw err(404, "session not found");
-  const dir = path.join(runsDir(), sid), run = row.run ?? {};
+  const dir = await ensureRunDir(sid), run = row.run ?? {};
   const settings = await rawSettings(ws);
   return {
     dir, settings, defects: readJson<Defect[]>(path.join(dir, "defects.json"), []),
@@ -314,14 +316,15 @@ export async function pushDraft(u: AuthUser, id: string) {
   }
   try {
     const { s, call } = await client(u.workspaceId);
-    const fields = { project: { key: s.projectKey }, issuetype: { name: s.issueType }, summary: d.summary, description: toAdf(d.description), labels: d.labels, ...(d.priority ? { priority: { name: d.priority } } : {}) };
+    // The external-report exit of central redaction: nothing secret goes to Jira, whatever the draft text holds.
+    const fields = { project: { key: s.projectKey }, issuetype: { name: s.issueType }, summary: redactText(d.summary), description: toAdf(redactText(d.description)), labels: d.labels, ...(d.priority ? { priority: { name: d.priority } } : {}) };
     let created: { id: string; key: string };
     try { created = (await call("POST", "/rest/api/3/issue", JSON.stringify({ fields }), { "content-type": "application/json" })) as { id: string; key: string }; }
     catch (e) { // some projects hide the priority field; retry once without it
       if (!/priority/i.test((e as Error).message)) throw e;
       const { priority: _p, ...rest } = fields; created = (await call("POST", "/rest/api/3/issue", JSON.stringify({ fields: rest }), { "content-type": "application/json" })) as { id: string; key: string };
     }
-    const dir = path.join(runsDir(), d.session_id), defect = readJson<Defect[]>(path.join(dir, "defects.json"), []).find((x) => x.id === d.defect_id);
+    const dir = await ensureRunDir(d.session_id), defect = readJson<Defect[]>(path.join(dir, "defects.json"), []).find((x) => x.id === d.defect_id);
     const form = new FormData(); let files = 0;
     const addFile = (buf: Buffer, type: string, name: string) => { form.append("file", new Blob([new Uint8Array(buf)], { type }), name); files++; };
     if (d.attach_png && defect) for (const [rel, name] of [[defect.screenshot, "annotated"], [defect.consoleShot, "console"], [defect.networkShot, "network"]] as const)

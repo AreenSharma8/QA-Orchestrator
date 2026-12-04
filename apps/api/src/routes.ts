@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest, HTTPMethods, onRequestAsyncHookHandler } from "fastify";
+import { ensureRunDir } from "@qa/data/evidence.ts";
 import * as A from "./auth.ts";
 import { ssoCallback, ssoEnabled, ssoLabel, ssoStartUrl } from "./oidc.ts";
 import { deleteSecret, listVault, putSecret } from "@qa/data/vault.ts";
@@ -11,7 +12,9 @@ import { audit, db } from "@qa/data/db.ts";
 import { passwordProblem } from "@qa/core/security.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { liveBus, type LiveEvent } from "@qa/data/bus.ts";
+import { liveBus, type BusEvent } from "@qa/data/bus.ts";
+import * as R2 from "@qa/data/live.ts";
+import { parseEventId } from "@qa/data/live.ts";
 import { runsDir, workspaceProfile } from "@qa/data/runs.ts";
 import { PROFILES } from "@qa/core/profiles.ts";
 import { cancelReply, MAX_UPLOAD_BYTES, saveUpload, uploadPath, warmModel } from "./assist.ts";
@@ -186,23 +189,43 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   r.post("/runs/:id/retry", auth(), async (req) => I.retry(req.user!, req.params.id));
 
   // ---------- live run: stream, network log, HAR, screenshots ----------
-  const runDir = async (req: Req) => { await I.getSession(req.user!, req.params.id); return path.join(runsDir(), req.params.id); }; // getSession enforces the workspace
+  const runDir = async (req: Req) => { await I.getSession(req.user!, req.params.id); return ensureRunDir(req.params.id); }; // getSession enforces the workspace; restored from object storage if needed
   /** Final JSON when the run is over; while it runs, the append-only .jsonl the runner writes as it goes. */
   const readJson = (f: string, dflt: unknown) => {
     try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { /* not finished yet */ }
     try { return fs.readFileSync(f.replace(/\.json$/, ".jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { return dflt; }
   };
+  /**
+   * Live run stream (Server-Sent Events). Stored run events carry "id: <run>:<seq>". A browser that reconnects sends
+   * Last-Event-ID and gets only what it missed, from the database; a fresh connection gets the snapshot (network log,
+   * defects) plus the run's stored events so far (steps, phases, pages), then live events. Frames are never replayed,
+   * and are dropped for a client whose connection is backed up (the newest is sent when it catches up).
+   */
   r.get("/sessions/:id/stream", auth(), async (req, reply) => {
     const sid = req.params.id, s = await I.getSession(req.user!, sid), dir = path.join(runsDir(), sid);
+    const run = (await R.runsOf(sid))[0], resume = parseEventId(String(req.headers["last-event-id"] ?? ""));
     reply.hijack(); // a long-lived Server-Sent Events response written straight to the socket
     const res = reply.raw;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
-    const send = (e: LiveEvent | { type: string; [k: string]: unknown }) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    let maxSeq = 0, replaying = true, pendingFrame: BusEvent | undefined;
+    const buffered: BusEvent[] = [];
+    const write = (e: BusEvent | { type: string; [k: string]: unknown }, id?: string) => res.write(`${id ? `id: ${id}\n` : ""}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    const deliver = (e: BusEvent) => {
+      const { _eid, ...ev } = e;
+      if (_eid) { const p = parseEventId(_eid); if (p && p.runId === run?.id) { if (p.seq <= maxSeq) return; maxSeq = p.seq; } }
+      if (ev.type === "frame" && res.writableNeedDrain) { pendingFrame = e; return; } // the client is behind: keep only the newest frame
+      write(ev, _eid);
+    };
+    res.on("drain", () => { if (pendingFrame) { const f = pendingFrame; pendingFrame = undefined; deliver(f); } });
+    // Subscribe first and hold live events until the replay is written, so nothing falls in between.
+    const unsub = await liveBus().subscribe(sid, (e) => (replaying ? buffered.push(e) : deliver(e)));
     const live = ["queued", "running"].includes(s.state);
-    // Subscribe first so nothing is lost between the snapshot and live events (the client de-duplicates by request id).
-    const unsub = await liveBus().subscribe(sid, (e) => send(e));
-    send({ type: "snapshot", state: s.state, network: readJson(path.join(dir, "network.json"), []), defects: readJson(path.join(dir, "defects.json"), []), live });
-    const frame = await liveBus().lastFrame(sid); if (frame && live) send({ type: "frame", data: frame });
+    const fresh = !resume || !run || resume.runId !== run.id;
+    if (fresh) write({ type: "snapshot", state: s.state, network: readJson(path.join(dir, "network.json"), []), defects: readJson(path.join(dir, "defects.json"), []), live, run: run?.id ?? null });
+    if (run) for (const x of await R2.liveEventsAfter(run.id, fresh ? 0 : resume!.seq)) { if (x.seq > maxSeq) { maxSeq = x.seq; write(x.event, x.id); } }
+    replaying = false;
+    for (const e of buffered.splice(0)) deliver(e);
+    const frame = await liveBus().lastFrame(sid); if (frame && live) deliver({ type: "frame", data: frame });
     const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
     req.raw.on("close", () => { clearInterval(ping); unsub(); });
     return reply;

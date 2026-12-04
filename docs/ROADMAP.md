@@ -61,6 +61,9 @@ Not yet: live web runs from the app still run inside the worker process (their s
 3. Evidence to object storage (MinIO locally, S3 in production) with size limits and retention.
 4. Redaction enforced in one place before any storage, AI call, log or report.
 
+**Phase 4 status: done.** Replay: `packages/data/src/live.ts` (run emitter: redact → store with the run's next sequence number → publish) and the stream route in `apps/api/src/routes.ts`; a new viewer now also sees the step log from before it connected. Backpressure: frames capped at 4 fps per run (newest wins) and dropped per viewer while its socket is backed up; frames are never stored (only the last one, in Redis, for a new viewer). Evidence: `packages/data/src/evidence.ts` + migration 0005 (`app_evidence`), uploaded at run end, restored by `ensureRunDir()` for the API, PDFs and Jira, swept by the janitor. Redaction: `packages/core/src/redaction.ts`, used by the emitter, uploads, the AI client, process logs and Jira. Tests: `tests/live-evidence.test.ts`.
+Deviation: the local object store is **SeaweedFS** (S3 API) instead of MinIO, whose community images are no longer published on Docker Hub or quay.io; the code is plain S3, so MinIO, S3 or any S3-compatible store works by setting `QA_S3_ENDPOINT`.
+
 ### Phase 5: Faster AI decisions
 1. Provider-neutral client with two tiers (fast text / vision) configured in `.env`.
 2. Decision cache by page fingerprint + goal; per-run AI budget; timing per call (already recorded).

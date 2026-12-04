@@ -68,7 +68,7 @@ Next.js web app (React UI) ──/api proxy──► Fastify API (:8080) ──�
 | **Node.js** | 24 | Runtime |
 | **Fastify** | 5.12 | HTTP API: web app API under `/api` (cookie sessions, CSRF hook, body type schemas), legacy machine API (Bearer key) |
 | **tsx** | 4.23 | Runs TypeScript directly (no build step) |
-| **Server-Sent Events** | — | Live run stream: browser frames, steps, network entries, defects, AI status, streamed chat replies |
+| **Server-Sent Events** | — | Live run stream: browser frames, steps, network entries, defects, AI status, streamed chat replies. A run's events (all but frames) are numbered and stored in `app_run_events` (`id: <run>:<seq>`); a reconnect with `Last-Event-ID` gets only what it missed, a new viewer gets the run so far. Frames are capped at `QA_SCREENCAST_FPS` (default 4) and dropped for a viewer whose connection is backed up (newest frame wins) |
 | **jose** | 6 | OpenID Connect single sign-on (authorization code + PKCE, ID token verification) |
 | Node `crypto` | — | scrypt password hashing, AES-256-GCM vault encryption, random tokens, timing-safe comparisons |
 
@@ -142,7 +142,8 @@ How it is kept safe and fast:
 | Technology | Version | Use |
 |---|---|---|
 | **Docker Desktop** | 29.10 | Postgres, Redis, ZAP, isolated runner containers |
-| **Docker Compose** | — | `docker-compose.yml` for Postgres (`127.0.0.1:15432`) and Redis (`127.0.0.1:6379`) |
+| **Docker Compose** | — | `docker-compose.yml` for Postgres (`127.0.0.1:15432`), Redis (`127.0.0.1:6379`) and an S3-compatible evidence store (SeaweedFS 3.97, `127.0.0.1:8333`; MinIO no longer publishes community images) |
+| **AWS SDK for JavaScript** (`@aws-sdk/client-s3`) | 3.1184 | Evidence upload/restore/retention against any S3 API (the local store, or S3 in production) |
 | Runner image | `docker/Dockerfile.runner` on `mcr.microsoft.com/playwright:v1.65.1-noble`, built by `npm run build:runner` from a staged copy (cloud-synced folders hold placeholder files Docker cannot read) | The step sandbox and its egress proxy |
 | **npm workspaces** | — | Monorepo: `apps/*`, `packages/*`, `demo-app` |
 | **GitHub** + **GitHub Actions** | — | Repository and CI workflow (typecheck, tests, QA run, evidence checks, artifact upload) |
@@ -180,6 +181,8 @@ How it is kept safe and fast:
 - **Scope first**: runs (and the ZAP scan in them) only start against sites on the workspace's allowed list (`app_scope_domains`), each confirmed by an owner or admin, in the intake chat or in Settings; members cannot add sites. The worker checks the list again before running. Private and internal hosts are blocked unless explicitly allowed; only the target's host (and allow-listed hosts) can be reached.
 - **Action policy** (`packages/core/src/policy.ts`): every action the AI proposes is classed `read`, `safe`, `risky` or `blocked` before it runs. Risky (a Place Order click) needs the run's approval (the tester's Cash on Delivery opt-in) and Cash on Delivery selected; blocked is never allowed: pay, enter card/UPI/bank details, delete or deactivate, log out, leave the site. Approvals come from the plan, so the model cannot grant itself one.
 - **Secrets**: test accounts and test data live in an encrypted vault (AES-256-GCM, key in `QA_VAULT_KEY`); values are decrypted only inside the worker, never sent to the model or the browser UI, and removed from steps, logs, HAR, screenshots' text and reports. Values the tester types for forms are treated the same way.
+- **Central redaction** (`packages/core/src/redaction.ts`): a run registers its secret values when it starts and forgets them when it ends. Every exit passes through the same `redactText` / `redactDeep`: live events (before they are stored or published), evidence uploads (text files), AI prompts (`packages/ai`), process logs (console of the API and worker), and Jira exports. Known secret patterns (API keys, bearer tokens, password/token fields) are removed everywhere.
+- **Evidence retention**: with `QA_S3_ENDPOINT` set, a run's folder is uploaded to object storage when it ends (text redacted, `QA_EVIDENCE_MAX_FILE_MB` / `QA_EVIDENCE_MAX_RUN_MB` limits, recorded in `app_evidence`), restored on demand when the local copy is gone, and deleted after `QA_EVIDENCE_RETENTION_DAYS` by the janitor; stored live events are pruned after `QA_EVENT_RETENTION_DAYS`.
 - **Accounts**: scrypt password hashes with per-user salt, HttpOnly session cookies (Secure on HTTPS), CSRF protection (custom header + Origin check), login throttling, roles, audit log.
 - **AI**: model text shown to users passes output guardrails; actions are validated in code; page content is treated as untrusted data.
 - **Isolation** (`packages/runner/src/isolation`): pipeline steps run through a `Runner` (`start` → `exec` / `collectEvidence` → `stop`). Tiers: **local** (child process, not isolated, development/CI), **docker** (default for the run API) and **microvm** (Firecracker, stub until a Linux/KVM host). A Docker sandbox is a fresh internal network with no route out, an egress proxy container as the only exit, per-run volumes (no host mounts, no Docker socket; files move with `docker exec` / `docker cp`), and a job container that is non-root, read-only, capability-free, `no-new-privileges`, under Docker's default seccomp profile, with memory (no swap), CPU, process and open-file limits. `stop()` removes all of it; a janitor (worker start, then every 10 minutes) removes anything left by a crash, including ZAP containers.
@@ -213,6 +216,9 @@ How it is kept safe and fast:
 | `QA_RUN_ATTEMPTS`, `QA_RUN_MAX_RECOVERIES` | Executions per run for retryable errors (default 3); times a stalled run is picked up again before it ends as interrupted (default 2) |
 | `QA_ZAP`, `QA_DOCKER_CHECK_S` | Security scan switch and Docker wait |
 | `QA_WEB_RUNS_DIR`, `QA_WEB_UPLOADS_DIR` | Evidence and upload folders |
+| `QA_S3_ENDPOINT`, `QA_S3_BUCKET`, `QA_S3_REGION`, `QA_S3_ACCESS_KEY`, `QA_S3_SECRET_KEY` | Evidence object storage (off when unset; `http://127.0.0.1:8333` with `docker compose up -d s3` locally) |
+| `QA_EVIDENCE_MAX_FILE_MB`, `QA_EVIDENCE_MAX_RUN_MB`, `QA_EVIDENCE_RETENTION_DAYS`, `QA_EVENT_RETENTION_DAYS` | Evidence limits (100 / 500 MB) and retention (30 / 30 days) |
+| `QA_SCREENCAST_FPS` | Live screen frames per second (default 4, max 15) |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Single sign-on |
 | `QA_API_KEY` | Machine (CLI/CI) API |
 

@@ -6,5 +6,8 @@
   "description": "Provider-neutral model client",
   "exports": {
     "./*": "./src/*"
+  },
+  "dependencies": {
+    "@qa/core": "*"
   }
 }

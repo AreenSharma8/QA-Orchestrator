@@ -12,5 +12,12 @@ services:
     image: redis:7-alpine
     ports: ["127.0.0.1:6379:6379"]
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+  s3: # evidence object storage, S3 API on 127.0.0.1:8333; the app uses it when QA_S3_ENDPOINT is set.
+    # SeaweedFS (Apache-2.0): MinIO no longer publishes community images. Local only, no S3 auth configured; use real S3 with IAM in production.
+    image: chrislusf/seaweedfs:3.97
+    command: server -dir=/data -s3 -s3.port=8333 -ip.bind=0.0.0.0
+    ports: ["127.0.0.1:8333:8333"]
+    volumes: ["s3data:/data"]
 volumes:
   pgdata: {}
+  s3data: {}

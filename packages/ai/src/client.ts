@@ -1,4 +1,5 @@
 import { llmProvider, llmTimeoutMs } from "./llm.ts";
+import { redactText } from "@qa/core/redaction.ts";
 
 /**
  * Provider-neutral model client: any OpenAI-compatible Chat Completions API (Ollama, Gemini, OpenCode, OpenRouter...),
@@ -32,7 +33,8 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
   const body = {
     model: process.env.QA_LLM_MODEL, temperature: 0, max_tokens: 500, ...reasoning(),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
-    messages: [{ role: "system", content: system }, { role: "user", content: userContent(user, images) }],
+    // The AI exit of central redaction: every registered run secret and known secret pattern is removed from the text.
+    messages: [{ role: "system", content: redactText(system) }, { role: "user", content: userContent(redactText(user), images) }],
   };
   const label = opts.kind ?? "model call", t0 = Date.now();
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
@@ -60,7 +62,7 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
  */
 export async function chatStream(system: string, history: { role: "user" | "assistant"; content: string }[], user: string, images: ImageIn[], onDelta: (piece: string) => void, opts: ChatOpts & { maxTokens?: number } = {}): Promise<string> {
   const body = { model: process.env.QA_LLM_MODEL, temperature: 0.2, max_tokens: opts.maxTokens ?? 700, stream: true, ...reasoning(),
-    messages: [{ role: "system", content: system }, ...history, { role: "user", content: userContent(user, images) }] };
+    messages: [{ role: "system", content: redactText(system) }, ...history.map((h) => ({ ...h, content: redactText(h.content) })), { role: "user", content: userContent(redactText(user), images) }] };
   const label = opts.kind ?? "chat reply", t0 = Date.now(); let ok = false, full = "";
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   try {

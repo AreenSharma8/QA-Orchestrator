@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { ensureRunDir } from "@qa/data/evidence.ts";
 import path from "node:path";
 import { chromium } from "playwright";
 import { db, audit } from "@qa/data/db.ts";
@@ -53,7 +54,7 @@ async function printPdf(html: string, file: string, footerLabel: string) {
 async function sessionFacts(ws: string, sid: string) {
   const s = (await db().query("SELECT target_url, run FROM app_test_sessions WHERE id=$1 AND workspace_id=$2", [sid, ws])).rows[0];
   if (!s) throw err(404, "session not found");
-  const dir = path.join(runsDir(), sid);
+  const dir = await ensureRunDir(sid);
   return { s, dir, defects: readJson<Defect[]>(path.join(dir, "defects.json"), []), consoleMsgs: readJson<ConsoleMsg[]>(path.join(dir, "console.json"), []) };
 }
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80);

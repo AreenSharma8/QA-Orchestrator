@@ -3,17 +3,22 @@ import { Redis } from "ioredis";
 import type { Defect, LiveEvent, NetEntry } from "@qa/core/events.ts";
 export type { Defect, LiveEvent, NetEntry } from "@qa/core/events.ts";
 
-/** Live telemetry from a run to the browsers watching it. Redis pub/sub when REDIS_URL is set (worker may be another process), else in-process. */
+/**
+ * Live telemetry from a run to the browsers watching it. Redis pub/sub when REDIS_URL is set (worker may be another
+ * process), else in-process. Events a run stores (packages/data/src/live.ts) carry their id ("<run>:<seq>") so a
+ * reconnecting browser can ask for what it missed; frames and chat streaming carry none.
+ */
+export type BusEvent = LiveEvent & { _eid?: string };
 
 const chan = (sid: string) => `qa:live:${sid}`;
 const frameKey = (sid: string) => `qa:frame:${sid}`;
 
-interface Bus { publish(sid: string, e: LiveEvent): void; subscribe(sid: string, fn: (e: LiveEvent) => void): Promise<() => void>; lastFrame(sid: string): Promise<string | undefined>; close(): Promise<void> }
+interface Bus { publish(sid: string, e: LiveEvent, id?: string): void; subscribe(sid: string, fn: (e: BusEvent) => void): Promise<() => void>; lastFrame(sid: string): Promise<string | undefined>; close(): Promise<void> }
 
 class MemoryBus implements Bus {
   private em = new EventEmitter().setMaxListeners(0); private frames = new Map<string, string>();
-  publish(sid: string, e: LiveEvent) { if (e.type === "frame") this.frames.set(sid, e.data); this.em.emit(sid, e); }
-  async subscribe(sid: string, fn: (e: LiveEvent) => void) { this.em.on(sid, fn); return () => { this.em.off(sid, fn); }; }
+  publish(sid: string, e: LiveEvent, id?: string) { if (e.type === "frame") this.frames.set(sid, e.data); this.em.emit(sid, id ? { ...e, _eid: id } : e); }
+  async subscribe(sid: string, fn: (e: BusEvent) => void) { this.em.on(sid, fn); return () => { this.em.off(sid, fn); }; }
   async lastFrame(sid: string) { return this.frames.get(sid); }
   async close() {}
 }
@@ -23,12 +28,12 @@ class RedisBus implements Bus {
     this.pub = new Redis(url, { maxRetriesPerRequest: 2 }); this.sub = new Redis(url, { maxRetriesPerRequest: 2 });
     this.sub.on("message", (ch: string, msg: string) => { try { this.em.emit(ch, JSON.parse(msg)); } catch { /* ignore malformed */ } });
   }
-  publish(sid: string, e: LiveEvent) {
-    const m = JSON.stringify(e);
+  publish(sid: string, e: LiveEvent, id?: string) {
+    const m = JSON.stringify(id ? { ...e, _eid: id } : e);
     this.pub.publish(chan(sid), m).catch(() => {});
     if (e.type === "frame") this.pub.set(frameKey(sid), e.data, "EX", 3600).catch(() => {});
   }
-  async subscribe(sid: string, fn: (e: LiveEvent) => void) {
+  async subscribe(sid: string, fn: (e: BusEvent) => void) {
     const c = chan(sid), n = (this.counts.get(c) ?? 0) + 1; this.counts.set(c, n);
     if (n === 1) await this.sub.subscribe(c);
     this.em.on(c, fn);

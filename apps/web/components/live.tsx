@@ -23,7 +23,9 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     es.onopen = () => setLive((l) => ({ ...l, connected: true }));
     es.onerror = () => setLive((l) => ({ ...l, connected: false }));
     on<{ state: string; network: NetEntry[]; defects: Defect[]; live: boolean }>("snapshot", (d) => {
-      setLive((l) => ({ ...l, network: mergeNet(l.network, d.network), defects: mergeDefects(l.defects, d.defects) }));
+      // A snapshot is followed by the run's stored events from the start (steps included): start the step log over.
+      // A reconnect with Last-Event-ID gets no snapshot, only the events it missed, so nothing is shown twice.
+      setLive((l) => ({ ...l, steps: [], network: mergeNet(l.network, d.network), defects: mergeDefects(l.defects, d.defects) }));
       if (d.state !== stateRef.current) onStateRef.current(); // the state may have moved on before the stream connected
     });
     on<{ data: string }>("frame", (d) => setLive((l) => ({ ...l, frame: d.data })));

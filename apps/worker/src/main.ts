@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { redactConsole } from "@qa/core/redaction.ts";
 import { recoverRuns, startJanitor, startWorker, stopJobs } from "./jobs.ts";
 
 /**
@@ -6,6 +7,7 @@ import { recoverRuns, startJanitor, startWorker, stopJobs } from "./jobs.ts";
  * (BullMQ) and executes them. Without REDIS_URL there is nothing to take: the API then runs the in-memory queue itself.
  */
 try { if (fs.existsSync(".env")) process.loadEnvFile(".env"); } catch (e) { console.error("warning: could not read .env:", (e as Error).message); }
+redactConsole(); // the log exit of central redaction: registered run secrets never reach stdout/stderr
 if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
   if (process.argv[1]?.replace(/\\/g, "/").endsWith("apps/worker/src/main.ts")) { console.error("qa worker needs REDIS_URL and DATABASE_URL"); process.exit(1); }
   // Loaded into the API process (no Redis): the in-memory queue starts empty, so pick up runs the last process left behind.
