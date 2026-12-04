@@ -1,0 +1,14 @@
+{
+  "name": "@qa/data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PostgreSQL access and migrations, Redis queue and live event bus",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@qa/core": "*",
+    "@qa/ai": "*"
+  }
+}

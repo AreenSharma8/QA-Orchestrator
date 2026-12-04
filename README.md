@@ -28,7 +28,7 @@ npm run typecheck
 npm test
 ```
 
-Run the seeded-bug demo (a small Express app with known defects; local process mode, **not isolated**):
+Run the seeded-bug demo (a small Fastify app with known defects; local process mode, **not isolated**):
 
 ```powershell
 npm run demo -- --start --allow-private --authorized-by "my local demo"

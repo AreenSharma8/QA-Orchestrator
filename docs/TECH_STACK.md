@@ -21,7 +21,7 @@ An AI-assisted QA (quality assurance) tool that tests a website the way a tester
 | **Python** | `ai/agent.py`: provider-agnostic LLM planner/summarizer for the CLI pipeline |
 | **CSS** (Tailwind utility classes + a small `globals.css`) | Web app styling |
 | **HTML** | Report templates (HTML rendered to PDF), DevTools-style evidence panels |
-| **JavaScript** | `demo-app` (Express demo site with seeded bugs), test helpers, scripts |
+| **JavaScript** | `demo-app` (Fastify demo site with seeded bugs), test helpers, scripts |
 | **YAML / JSON** | `docker-compose.yml`, GitHub Actions workflow, configs, test catalogs |
 | **Shell / PowerShell** | Local start-up and helper commands (Windows 11 development machine) |
 
@@ -152,7 +152,7 @@ How it is kept safe and fast:
 | Test fixtures | Fake shops (`shop-site`, `odd-shop`, `forever-shop`) reproducing real site behaviour (missing `name` attributes, server time-outs, misspelled API keys) |
 | Mock services | Scripted mock LLM (OpenAI-compatible, streaming), mock Jira, mock OIDC provider |
 | **PyMuPDF** | Checking generated PDFs (pages, text, no leaked values) |
-| `demo-app` | Express demo site with seeded bugs and a "fixed" mode for retest checks |
+| `demo-app` | Fastify demo site with seeded bugs and a "fixed" mode for retest checks |
 
 ## 5. Main systems (modules)
 

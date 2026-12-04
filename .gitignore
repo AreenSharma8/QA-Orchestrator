@@ -1,6 +1,7 @@
 node_modules/
 runs/
-data/
+# run history (QA_DATA_DIR): anchored to the root so packages/data is not ignored
+/data/
 *.log
 .env
 *.local.json

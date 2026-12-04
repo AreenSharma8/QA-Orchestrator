@@ -109,7 +109,7 @@ test("plan validation: catalog only, bounded args/timeouts, allowlisted scripts"
 
 test("stack detection: detects demo stack; reports unsupported stacks instead of claiming them", () => {
   const s = detectStack(fileURLToPath(new URL("../demo-app", import.meta.url)));
-  assert.ok(s.languages.includes("javascript") && s.frameworks.includes("express") && s.supported);
+  assert.ok(s.languages.includes("javascript") && s.frameworks.includes("fastify") && s.supported);
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "qa-go-")); fs.writeFileSync(path.join(d, "go.mod"), "module x");
   const g = detectStack(d);
   assert.equal(g.supported, false); assert.ok(g.languages.includes("unsupported:go.mod"));
