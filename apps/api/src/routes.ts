@@ -1,17 +1,17 @@
 import express, { type Request, type Response, type NextFunction } from "express";
 import * as A from "./auth.ts";
 import { ssoCallback, ssoEnabled, ssoLabel, ssoStartUrl } from "./oidc.ts";
-import { deleteSecret, listVault, putSecret } from "./vault.ts";
+import { deleteSecret, listVault, putSecret } from "@qa/data/vault.ts";
 import * as I from "./intake.ts";
-import * as J from "./jira.ts";
-import * as P from "./pdf.ts";
+import * as J from "@qa/reports/jira.ts";
+import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
 import { passwordProblem } from "@qa/core/security.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { liveBus, type LiveEvent } from "@qa/data/bus.ts";
-import { runsDir, workspaceProfile } from "@qa/worker/jobs.ts";
-import { PROFILES } from "@qa/runner/live-run.ts";
+import { runsDir, workspaceProfile } from "@qa/data/runs.ts";
+import { PROFILES } from "@qa/core/profiles.ts";
 import { cancelReply, MAX_UPLOAD_BYTES, saveUpload, uploadPath, warmModel } from "./assist.ts";
 
 type H = (req: Request, res: Response) => Promise<unknown>;

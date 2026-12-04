@@ -19,20 +19,15 @@ import { isPrivateHost } from "@qa/core/scope.ts";
 import { isIrreversible, NAME_SHIM } from "./discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "@qa/data/bus.ts";
 import { scrubHar, scrubHeaders, scrubText } from "@qa/core/scrub.ts";
-import type { Plan } from "@qa/api/intake.ts";
+import type { Plan } from "@qa/core/session.ts";
+import { PROFILES, type Profile } from "@qa/core/profiles.ts";
+export { PROFILES, type Profile } from "@qa/core/profiles.ts";
 
 /**
  * Deterministic live run for a confirmed intake plan (Week 2). Streams CDP screencast frames, every network
  * request (with payloads, scrubbed) and defects as they happen; records a full HAR. Never clicks anything that
  * looks irreversible, never leaves the target site for top-level navigation, and never places an order.
  */
-export interface Profile { name: string; width: number; height: number; mobile: boolean }
-export const PROFILES: Profile[] = [
-  { name: "desktop", width: 1440, height: 900, mobile: false },
-  { name: "laptop", width: 1280, height: 800, mobile: false },
-  { name: "tablet", width: 768, height: 1024, mobile: true },
-  { name: "mobile", width: 390, height: 844, mobile: true },
-];
 export interface RunInput {
   target: string; plan: Plan; outDir: string; profile: Profile;
   credentials?: { username: string; password: string; name?: string };

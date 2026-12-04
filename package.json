@@ -11,7 +11,7 @@
   "scripts": {
     "demo": "tsx apps/cli/src/cli.ts run --config demo-app/qa.config.json --repo demo-app",
     "demo:fixed": "tsx apps/cli/src/cli.ts run --config demo-app/qa.config.json --repo demo-app --fixed",
-    "serve": "tsx apps/cli/src/cli.ts serve",
+    "serve": "tsx apps/api/src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test --test-timeout=300000 tests/*.test.ts",
     "qa:kana": "npm run build:runner && tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.config.json --repo targets/kana-by-kavya --isolation docker --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs full-flow QA with test accounts\"",
@@ -21,7 +21,8 @@
     "qa:kana:watch": "tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.public.config.json --repo targets/kana-by-kavya --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs QA with test accounts\" --watch",
     "qa:kana:full:watch": "tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.config.json --repo targets/kana-by-kavya --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs QA with test accounts\" --watch",
     "web:dev": "npm run dev -w apps/web",
-    "web:build": "npm run build -w apps/web"
+    "web:build": "npm run build -w apps/web",
+    "worker": "tsx apps/worker/src/main.ts"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

@@ -1,6 +1,6 @@
-import { db, audit } from "@qa/data/db.ts";
-import type { AuthUser } from "./auth.ts";
-import { atLeast } from "./auth.ts";
+import { db, audit } from "./db.ts";
+import type { AuthUser } from "@qa/core/roles.ts";
+import { atLeast } from "@qa/core/roles.ts";
 import { decryptSecret, encryptSecret, mask, newId } from "@qa/core/security.ts";
 
 export const KINDS = ["username", "password", "token", "other"] as const;

@@ -11,6 +11,7 @@
     "@qa/core": "*",
     "@qa/data": "*",
     "@qa/ai": "*",
-    "@qa/runner": "*"
+    "@qa/runner": "*",
+    "@qa/reports": "*"
   }
 }

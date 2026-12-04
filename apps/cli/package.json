@@ -9,7 +9,9 @@
   },
   "dependencies": {
     "@qa/core": "*",
+    "@qa/data": "*",
     "@qa/pipeline": "*",
-    "@qa/runner": "*"
+    "@qa/runner": "*",
+    "@qa/reports": "*"
   }
 }

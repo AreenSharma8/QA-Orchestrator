@@ -1,17 +1,15 @@
 import type { Request, Response, NextFunction } from "express";
 import { db, audit } from "@qa/data/db.ts";
+import { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
+export { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
 import { cookie, hashPassword, newId, newToken, parseCookies, passwordProblem, sha256, verifyPassword } from "@qa/core/security.ts";
 
-export type Role = "owner" | "admin" | "member";
-export interface AuthUser { id: string; email: string; name: string; workspaceId: string; role: Role; mustChangePassword: boolean; sso: boolean }
 declare global { namespace Express { interface Request { user?: AuthUser } } }
 
 export const SESSION_COOKIE = "qa_session";
 const SESSION_TTL_S = 12 * 3600;
 export const appOrigin = () => (process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "");
 const secureCookies = () => appOrigin().startsWith("https://");
-const RANK: Record<Role, number> = { member: 1, admin: 2, owner: 3 };
-export const atLeast = (r: Role, min: Role) => RANK[r] >= RANK[min];
 export const normEmail = (e: unknown) => String(e ?? "").trim().toLowerCase();
 export const validEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 254;
 

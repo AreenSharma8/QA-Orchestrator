@@ -12,6 +12,7 @@
     "@qa/data": "*",
     "@qa/ai": "*",
     "@qa/runner": "*",
+    "@qa/reports": "*",
     "@qa/pipeline": "*"
   }
 }

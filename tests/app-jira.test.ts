@@ -7,8 +7,8 @@ import crypto from "node:crypto";
 import http from "node:http";
 import express from "express";
 import pg from "pg";
-import { startMockJira } from "@qa/api/mock-jira.ts";
-import { toAdf } from "@qa/api/jira.ts";
+import { startMockJira } from "@qa/reports/mock-jira.ts";
+import { toAdf } from "@qa/reports/jira.ts";
 
 /**
  * Week 4: Jira settings (token write-only), drafts from a run's defects, editing, push to a mock Jira REST v3 with the

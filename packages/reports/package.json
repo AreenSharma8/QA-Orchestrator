@@ -1,0 +1,16 @@
+{
+  "name": "@qa/reports",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Jira drafts and push, PDF and HTML reports, mock Jira",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@qa/core": "*",
+    "@qa/data": "*",
+    "@qa/ai": "*",
+    "@qa/runner": "*"
+  }
+}

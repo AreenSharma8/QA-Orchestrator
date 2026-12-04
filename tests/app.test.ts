@@ -13,7 +13,7 @@ const DB = process.env.TEST_DATABASE_URL;
 const skip = DB ? false : "TEST_DATABASE_URL not set";
 
 let base = "", server: http.Server, site: http.Server, siteUrl = "", oidc: Awaited<ReturnType<typeof startMockOidc>>;
-let mod: { db: typeof import("@qa/data/db.ts"); vault: typeof import("@qa/api/vault.ts"); oidc: typeof import("@qa/api/oidc.ts") };
+let mod: { db: typeof import("@qa/data/db.ts"); vault: typeof import("@qa/data/vault.ts"); oidc: typeof import("@qa/api/oidc.ts") };
 
 class Client {
   jar = "";
@@ -45,7 +45,7 @@ before(async () => {
     "unverified@example.com": { sub: "u-uv", email: "unverified@example.com", name: "Unverified", email_verified: false },
   });
   process.env.OIDC_ISSUER = oidc.issuer; process.env.OIDC_CLIENT_ID = "qa-web"; process.env.OIDC_CLIENT_SECRET = "test-secret";
-  mod = { db: await import("@qa/data/db.ts"), vault: await import("@qa/api/vault.ts"), oidc: await import("@qa/api/oidc.ts") };
+  mod = { db: await import("@qa/data/db.ts"), vault: await import("@qa/data/vault.ts"), oidc: await import("@qa/api/oidc.ts") };
   await mod.db.db().query("DROP TABLE IF EXISTS app_messages, app_test_sessions, app_vault, app_oidc_states, app_auth_sessions, app_memberships, app_workspaces, app_users, app_audit CASCADE");
   await mod.db.migrate();
   const { appRouter } = await import("@qa/api/routes.ts");

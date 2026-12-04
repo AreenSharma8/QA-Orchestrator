@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { db, audit } from "@qa/data/db.ts";
-import type { AuthUser } from "./auth.ts";
+import type { AuthUser } from "@qa/core/roles.ts";
 import { decryptSecret, encryptSecret, newId } from "@qa/core/security.ts";
 import { isPrivateHost } from "@qa/core/scope.ts";
-import { runsDir } from "@qa/worker/jobs.ts";
+import { runsDir } from "@qa/data/runs.ts";
 import type { Defect, NetEntry } from "@qa/data/bus.ts";
 import { consoleAround, pathOf, plainTitle, relatedRequest, rulesRca, serverRequestIds, type ConsoleMsg, type Rca } from "@qa/core/evidence.ts";
-import { agentModel, chatJson } from "@qa/runner/agent.ts";
+import { agentModel, chatJson } from "@qa/ai/client.ts";
 import { guardText } from "@qa/core/guardrails.ts";
 
 /**

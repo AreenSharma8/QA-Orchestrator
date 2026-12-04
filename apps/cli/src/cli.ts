@@ -123,18 +123,16 @@ async function main() {
       if (!a && !p) console.log("no catalog yet");
     } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
   } else if (cmd === "mock-jira") {
-    const { startMockJira } = await import("@qa/api/mock-jira.ts");
+    const { startMockJira } = await import("@qa/reports/mock-jira.ts");
     const m = await startMockJira(Number(f.port ?? 8090), { email: process.env.MOCK_JIRA_EMAIL, token: process.env.MOCK_JIRA_TOKEN });
     console.log(`mock Jira (REST v3) on ${m.url} — project QA, issue types Bug/Task; sign in as ${m.email} with token from MOCK_JIRA_TOKEN (default: mock-jira-token)`);
-  } else if (cmd === "worker") {
-    if (!process.env.REDIS_URL || !process.env.DATABASE_URL) throw new Error("worker needs REDIS_URL and DATABASE_URL");
-    const { migrate } = await import("@qa/data/db.ts");
-    await migrate();
-    (await import("@qa/worker/jobs.ts")).startWorker();
-    console.log("web-run worker started (BullMQ)");
-  } else if (cmd === "serve") {
-    const { serve } = await import("@qa/api/server.ts");
-    await serve(Number(f.port ?? process.env.PORT ?? 8080));
+  } else if (cmd === "worker" || cmd === "serve") {
+    // The API and the worker are their own apps: started as child processes, not imported (no app depends on another).
+    const { spawn } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+    const main = fileURLToPath(new URL(cmd === "serve" ? "../../api/src/main.ts" : "../../worker/src/main.ts", import.meta.url));
+    const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
+    await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
     console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|approve|show --site <targets/site> [--approved-by <name>]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);

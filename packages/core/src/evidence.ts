@@ -1,4 +1,4 @@
-import type { Defect, NetEntry } from "@qa/data/bus.ts";
+import type { Defect, NetEntry } from "./events.ts";
 
 /**
  * Evidence for one defect, shared by the panel images and the Jira report: the related request, the console lines

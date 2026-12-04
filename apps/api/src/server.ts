@@ -2,6 +2,8 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { QaConfig, Scope } from "@qa/core/types.ts";
 import { openQueue } from "@qa/data/queue.ts";
 import { openStore } from "@qa/pipeline/store.ts";
@@ -12,6 +14,28 @@ import { dockerAvailable } from "@qa/runner/executor.ts";
 interface RunRequest { project: string; config: QaConfig; repo: string; scope: Scope; isolation: Isolation; zap?: boolean; revision?: string; start?: boolean; }
 
 const timingSafe = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+/**
+ * The run worker is its own app (apps/worker). With Redis it runs as a child process (restarted if it dies, stopped with
+ * the API); without Redis the queue is in memory and cannot be shared, so the worker is loaded into this process.
+ */
+async function startWorkerApp() {
+  const main = fileURLToPath(new URL("../../worker/src/main.ts", import.meta.url));
+  if (!process.env.REDIS_URL) { await import(pathToFileURL(main).href); return; }
+  let child: ChildProcess | undefined, restarts = 0, stopping = false;
+  const run = () => {
+    child = spawn(process.execPath, ["--import", "tsx", main], { stdio: "inherit", env: process.env, windowsHide: true });
+    child.on("exit", (code) => {
+      if (stopping) return;
+      if (restarts++ < 5) { console.error(`[worker] exited (code ${code}); restarting in 2 s`); setTimeout(run, 2000); }
+      else console.error("[worker] keeps exiting; runs wait in the queue until a worker is started (npm run worker)");
+    });
+  };
+  run();
+  const stop = () => { stopping = true; child?.kill(); };
+  process.on("exit", stop);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => { stop(); process.exit(0); });
+}
 
 export async function serve(port: number): Promise<void> {
   const key = process.env.QA_API_KEY;
@@ -43,7 +67,7 @@ export async function serve(port: number): Promise<void> {
     await migrate();
     await (await import("./assist.ts")).closeStaleReplies();
     app.use("/api", appRouter());
-    if (process.env.QA_WEB_WORKER !== "0") (await import("@qa/worker/jobs.ts")).startWorker(); // BullMQ consumer for web runs
+    if (process.env.QA_WEB_WORKER !== "0") await startWorkerApp(); // apps/worker: a child process with Redis, in this process without
   }
   // Port 8080 is the API, not the app: a browser that opens it is sent to the web app.
   const appUrl = (process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "");

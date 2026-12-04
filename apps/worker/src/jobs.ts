@@ -1,38 +1,17 @@
 import path from "node:path";
-import { loadImages } from "@qa/api/assist.ts";
-import type { ImageIn } from "@qa/runner/agent.ts";
+import { loadImages } from "@qa/data/uploads.ts";
+import type { ImageIn } from "@qa/ai/client.ts";
 import fs from "node:fs";
-import { Queue, Worker, type Job } from "bullmq";
+import { Worker, type Job } from "bullmq";
+import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile } from "@qa/data/runs.ts";
+export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
 import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
-import { revealForRun } from "@qa/api/vault.ts";
+import { revealForRun } from "@qa/data/vault.ts";
 import { liveRun, PROFILES, type Profile, type RunSummary } from "@qa/runner/live-run.ts";
-import type { Intake } from "@qa/api/intake.ts";
+import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
 
-/**
- * Web runs go through BullMQ (Redis) with retry for infrastructure failures and a hard time limit (NFR-03).
- * Without REDIS_URL an in-process queue runs one job at a time (local development).
- */
-export const RUN_LIMIT_MS = Number(process.env.QA_WEB_RUN_LIMIT_S ?? 900) * 1000; // 15 minutes
-export const runsDir = () => path.resolve(process.env.QA_WEB_RUNS_DIR ?? "runs-web");
-const QUEUE = process.env.QA_WEB_QUEUE ?? "qa-web-runs"; // separate names keep test and dev workers apart
-const redisConn = () => { const u = new URL(process.env.REDIS_URL!); return { host: u.hostname, port: Number(u.port || 6379), password: u.password || undefined, maxRetriesPerRequest: null }; };
-
-let queue: Queue | undefined; let worker: Worker | undefined;
-const memory: string[] = []; let memoryBusy = false;
-
-export async function enqueueRun(sid: string) {
-  if (process.env.REDIS_URL) {
-    queue ??= new Queue(QUEUE, { connection: redisConn() });
-    // jobId = session id: a session can only be queued once at a time
-    await queue.add("run", { sid }, { jobId: sid, attempts: 2, backoff: { type: "fixed", delay: 5000 }, removeOnComplete: 200, removeOnFail: 500 });
-  } else { memory.push(sid); if (process.env.QA_WEB_WORKER !== "0") void drainMemory(); } // QA_WEB_WORKER=0: jobs wait, nothing runs here
-}
-async function drainMemory() {
-  if (memoryBusy) return; memoryBusy = true;
-  try { while (memory.length) { const sid = memory.shift()!; await processRun(sid, true).catch((e) => console.error("[run]", sid, e)); } } finally { memoryBusy = false; }
-}
 /** Starts the BullMQ consumer in this process (serve does this unless QA_WEB_WORKER=0; `qa worker` runs only this). */
 export function startWorker(concurrency = Number(process.env.QA_WEB_CONCURRENCY ?? 1)) {
   if (!process.env.REDIS_URL || worker) return;
@@ -40,7 +19,8 @@ export function startWorker(concurrency = Number(process.env.QA_WEB_CONCURRENCY 
     { connection: redisConn(), concurrency, lockDuration: 60_000 });
   worker.on("failed", (job, e) => console.error("[run] failed", job?.data.sid, e.message));
 }
-export async function stopJobs() { await worker?.close(); await queue?.close(); worker = undefined; queue = undefined; }
+let worker: Worker | undefined;
+export async function stopJobs() { await worker?.close(); await closeQueue(); worker = undefined; }
 
 async function setState(sid: string, state: string, run?: RunSummary) {
   await db().query("UPDATE app_test_sessions SET state=$2, run=COALESCE($3, run), updated_at=now() WHERE id=$1", [sid, state, run ? JSON.stringify(run) : null]);
@@ -49,10 +29,8 @@ async function setState(sid: string, state: string, run?: RunSummary) {
 async function say(sid: string, text: string, extra: Record<string, unknown> = {}) {
   await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'system',$2)", [sid, JSON.stringify({ text, ...extra })]);
 }
-export async function workspaceProfile(ws: string): Promise<Profile> {
-  const v = (await db().query("SELECT value FROM app_settings WHERE workspace_id=$1 AND key='browserProfile'", [ws])).rows[0]?.value;
-  return PROFILES.find((p) => p.name === v) ?? PROFILES[0];
-}
+
+setLocalRunner(processRun); // without Redis this process runs the in-memory queue
 
 /** Runs one queued session. Browser/infrastructure errors throw so BullMQ retries; on the last attempt the session is marked failed. */
 export async function processRun(sid: string, lastAttempt: boolean): Promise<RunSummary | undefined> {
@@ -110,6 +88,6 @@ export async function processRun(sid: string, lastAttempt: boolean): Promise<Run
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
-  if (summary.defects) await (await import("@qa/api/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
+  if (summary.defects) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   return summary;
 }

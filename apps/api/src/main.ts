@@ -1,0 +1,7 @@
+import fs from "node:fs";
+import { serve } from "./server.ts";
+
+/** API entry point: `npm run serve -- --port 8080`. Loads ./.env (git-ignored); real environment variables win. */
+try { if (fs.existsSync(".env")) process.loadEnvFile(".env"); } catch (e) { console.error("warning: could not read .env:", (e as Error).message); }
+const i = process.argv.indexOf("--port");
+await serve(Number(i > 0 ? process.argv[i + 1] : process.env.PORT ?? 8080));

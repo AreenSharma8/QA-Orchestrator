@@ -2,12 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
 import { db, audit } from "@qa/data/db.ts";
-import type { AuthUser } from "./auth.ts";
+import type { AuthUser } from "@qa/core/roles.ts";
 import type { Defect } from "@qa/data/bus.ts";
 import { consoleAround, type ConsoleMsg } from "@qa/core/evidence.ts";
 import { createDrafts, harAround, toAdf } from "./jira.ts";
-import { runsDir } from "@qa/worker/jobs.ts";
-import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "@qa/runner/report-html.ts";
+import { runsDir } from "@qa/data/runs.ts";
+import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
 import type { UiPage } from "@qa/runner/uireview.ts";
 import type { SecResult } from "@qa/runner/websec.ts";
 

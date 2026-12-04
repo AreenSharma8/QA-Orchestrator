@@ -1,6 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
-import { reportHtml } from "@qa/runner/report-html.ts";
+import { reportHtml } from "./report-html.ts";
 
 /**
  * Mock Jira Cloud (REST API v3) for local use and tests: the calls the orchestrator makes, with Jira's auth and

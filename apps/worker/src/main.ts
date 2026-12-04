@@ -1,0 +1,16 @@
+import fs from "node:fs";
+import { startWorker, stopJobs } from "./jobs.ts";
+
+/**
+ * Worker entry point: `npm run worker`, or started by the API as a child process. Takes queued runs from Redis
+ * (BullMQ) and executes them. Without REDIS_URL there is nothing to take: the API then runs the in-memory queue itself.
+ */
+try { if (fs.existsSync(".env")) process.loadEnvFile(".env"); } catch (e) { console.error("warning: could not read .env:", (e as Error).message); }
+if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
+  if (process.argv[1]?.replace(/\\/g, "/").endsWith("apps/worker/src/main.ts")) { console.error("qa worker needs REDIS_URL and DATABASE_URL"); process.exit(1); }
+} else {
+  startWorker();
+  console.log(`qa worker: taking runs from the queue (concurrency ${process.env.QA_WEB_CONCURRENCY ?? 1})`);
+  const stop = async () => { await stopJobs().catch(() => {}); process.exit(0); };
+  process.on("SIGTERM", () => void stop()); process.on("SIGINT", () => void stop());
+}
