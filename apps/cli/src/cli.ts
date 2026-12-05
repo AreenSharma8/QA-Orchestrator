@@ -210,7 +210,9 @@ async function main() {
             await T.guardScope(ctx, scope);
             const page = await ctx.newPage(); await page.goto(url, { waitUntil: "load", timeout: 45_000 });
             const ua = await page.evaluate(() => navigator.userAgent), title = await page.title();
-            const file = path.join(outDir, `${r.id.replace(/[^a-z0-9-]+/gi, "-")}.png`); await page.screenshot({ path: file });
+            // A busy machine can make one capture fail ("Unable to capture screenshot"): try twice more before giving up.
+            const file = path.join(outDir, `${r.id.replace(/[^a-z0-9-]+/gi, "-")}.png`);
+            for (let k = 1; ; k++) { try { await page.screenshot({ path: file, timeout: 15_000 }); break; } catch (e) { if (k >= 3) throw e; await page.waitForTimeout(700 * k); } }
             if (o.browser) await ctx.close();
             console.log(`  ok    ${r.id.padEnd(30)} ${o.version.padEnd(22)} ${Date.now() - t0} ms  "${title}"  ${ua}`);
           } finally { await o.close(); }

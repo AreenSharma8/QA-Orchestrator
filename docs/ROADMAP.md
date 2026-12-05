@@ -137,7 +137,14 @@ Real Safari, Windows Chrome/Edge, macOS, iOS and Android through VM or device pr
 - The visual grid takes `visual.targets` (any ids) instead of `visual.browsers`. Baselines go to `visual-baselines/<target>-<os>/`. A phone target is captured once per route at its own screen size.
 - `qa browsers [--targets a,b] [--check <url> --authorized-by <text>]` lists every target with whether it is usable here and why not; `--check` opens the page on each ready target, with its version, user agent and a screenshot.
 - Tests: `tests/browsers.test.ts`.
-- Not yet: the main browser checks (`playwright_browser`) and web-app runs still use one browser; only the visual grid and `qa browsers` take targets.
+- Not yet: the main browser checks (`playwright_browser`) still use one browser; the visual grid, `qa browsers` and the web runs' cross-browser grid take targets.
+
+**Web runs: cross-browser grid** (`packages/runner/src/grid-run.ts`):
+- After a web run, the pages it visited (up to 4) are checked in every browser and screen size the workspace chose (Settings → Browsers & screen sizes; default Chromium, Firefox and WebKit at desktop and phone). The cells run at the same time, 3 at once by default.
+- Each cell runs in its own sandbox: a microVM where a KVM host is configured, otherwise its own hardened Docker container. Every sandbox has its own network, egress proxy, browser profile, limits (0.9 GB, 1.5 CPUs) and output folder, and is removed afterwards. Without Docker, each cell runs as its own local process, and the UI says it is not sandboxed.
+- Each cell checks layout (overflow, clipped text, overlaps, broken images), console errors and failed requests. Cells are then compared: an error that only some browsers have is reported as "only in <browser>". The issues join the run's defects, with the cell's screenshot, so they flow into the bug drafts and the PDF.
+- The Live browser pane has a **Live / Grid** switch. Grid tiles show each cell's state as it changes (waiting, starting its sandbox, running, done), its capture, the issues found and its sandbox. A tile opens the full capture (`GET /sessions/:id/grid/:cell`).
+- Tests: `tests/grid-run.test.ts` (6 cells on a fixture site in the local tier; 3 cells at once in 3 separate containers in the Docker tier, all removed afterwards).
 
 ### Throughout
 OpenTelemetry tracing from API through queue to runner; metrics for queue depth, run duration and failure rate; flake quarantine; Docker Compose for development, Linux KVM hosts and an egress allowlist in production.

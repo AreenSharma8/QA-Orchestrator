@@ -37,7 +37,7 @@ before(async () => {
   const admin = new pg.Client({ connectionString: BASE_DB }); await admin.connect();
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end(); u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_WORKER: "0" });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_ALLOW_PRIVATE: "1", QA_WEB_WORKER: "0" });
   delete process.env.REDIS_URL;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-jira-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot;
   jira = await startMockJira(0, { email: "bot@example.test", token: "jira-secret-123" });

@@ -75,7 +75,7 @@ before(async () => {
   await admin.end();
   u.pathname = `/${name}`;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-live-"));
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_WEB_WORKER: "0", QA_WEB_RUNS_DIR: outRoot, QA_SCREENCAST_FPS: "4" });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_WEB_WORKER: "0", QA_WEB_RUNS_DIR: outRoot, QA_SCREENCAST_FPS: "4" });
   delete process.env.REDIS_URL;
   mods = { db: await import("@qa/data/db.ts"), live: await import("@qa/data/live.ts"), store: await import("@qa/data/runstore.ts"), bus: await import("@qa/data/bus.ts"), evidence: await import("@qa/data/evidence.ts"), runs: await import("@qa/data/runs.ts") };
   await resetAppSchema(mods.db.db());

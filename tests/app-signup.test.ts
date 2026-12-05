@@ -32,7 +32,7 @@ before(async () => {
   const admin = new pg.Client({ connectionString: BASE_DB }); await admin.connect();
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end(); u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_AGENT: "0", QA_ZAP: "0", QA_WEB_QUEUE: `qa-web-signup-${process.pid}` });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_ALLOW_PRIVATE: "1", QA_WEB_AGENT: "0", QA_ZAP: "0", QA_WEB_QUEUE: `qa-web-signup-${process.pid}` });
   delete process.env.REDIS_URL; delete process.env.QA_WEB_WORKER;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-signup-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot;
   mods = { db: await import("@qa/data/db.ts"), jobs: await import("@qa/worker/jobs.ts"), bus: await import("@qa/data/bus.ts") };

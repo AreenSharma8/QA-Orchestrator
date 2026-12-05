@@ -61,3 +61,8 @@ export interface RunSummary { outcome: string; startedAt: string; finishedAt: st
 export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null }
 export interface VaultItem { id: string; name: string; kind: "username" | "password" | "token" | "other"; hint: string; created_at: string }
 export interface Member { id: string; email: string; name: string; role: Role; active: boolean; sso: boolean; has_password: boolean }
+
+/** One browser x screen size of the cross-browser grid, run in its own sandbox. */
+export interface GridCell { id: string; browser: string; viewport: "desktop" | "tablet" | "phone"; width: number; height: number; status: "queued" | "starting" | "running" | "done" | "error" | "skipped";
+  isolation?: "microvm" | "docker" | "local"; sandbox?: string; pages?: number; issues?: number; titles?: string[]; thumb?: string; shot?: string; ms?: number; error?: string; version?: string }
+export interface GridSettings { enabled: boolean; browsers: string[]; viewports: ("desktop" | "tablet" | "phone")[]; maxPages: number; concurrency: number; options: { browsers: string[]; viewports: string[] }; isolation: { tier: "microvm" | "docker" | "local"; note?: string } }

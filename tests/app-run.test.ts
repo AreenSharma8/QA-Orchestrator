@@ -44,7 +44,7 @@ before(async () => {
   u.pathname = `/${name}`;
   process.env.DATABASE_URL = u.toString();
   if (process.env.TEST_REDIS_URL) process.env.REDIS_URL = process.env.TEST_REDIS_URL; else delete process.env.REDIS_URL;
-  process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex");
+  process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex"); process.env.QA_GRID = "0"; // web runs here do not start the Docker grid
   process.env.QA_ALLOW_PRIVATE = "1";
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-web-runs-"));
   process.env.QA_WEB_RUNS_DIR = outRoot;

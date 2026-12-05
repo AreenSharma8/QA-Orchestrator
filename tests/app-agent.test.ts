@@ -36,7 +36,7 @@ before(async () => {
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end();
   u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_ALLOW_PRIVATE: "1", QA_WEB_QUEUE: `qa-web-agent-${process.pid}` });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_ALLOW_PRIVATE: "1", QA_WEB_QUEUE: `qa-web-agent-${process.pid}` });
   delete process.env.REDIS_URL; delete process.env.QA_WEB_WORKER; delete process.env.QA_LLM_REASONING_EFFORT; delete process.env.QA_LLM_API_KEY;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-agent-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot; process.env.QA_WEB_UPLOADS_DIR = path.join(outRoot, "uploads");
   llm = await startMockAgentLlm();

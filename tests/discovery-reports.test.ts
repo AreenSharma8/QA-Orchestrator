@@ -183,7 +183,7 @@ before(async () => {
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end();
   u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_WEB_WORKER: "0" });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_WEB_WORKER: "0" });
   delete process.env.REDIS_URL;
   mods = { db: await import("@qa/data/db.ts"), vault: await import("@qa/data/vault.ts"), store: await import("@qa/data/runstore.ts"), runs: await import("@qa/data/runs.ts"), jobs: await import("@qa/worker/jobs.ts") };
   await resetAppSchema(mods.db.db());

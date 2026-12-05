@@ -1,22 +1,22 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { Defect, NetEntry, Step, TestSession } from "@/lib/api";
+import type { Defect, GridCell, NetEntry, Step, TestSession } from "@/lib/api";
 
 export type Phase = "plan" | "act" | "verify" | "report";
 /** A streamed AI chat reply as it arrives (text so far, current status). */
 export interface LiveReply { text: string; status?: string; done?: boolean }
 /** The model call in progress during a run ("AI is thinking about step 3"). */
 export interface LiveAi { label: string; since: number }
-export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase; replies: Record<number, LiveReply>; ai?: LiveAi }
+export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase; replies: Record<number, LiveReply>; ai?: LiveAi; grid: Record<string, GridCell> }
 
 /** Subscribes to the session's server-sent event stream (snapshot first, then live frames, requests, steps and defects). */
 export function useLive(session: TestSession | undefined, onState: () => void): Live {
-  const [live, setLive] = useState<Live>({ steps: [], network: [], defects: [], connected: false, replies: {} });
+  const [live, setLive] = useState<Live>({ steps: [], network: [], defects: [], connected: false, replies: {}, grid: {} });
   const onStateRef = useRef(onState); onStateRef.current = onState;
   const stateRef = useRef(session?.state); stateRef.current = session?.state;
   const sid = session?.id; // every session listens: chat replies stream in any state, run events while it runs
   useEffect(() => {
-    setLive({ steps: [], network: [], defects: [], connected: false, replies: {} });
+    setLive({ steps: [], network: [], defects: [], connected: false, replies: {}, grid: {} });
     if (!sid) return;
     const es = new EventSource(`/api/sessions/${sid}/stream`);
     const on = <T,>(name: string, fn: (d: T) => void) => es.addEventListener(name, (ev) => fn(JSON.parse((ev as MessageEvent).data)));
@@ -25,7 +25,7 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     on<{ state: string; network: NetEntry[]; defects: Defect[]; live: boolean }>("snapshot", (d) => {
       // A snapshot is followed by the run's stored events from the start (steps included): start the step log over.
       // A reconnect with Last-Event-ID gets no snapshot, only the events it missed, so nothing is shown twice.
-      setLive((l) => ({ ...l, steps: [], network: mergeNet(l.network, d.network), defects: mergeDefects(l.defects, d.defects) }));
+      setLive((l) => ({ ...l, steps: [], grid: {}, network: mergeNet(l.network, d.network), defects: mergeDefects(l.defects, d.defects) }));
       if (d.state !== stateRef.current) onStateRef.current(); // the state may have moved on before the stream connected
     });
     on<{ data: string }>("frame", (d) => setLive((l) => ({ ...l, frame: d.data })));
@@ -41,6 +41,8 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     });
     on<{ state: "start" | "end"; label: string }>("ai", (d) => setLive((l) => ({ ...l, ai: d.state === "start" ? { label: d.label, since: Date.now() } : undefined })));
     on<{ phase: Phase }>("phase", (d) => setLive((l) => ({ ...l, phase: d.phase })));
+    // cross-browser grid: one event per cell change (queued, starting, running, done); the latest wins
+    on<{ cell: GridCell }>("grid", (d) => setLive((l) => ({ ...l, grid: { ...l.grid, [d.cell.id]: { ...l.grid[d.cell.id], ...d.cell } } })));
     return () => es.close();
   }, [sid]);
   return live;

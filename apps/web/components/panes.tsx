@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentReport, Defect, NetEntry, RunTiming, TestSession } from "@/lib/api";
 import { clock, fmtMs } from "@/lib/format";
 import { shortUrl, statusClass, type Live } from "./live";
+import { GridPreview, GridView } from "./grid-view";
+import { useResource } from "./states";
+import type { GridSettings } from "@/lib/api";
 
 const STAGES = ["Intake", "Plan", "Act", "Verify", "Report"] as const;
 function stageOf(s?: TestSession, phase?: string): number {
@@ -55,12 +58,24 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
   useEffect(() => { if (!live.flash) return; setFlash(live.flash); const t = setTimeout(() => setFlash(undefined), 4000); return () => clearTimeout(t); }, [live.flash]);
   const stepsEnd = useRef<HTMLDivElement>(null);
   useEffect(() => { stepsEnd.current?.scrollIntoView({ block: "nearest" }); }, [steps.length]);
+  // Live (the run's own browser) or Grid (every browser x screen size at once, each in its own sandbox).
+  const cells = Object.values(live.grid);
+  const [view, setView] = useState<"live" | "grid">("live"); const [picked, setPicked] = useState(false);
+  useEffect(() => { setView("live"); setPicked(false); }, [session?.id]);
+  useEffect(() => { if (cells.length && !picked) setView("grid"); }, [cells.length, picked]);
+  const gridSettings = useResource<GridSettings>(session ? null : "/settings/grid");
   const img = running && live.frame ? `data:image/jpeg;base64,${live.frame}` : run?.final ? `/api/sessions/${session!.id}/files/final.png` : live.frame ? `data:image/jpeg;base64,${live.frame}` : undefined;
   const showRun = !!session && (running || !!run);
   return (
     <section className="flex min-h-0 flex-1 flex-col border-r border-line">
       <div className="pane-title"><span className="flex items-center gap-2"><span className="step">2</span>Live browser</span>
-        {session && <span className="badge bg-slate-100 normal-case tracking-normal text-fg-2">{STAGES.map((s, i) => <span key={s} className={i === stage ? "text-blue-700" : i < stage ? "text-muted" : "text-subtle"}>{i ? " → " : ""}{s}</span>)}</span>}
+        {session && cells.length > 0 && (
+          <span role="tablist" aria-label="Browser view" className="flex gap-1 rounded-full bg-sunken p-0.5 shadow-[inset_0_0_0_1px_var(--color-line)]">
+            <button role="tab" aria-selected={view === "live"} onClick={() => { setView("live"); setPicked(true); }} className="capsule px-3 py-1 text-xs">Live</button>
+            <button role="tab" aria-selected={view === "grid"} onClick={() => { setView("grid"); setPicked(true); }} className="capsule px-3 py-1 text-xs">Grid · {cells.length}</button>
+          </span>
+        )}
+        {session && <span className="badge hidden bg-slate-100 normal-case tracking-normal text-fg-2 2xl:inline-flex">{STAGES.map((s, i) => <span key={s} className={i === stage ? "text-blue-700" : i < stage ? "text-muted" : "text-subtle"}>{i ? " → " : ""}{s}</span>)}</span>}
       </div>
       <div className="flex items-center gap-2 border-b border-line bg-sunken px-3 py-1.5">
         <span className="font-mono text-xs text-subtle">← → ⟳</span>
@@ -72,7 +87,10 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
           <div className="mb-3 rounded-full bg-slate-200 p-4 font-mono text-subtle">▢</div>
           <p className="font-medium text-slate-700">No active session</p>
           <p className="mt-1 max-w-xs text-sm text-subtle">Paste a URL in the chat. The browser runs here once the plan is confirmed.</p>
+          <GridPreview g={gridSettings.data} />
         </div>
+      ) : view === "grid" && cells.length ? (
+        <GridView cells={cells} sid={session.id} />
       ) : !showRun ? (
         <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100 p-6 text-slate-800"><ProbeCard session={session} /></div>
       ) : (<>

@@ -37,7 +37,7 @@ class Client {
 before(async () => {
   if (!DB) return;
   process.env.DATABASE_URL = DB;
-  process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex");
+  process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex"); process.env.QA_GRID = "0"; // web runs here do not start the Docker grid
   process.env.QA_ALLOW_PRIVATE = "1"; // the probe target is a local test server
   process.env.QA_WEB_WORKER = "0"; delete process.env.REDIS_URL; // these tests stop at "queued"; live runs are covered in app-run.test.ts
   oidc = await startMockOidc({

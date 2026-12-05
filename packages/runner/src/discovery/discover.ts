@@ -5,6 +5,7 @@ import type { Scope } from "@qa/core/types.ts";
 import { assertInScope } from "@qa/core/scope.ts";
 import { redact } from "@qa/core/redact.ts";
 import { inspect } from "./inspect.ts";
+import { gotoResilient } from "../resilient.ts";
 import { classifyForm, fieldRole, normPath, pathPattern, purposeOf, slugOf, stateFingerprint, structureHash } from "@qa/core/catalog/inventory.ts";
 import type { ApiCall, AuthInfo, ClickableInfo, FieldInfo, FlowEdge, FormInfo, Inventory, Observation, PageInfo, ShopFlow } from "@qa/core/catalog/types.ts";
 
@@ -108,8 +109,11 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     const base: PageInfo = { state, path: p, pattern: pathPattern(p), landedPath: p, status: 0, title: "", h1: "", purpose: "", requiresAuth: false, forms: [], buttons: [], links: [], navLinks: [], selects: [], checkboxes: [], productLinks: [], dynamic: { detected: false, notes: [] }, apiCalls: [], linkedFrom: from ? [from] : [], depth, evidence: { screenshot: "", dom: "" } };
     let status = 0;
     spend(2); // the load and the reload that detects dynamic content
-    try { status = (await page.goto(new URL(p, origin).toString(), { waitUntil: "load", timeout: 30000 }))?.status() ?? 0; }
-    catch (e) { base.error = redact(String(e).split("\n")[0]); questions.push(`Page ${p} could not be opened (${base.error}). Is it reachable from this machine, or does it need extra access?`); return { info: base }; }
+    // Retries refused connections, timeouts and waking hosts before calling a page unreachable.
+    const g = await gotoResilient(page, new URL(p, origin).toString(), { attempts: 3, timeout: 30000, isStopped: () => !!exhausted });
+    if (g.error) { base.error = redact(g.error); questions.push(`Page ${p} could not be opened after ${g.attempts} attempts (${base.error}). Is it reachable from this machine, or does it need extra access?`); return { info: base }; }
+    status = g.response?.status() ?? 0;
+    await page.waitForLoadState("load", { timeout: 15000 }).catch(() => {});
     await settle();
     const r1 = await ev<RawPage>("page");
     // dynamic content: reload and compare the structural signature

@@ -7,6 +7,8 @@ import * as I from "./intake.ts";
 import * as R from "@qa/data/runstore.ts";
 import * as S from "@qa/data/allowlist.ts";
 import * as M from "@qa/data/schedules.ts";
+import * as G from "@qa/data/grid-settings.ts";
+import { gridTier } from "@qa/runner/grid-run.ts";
 import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
@@ -255,6 +257,16 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     reply.header("content-disposition", `attachment; filename="${req.params.id}.har"`);
     return sendFile(reply, f, "application/json; charset=utf-8");
   });
+  // A cross-browser grid cell's full-size capture: looked up in grid.json, served only from inside the run folder.
+  r.get("/sessions/:id/grid/:cell", auth(), async (req, reply) => {
+    const dir = await runDir(req);
+    const grid = readJson(path.join(dir, "grid.json"), {}) as { cells?: { id: string; shot?: string }[] };
+    const shot = grid.cells?.find((c) => c.id === req.params.cell)?.shot;
+    const f = shot ? path.resolve(dir, shot) : "";
+    if (!shot || !f.startsWith(path.resolve(dir) + path.sep) || !f.endsWith(".png") || !fs.existsSync(f)) return reply.code(404).send({ error: "no capture for this cell" });
+    reply.header("cache-control", "private, max-age=300");
+    return sendFile(reply, f, "image/png");
+  });
   r.get("/sessions/:id/files/:name", auth(), async (req, reply) => {
     const name = req.params.name;
     if (!/^(final\.png|D\d{1,3}(-console|-network)?\.png|trace\.zip|console\.log)$/.test(name)) return reply.code(400).send({ error: "bad file name" });
@@ -302,6 +314,10 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     return status(reply, added ? 201 : 200, { added, domains: await S.listDomains(req.user!.workspaceId) });
   });
   r.delete("/settings/domains/:host", auth("admin"), async (req) => { await S.removeDomain(req.user!, req.params.host); return S.listDomains(req.user!.workspaceId); });
+
+  // ---------- cross-browser grid (each browser x screen size in its own sandbox) ----------
+  r.get("/settings/grid", auth(), async (req) => ({ ...(await G.gridSettings(req.user!.workspaceId)), options: { browsers: G.GRID_BROWSERS, viewports: G.GRID_VIEWPORTS }, isolation: await gridTier() }));
+  r.put("/settings/grid", { ...auth("admin"), ...body({ enabled: { type: "boolean" }, browsers: { type: "array", maxItems: 6 }, viewports: { type: "array", maxItems: 3 }, maxPages: { type: "integer" }, concurrency: { type: "integer" } }) }, async (req) => G.saveGridSettings(req.user!, req.body ?? {}));
 
   // ---------- monitoring: schedules (read-only re-runs of a session) and alerts on confirmed failures ----------
   const INT = { type: "integer" }, BOOL = { type: "boolean" };

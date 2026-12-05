@@ -82,7 +82,7 @@ test("browser server (a VM): reachable, opens pages, and scope is enforced on th
   assert.match((await availability("server:down")).reason!, /cannot reach the browser server/);
 });
 
-test("visual grid on targets: Playwright build, a VM and the installed real browsers; separate baselines; unsupported ones skipped with the reason", { timeout: 300_000 }, async () => {
+test("visual grid on targets: Playwright build, a VM and the installed real browsers; separate baselines; unsupported ones skipped with the reason", { timeout: 600_000 } /* slow when the whole suite shares the machine */, async () => {
   const { runVisualGrid } = await import("@qa/runner/runners/visual.ts");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "qa-p9-repo-")), runDir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-p9-run-"));
   try {

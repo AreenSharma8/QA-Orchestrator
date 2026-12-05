@@ -21,6 +21,8 @@ import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
 import { readOnlyPlan } from "@qa/core/monitor.ts";
 import { evaluateAlerts, stopScheduler } from "@qa/data/schedules.ts";
+import { runGrid } from "@qa/runner/grid-run.ts";
+import { gridSettings } from "@qa/data/grid-settings.ts";
 
 const PROJECT_LIMIT = () => Number(process.env.QA_PROJECT_CONCURRENCY ?? 1); // runs at a time against one site
 const MAX_RECOVERIES = () => Number(process.env.QA_RUN_MAX_RECOVERIES ?? 2); // a stalled run is picked up again at most this often
@@ -199,9 +201,10 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   const live = runEmitter(run);
   registerSecrets(run.id, [credentials?.username, credentials?.password, ...data.map((d) => d.value)]);
   let summary: RunSummary;
+  const deadline = Date.now() + RUN_LIMIT_MS;
   try {
     summary = await liveRun({
-      target: row.target_url, plan, outDir, profile, credentials, data, deadline: Date.now() + RUN_LIMIT_MS,
+      target: row.target_url, plan, outDir, profile, credentials, data, deadline,
       emit: (e) => live.emit(e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
       hints: async () => {
@@ -230,6 +233,8 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     summary = { outcome: "failed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, pages: [], requests: 0, failedRequests: 0, defects: 0, steps: [], profile: profile.name, error: msg };
     (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
+  // Cross-browser grid: the visited pages in every chosen browser and screen size at once, each in its own sandbox.
+  if (summary.outcome === "completed" || summary.outcome === "defect_detected") await crossBrowserGrid(run, row, summary, outDir, live, deadline).catch((e) => console.error("[grid]", run.id, e));
   await live.flush(); // every live event is stored before the run's final state
   // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
   await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));
@@ -253,4 +258,33 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   await uploadRunEvidence({ ...run, workspace_id: row.workspace_id }, outDir).catch((e) => console.error("[evidence]", sid, (e as Error).message));
   forgetSecrets(run.id);
   return summary;
+}
+
+/**
+ * After the live run: the pages it visited in every browser and screen size the workspace chose, all at once, each
+ * cell in its own sandbox (see packages/runner/src/grid-run.ts). Cells stream to the Live browser pane as they
+ * change; their issues join the run's defects (and so its bug drafts and PDF).
+ */
+async function crossBrowserGrid(run: RunRow, row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }, summary: RunSummary, outDir: string, live: { emit: (e: import("@qa/core/events.ts").LiveEvent) => void }, deadline: number) {
+  const g = await gridSettings(row.workspace_id);
+  if (!g.enabled || !g.browsers.length || !g.viewports.length) return;
+  const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text, status, at: new Date().toISOString() }; summary.steps.push(s); live.emit({ type: "step", ...s }); };
+  step(`Cross-browser grid · ${g.browsers.length} browser(s) x ${g.viewports.length} screen size(s), each in its own sandbox`);
+  const host = new URL(row.target_url).hostname;
+  const res = await runGrid({
+    target: row.target_url, pages: summary.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline, maxPages: g.maxPages, concurrency: g.concurrency,
+    scope: { allowedHosts: [host], allowPrivate: process.env.QA_ALLOW_PRIVATE === "1", authorizedBy: row.intake.plan?.authorizedBy ?? "workspace allowlist" },
+    emit: (cell) => live.emit({ type: "grid", cell }),
+    isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [row.id])).rows[0]?.c,
+  });
+  const done = res.cells.filter((c) => c.status === "done").length, bad = res.cells.filter((c) => c.status === "error");
+  step(`Cross-browser grid · ${done} of ${res.cells.length} cell(s) checked (${res.isolation === "local" ? "local processes, not sandboxed" : res.isolation === "microvm" ? "one microVM each" : "one hardened container each"}), ${res.defects.length} issue(s)${bad.length ? `; ${bad.length} could not run: ${bad[0].error}` : ""}`, res.defects.length ? "warn" : bad.length ? "fail" : "pass");
+  if (!res.defects.length) return;
+  const file = path.join(outDir, "defects.json");
+  const existing = (() => { try { return JSON.parse(fs.readFileSync(file, "utf8")) as Defect[]; } catch { return []; } })();
+  const fresh = res.defects.filter((d) => !existing.some((x) => x.title === d.title));
+  fs.writeFileSync(file, JSON.stringify([...existing, ...fresh], null, 2));
+  for (const d of fresh) live.emit({ type: "defect", defect: d });
+  summary.defects = existing.length + fresh.length;
+  if (summary.outcome === "completed") summary.outcome = "defect_detected";
 }

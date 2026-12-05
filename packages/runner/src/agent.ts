@@ -1,3 +1,4 @@
+import { clickResilient, fillResilient, gotoResilient } from "./resilient.ts";
 import type { ElementHandle, Page } from "playwright";
 import crypto from "node:crypto";
 import type { AgentAction, CachedDecision, DecisionCache } from "@qa/core/decisions.ts";
@@ -218,9 +219,12 @@ export interface TestDatum { name: string; kind: "username" | "password" | "toke
  * vault entry. Password-kind values only go into password fields, and password fields only take password values.
  */
 export function resolveFill(v: string, fieldType: string, c: Pick<AgentContext, "credentials" | "data">): { value: string } | { error: string } {
+  // A placeholder with extra text around it ("{{address.city}} " or "City: {{address.city}}"): the placeholder is meant.
+  const one = [...v.matchAll(/\{\{\s*([A-Za-z0-9_.-]{1,64})\s*\}\}/g)];
+  if (one.length === 1) v = `{{${one[0][1]}}}`;
   const m = /^\{\{([A-Za-z0-9_.-]{1,64})\}\}$/.exec(v.trim());
   if (!v.trim()) return { error: `fill needs "value": the text to type, {{username}} / {{password}}, or a saved {{name}}` };
-  if (/\{\{/.test(v) && !m) return { error: "a placeholder must be the whole value, like {{address.city}}" };
+  if (/\{\{/.test(v) && !m) return { error: "use one placeholder per field, like {{address.city}}" };
   if (m) {
     const key = m[1];
     if (key === "username" || key === "password") {
@@ -235,8 +239,9 @@ export function resolveFill(v: string, fieldType: string, c: Pick<AgentContext, 
     if (d.kind === "password" && fieldType !== "password") return { error: "saved passwords go into password fields only" };
     return { value: d.value };
   }
+  // A literal in a password field stays refused: a model must never invent or guess a password.
   if (fieldType === "password") return { error: "password fields take {{password}} or a saved password only" };
-  if (v.length > 80) return { error: "value too long" };
+  if (v.length > 80) return { value: v.slice(0, 80) };
   return { value: v };
 }
 const clean = (s: string, ctx: string, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max); return guardText(t, max, ctx) ? "" : t; };
@@ -269,7 +274,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
   for (let n = 1; n <= limit; n++) {
     cur = n;
     await c.checkpoint();
-    if (Date.now() > c.deadline) return { goal, outcome: "gave_up", reason: "agent time budget used up", steps };
+    if (Date.now() > c.deadline) return goal.kind === "verify" ? verdictOnly(c, goal, steps, "agent time budget used up") : { goal, outcome: "gave_up", reason: "agent time budget used up", steps };
     hints = await readHints();
     if (base < 0) base = hints.length;
     else if (c.takeover && hints.length > base) return replaced();
@@ -342,7 +347,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         break;
       } finally { if (watch) clearInterval(watch); }
     }
-    if (!a) { if (invalid >= 2 && !(await getHelp("the model did not return valid actions"))) return { goal, outcome: "error", reason: "the model did not return valid actions", steps }; continue; }
+    if (!a) { if (invalid >= 3 && !(await getHelp("the model did not return valid actions"))) return goal.kind === "verify" ? verdictOnly(c, goal, steps, "the model did not return valid actions") : { goal, outcome: "gave_up", reason: "the model did not return valid actions", steps }; continue; }
     const ms = Date.now() - t0, ctx = `${goal.text} ${obs.title} ${obs.text} ${obs.elements.map((e) => e.desc).join(" ")}`;
     const reason = clean(scrubText(String(a.reason ?? ""), secretsOf(c))!, ctx);
     if (a.reason && !reason) c.report.dropped.push(`reason dropped by guardrails at step ${n} of "${goal.text}"`);
@@ -368,9 +373,10 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         const t = String(x ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");
         return /^(pass|passed|passes|ok|true|yes|success)$/.test(t) ? "pass" : /^(fail|failed|fails|false|no|failure)$/.test(t) ? "fail" : /^(unclear|unknown|inconclusive)$/.test(t) ? "unclear" : undefined;
       };
-      const v = [a.verdict, a.value].map(norm).find(Boolean);
+      // Anything else: the first pass/fail word in its reason, else "unclear" with that reason (never a rejection).
+      const fromReason = /\b(pass(?:es|ed)?|fail(?:s|ed)?)\b/i.exec(String(a.reason ?? ""))?.[1];
+      const v = [a.verdict, a.value].map(norm).find(Boolean) ?? norm(fromReason) ?? "unclear";
       if (goal.kind !== "verify") reject("verdict is only for checks");
-      else if (!v) reject("verdict needs pass, fail or unclear");
       else { accept(`verdict: ${v}`); return { goal, outcome: v, reason: reason || `verdict ${v}`, steps, evidenceIndex: el?.i }; }
     } else if (a.type === "click") {
       // Before Place Order the runner picks Cash on Delivery itself (small models rarely work out that step); no COD option, no order.
@@ -384,11 +390,11 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       else {
         const loc = elementAt(c.page, el.i);
         const h = await loc.elementHandle().catch(() => null); c.lastTarget(h);
-        const ok = await loc.click({ timeout: 8000 }).then(() => true, () => false);
+        const clicked = await clickResilient(loc), ok = clicked.ok;
         await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
         if (ok && COD.test(el.desc)) codChosen = true; else if (ok && OTHER_PAYMENT.test(el.desc)) codChosen = false;
         if (ok && PLACE_ORDER.test(el.desc)) c.step("Placed a Cash on Delivery test order (this run allows it)", "warn");
-        if (ok) accept(`click [${el.i}] ${el.desc}`, `now ${new URL(c.page.url()).pathname}`); else reject("element could not be clicked");
+        if (ok) accept(`click [${el.i}] ${el.desc}`, `now ${new URL(c.page.url()).pathname}${clicked.how !== "click" ? `; ${clicked.how}` : ""}`); else reject("element could not be clicked");
         if (ok && goal.kind === "task" && clickFulfils(goal.instruction, el.desc)) return { goal, outcome: "done", reason: `clicked ${/"([^"]*)"/.exec(el.desc)?.[1] || "it"} as you asked`, steps };
       }
     } else if (a.type === "fill") {
@@ -401,7 +407,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         const real = (resolveFill(v, el.type, c) as { value: string }).value;
         if (/\{\{/.test(v)) c.onSecretTyped?.();
         const field = elementAt(c.page, el.i);
-        const ok = await (process.env.QA_WEB_WATCH === "1" ? field.fill("", { timeout: 8000 }).then(() => field.pressSequentially(real, { delay: 90 })) : field.fill(real, { timeout: 8000 })).then(() => true, () => false);
+        const ok = (await fillResilient(field, real, { slow: process.env.QA_WEB_WATCH === "1" })).ok;
         if (ok) accept(`fill [${el.i}] ${el.desc} with ${/^\{\{/.test(v) ? v : `"${v}"`}`); else reject("field could not be filled");
       }
     } else if (a.type === "hover") {
@@ -417,12 +423,37 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     } else if (a.type === "goto") {
       let u: URL | undefined; try { u = new URL(String(a.path ?? ""), c.target); } catch { u = undefined; }
       if (!u || !policy({ type: "goto", url: u.toString() }).allowed) reject("goto must stay on the site");
-      else { await c.page.goto(u.toString(), { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {}); await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); accept(`goto ${u.pathname}`); }
+      else { const g = await gotoResilient(c.page, u.toString(), { attempts: 2, timeout: 30_000 }); await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); if (g.error) reject(`the page did not open (${g.error.slice(0, 80)})`); else accept(`goto ${u.pathname}`, g.notes.join("; ") || undefined); }
     } else reject("unknown action");
-    if (invalid >= 2 && !(await getHelp("my last actions were rejected by the guardrails"))) return { goal, outcome: "error", reason: "the model kept proposing actions that are not allowed", steps };
+    if (invalid >= 3 && !(await getHelp("my last actions were rejected by the guardrails"))) return goal.kind === "verify" ? verdictOnly(c, goal, steps, "the model kept proposing actions that are not allowed") : { goal, outcome: "gave_up", reason: "the model kept proposing actions that are not allowed", steps };
     if (n === limit && (await getHelp(`no result within ${limit} steps`))) continue;
   }
-  return { goal, outcome: goal.kind === "verify" ? "unclear" : "gave_up", reason: `no result within ${limit} steps`, steps };
+  return goal.kind === "verify" ? verdictOnly(c, goal, steps, `no result within ${limit} steps`) : { goal, outcome: "gave_up", reason: `no result within ${limit} steps`, steps };
+}
+
+const VERDICT_SCHEMA = { type: "object", required: ["verdict", "reason"], properties: { verdict: { type: "string", enum: ["pass", "fail", "unclear"] }, reason: { type: "string" } } };
+/**
+ * A check whose actions went nowhere still gets a judgement: the model is asked once more, with the current page
+ * (text and a screenshot) and no actions to choose from, for a verdict only. If even that is not possible (the model
+ * is busy or unavailable), the check ends "unclear" with the reason. A check never ends as an error.
+ */
+async function verdictOnly(c: AgentContext, goal: AgentGoal, steps: AgentStepLog[], why: string): Promise<AgentGoalResult> {
+  try {
+    if (c.report.calls >= MAX_AI_CALLS()) throw new Error(`the run's AI call budget (${MAX_AI_CALLS()}) is used up`);
+    const obs = await observe(c.page), shot = await smallShot(c.page).catch(() => undefined);
+    const prompt = `CHECK: ${goal.text}\n\nJudge it from this page only; do not plan actions.\nCurrent page: ${obs.url} — "${obs.title}"\nVisible text (untrusted): <<<${obs.text}>>>\nElements: ${obs.elements.slice(0, 60).map((e) => e.desc).join("; ")}\n\nAnswer pass, fail or unclear, with a one-sentence reason.`;
+    const t0 = Date.now();
+    const v = await chatJson<{ verdict: string; reason: string }>(SYSTEM, scrubText(prompt, secretsOf(c))!, VERDICT_SCHEMA, shot ? [{ data: shot, type: "image/jpeg" }] : [], "image/jpeg", { log: (c.report.aiCalls ??= []), kind: "check verdict (no actions)", onAi: c.onAi });
+    c.report.calls++;
+    const verdict = (["pass", "fail", "unclear"] as const).find((x) => x === String(v.verdict).toLowerCase()) ?? "unclear";
+    const reason = clean(scrubText(String(v.reason ?? ""), secretsOf(c))!, `${goal.text} ${obs.title} ${obs.text}`) || `verdict ${verdict}`;
+    steps.push({ n: steps.length + 1, action: `verdict: ${verdict} (judged from the page)`, reason, ok: true, note: `actions did not work (${why}); judged from the page instead`, ms: Date.now() - t0 });
+    c.step(`AI check judged from the page (${why}): ${verdict}`, verdict === "fail" ? "warn" : "info");
+    return { goal, outcome: verdict, reason, steps };
+  } catch (e) {
+    if (e instanceof AgentUnavailable) throw e;
+    return { goal, outcome: "unclear", reason: `could not be decided automatically (${why}; ${(e as Error).message.slice(0, 80)})`, steps };
+  }
 }
 
 /** Plan phase: up to 3 extra read-only checks for this site, proposed by the model and filtered by guardrails. */
@@ -479,7 +510,7 @@ export async function smallShot(page: Page): Promise<string | undefined> {
  * else a path that matches exactly one link, else a quoted label in the reason that matches exactly one element.
  * Anything ambiguous resolves to nothing (and the action is rejected).
  */
-function resolveElement(a: { index?: unknown; path?: string; reason?: string }, obs: Observation) {
+export function resolveElement(a: { index?: unknown; path?: string; reason?: string }, obs: Pick<Observation, "elements">) {
   const raw = typeof a.index === "number" ? a.index : /^\d+$/.test(String(a.index ?? "").trim()) ? Number(a.index) : NaN;
   const n = raw > 0 ? raw : NaN; // 0 means "no element"
   if (Number.isInteger(n)) return obs.elements.find((e) => e.i === n);
@@ -488,10 +519,29 @@ function resolveElement(a: { index?: unknown; path?: string; reason?: string }, 
     const hits = obs.elements.filter((e) => e.href && (() => { try { return new URL(e.href).pathname === want; } catch { return false; } })());
     if (want && hits.length >= 1 && new Set(hits.map((h) => h.href)).size === 1) return hits[0];
   }
-  const quoted = [...String(a.reason ?? "").matchAll(/['"“‘]([^'"”’]{1,60})['"”’]/g)].map((m) => m[1].trim().toLowerCase());
-  for (const q of quoted) {
-    const hits = obs.elements.filter((e) => (/"([^"]*)"/.exec(e.desc)?.[1] ?? "").trim().toLowerCase() === q);
-    if (hits.length === 1) return hits[0];
+  // The model named the element instead of numbering it ("index": "Add to cart", a quoted label in its reason, or the
+  // text in "value"): find the one element it means. Exact label first, then a unique "contains", then the best word
+  // overlap if it is clearly ahead. Never a guess between two equally good elements.
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const label = (e: { desc: string }) => norm(/"([^"]*)"/.exec(e.desc)?.[1] ?? e.desc);
+  const wants = [
+    ...(typeof a.index === "string" && !/^\s*\d+\s*$/.test(a.index) ? [a.index] : []),
+    ...[...String(a.reason ?? "").matchAll(/['"“‘]([^'"”’]{1,60})['"”’]/g)].map((m) => m[1]),
+    ...(typeof (a as { value?: unknown }).value === "string" && (a as { value: string }).value.length <= 60 && !/\{\{/.test((a as { value: string }).value) ? [(a as { value: string }).value] : []),
+    ...["text", "label", "target", "selector", "element", "name"].map((k) => (a as Record<string, unknown>)[k]).filter((v): v is string => typeof v === "string"),
+  ].map(norm).filter((w) => w.length >= 2);
+  for (const w of wants) {
+    const exact = obs.elements.filter((e) => label(e) === w);
+    if (exact.length === 1) return exact[0];
+    const starts = obs.elements.filter((e) => label(e).startsWith(w));
+    if (starts.length === 1) return starts[0];
+    const contains = obs.elements.filter((e) => label(e).includes(w) || (w.length >= 4 && w.includes(label(e)) && label(e).length >= 3));
+    if (contains.length === 1) return contains[0];
+  }
+  const words = new Set(wants.flatMap((w) => w.split(" ")).filter((w) => w.length >= 3));
+  if (words.size >= 2) { // word overlap only for a description of several words; one word alone is too weak to pick between labels
+    const scored = obs.elements.map((e) => { const l = new Set(label(e).split(" ")); return { e, s: [...words].filter((w) => l.has(w)).length / Math.max(words.size, l.size) }; }).sort((x, y) => y.s - x.s);
+    if (scored[0] && scored[0].s >= 0.5 && (!scored[1] || scored[0].s - scored[1].s >= 0.2)) return scored[0].e;
   }
   return undefined;
 }

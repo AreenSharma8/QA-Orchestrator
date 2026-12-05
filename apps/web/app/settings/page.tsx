@@ -1,7 +1,9 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { api, type Member, type Me, type Role, type VaultItem } from "@/lib/api";
+import { api, type GridSettings, type Member, type Me, type Role, type VaultItem } from "@/lib/api";
+import { BrowserIcon } from "@/components/browser-icons";
+import { browserLabel } from "@/components/grid-view";
 import { PasswordGate, TopBar, useMe } from "@/components/shell";
 import { Boundary, EmptyState, Load, useResource } from "@/components/states";
 
@@ -136,7 +138,7 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
   const r = useResource<Profiles>("/settings/browser"); const [err, setErr] = useState("");
   async function pick(profile: string) { setErr(""); try { await api("/settings/browser", { method: "PUT", body: { profile } }); r.reload(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section id="browser" title="Browser / viewport profile" desc="The screen size every run in this workspace uses. Admins can change it.">
+    <Section id="browser" title="Browsers & screen sizes" desc="The screen size of the main run, and the cross-browser grid that checks the same pages in other browsers and sizes. Admins can change these.">
       <Load r={r} what="the browser profiles" rows={2}>
         {(data) => (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="Viewport profile">
@@ -150,7 +152,53 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
         )}
       </Load>
       <Err m={err} />
+      <CrossBrowserGrid canEdit={canEdit} />
     </Section>
+  );
+}
+
+/** The cross-browser grid: which browsers and screen sizes every run also checks, each in its own sandbox. */
+function CrossBrowserGrid({ canEdit }: { canEdit: boolean }) {
+  const r = useResource<GridSettings>("/settings/grid"); const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  async function save(patch: Partial<GridSettings>) { setErr(""); setMsg(""); try { await api("/settings/grid", { method: "PUT", body: patch }); setMsg("Saved"); r.reload(); } catch (x) { setErr((x as Error).message); } }
+  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  return (
+    <div className="mt-6 border-t border-line pt-5">
+      <h3 className="text-sm">Cross-browser grid</h3>
+      <p className="mb-3 mt-1 text-sm text-muted">After each run, the pages it visited are opened in every browser and screen size chosen here, at the same time. Each one runs in its own sandbox, so nothing one browser does can affect another. Issues found there are added to the run.</p>
+      <Load r={r} what="the grid settings" rows={2}>
+        {(g) => (
+          <div className="space-y-3">
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={g.enabled} disabled={!canEdit} onChange={(e) => save({ enabled: e.target.checked })} /><span className="font-semibold text-fg">Run the grid after every run</span></label>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Browsers">
+              {g.options.browsers.map((b) => (
+                <label key={b} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${g.browsers.includes(b) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                  <input type="checkbox" className="sr-only" checked={g.browsers.includes(b)} disabled={!canEdit || !g.enabled} onChange={() => save({ browsers: toggle(g.browsers, b) })} />
+                  <BrowserIcon name={browserLabel(b) as never} size={16} />{browserLabel(b)}
+                </label>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Screen sizes">
+              {(g.options.viewports as GridSettings["viewports"]).map((v) => (
+                <label key={v} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm capitalize transition ${g.viewports.includes(v) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                  <input type="checkbox" className="sr-only" checked={g.viewports.includes(v)} disabled={!canEdit || !g.enabled} onChange={() => save({ viewports: toggle(g.viewports, v) })} />{v}
+                </label>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              <label className="flex items-center gap-2">At the same time <select className="rounded-full border border-line-strong bg-surface px-2.5 py-1" value={g.concurrency} disabled={!canEdit || !g.enabled} onChange={(e) => save({ concurrency: Number(e.target.value) })}>{[1, 2, 3, 4, 6].map((n) => <option key={n}>{n}</option>)}</select></label>
+              <label className="flex items-center gap-2">Pages per run <select className="rounded-full border border-line-strong bg-surface px-2.5 py-1" value={g.maxPages} disabled={!canEdit || !g.enabled} onChange={(e) => save({ maxPages: Number(e.target.value) })}>{[1, 2, 4, 6, 10].map((n) => <option key={n}>{n}</option>)}</select></label>
+              <span className="text-muted">{g.browsers.length * g.viewports.length} cell(s) per run</span>
+            </div>
+            <p className={`rounded-xl px-3 py-2 text-sm ${g.isolation.tier === "local" ? "bg-amber-100 text-amber-700" : "bg-brand-soft text-brand-deep"}`}>
+              Isolation on this machine: <b className="font-semibold">{g.isolation.tier === "microvm" ? "one microVM per cell" : g.isolation.tier === "docker" ? "one hardened container per cell" : "one local process per cell (not sandboxed)"}</b>.
+              {g.isolation.tier === "docker" ? " A microVM per cell needs a Linux host with KVM; containers give each cell its own network, egress proxy, profile and limits." : g.isolation.tier === "local" ? ` ${g.isolation.note ?? ""}` : ""}
+            </p>
+          </div>
+        )}
+      </Load>
+      <Ok m={msg} /><Err m={err} />
+    </div>
   );
 }
 

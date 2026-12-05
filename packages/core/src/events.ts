@@ -14,4 +14,20 @@ export type LiveEvent =
   | { type: "state"; state: string }
   | { type: "phase"; phase: "plan" | "act" | "verify" | "report" }
   | { type: "chat"; id?: number; delta?: string; status?: string; done?: boolean } // chat: a new message, or a streamed AI reply (piece / status / done)
-  | { type: "ai"; state: "start" | "end"; label: string; at: string; ms?: number; ok?: boolean }; // a model call started / ended ("AI is thinking")
+  | { type: "ai"; state: "start" | "end"; label: string; at: string; ms?: number; ok?: boolean } // a model call started / ended ("AI is thinking")
+  | { type: "grid"; cell: GridCell }; // one browser x screen size of the cross-browser grid changed state
+
+/**
+ * One cell of the cross-browser grid: one browser at one screen size, run in its own sandbox (its own machine-like
+ * environment: container or microVM, own network, own egress proxy, own browser profile, own output folder).
+ */
+export interface GridCell {
+  id: string;                     // "firefox-phone"
+  browser: string; viewport: "desktop" | "tablet" | "phone"; width: number; height: number;
+  status: "queued" | "starting" | "running" | "done" | "error" | "skipped";
+  isolation?: "microvm" | "docker" | "local"; sandbox?: string; // the sandbox that ran it (removed afterwards)
+  pages?: number; issues?: number; titles?: string[];          // issues found in this cell (first few titles)
+  thumb?: string;                 // small capture of the first page (data: URL)
+  shot?: string;                  // full capture, served from the run folder
+  ms?: number; error?: string; version?: string;
+}

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, type BrowserContext, type ElementHandle, type Locator, type Page, type Request } from "playwright";
+import { chromium, type BrowserContext, type ElementHandle, type Locator, type Page, type Request, type Response } from "playwright";
 
 /** QA_WEB_WATCH=1: runs in a visible, maximized Chrome window, slowed down, typing each field key by key so a person can follow along. */
 const WATCH = process.env.QA_WEB_WATCH === "1";
@@ -10,6 +10,7 @@ export async function typeInto(loc: Locator, value: string) {
   await loc.pressSequentially(value, { delay: 90 });
 }
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
+import { gotoResilient } from "./resilient.ts";
 import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
@@ -78,6 +79,8 @@ export interface RunTiming {
   ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } };
 }
 class Cancelled extends Error {}
+/** The run's time limit: the run stops and reports what it found (not a failure). */
+class TimeUp extends Error {}
 const BODY_LIMIT = 64 * 1024;
 /** Site answers that mean "this email has no account" (sign-up allowed) vs "wrong password" (never sign up). */
 const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|not exist|not found|no (such )?(user|account)|user.{0,20}exist|account.{0,20}exist|unknown (user|email)/i;
@@ -132,7 +135,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     : await chromium.launch({ headless: true });
   const harTmp = path.join(inp.outDir, "network.raw.har");
   let context: BrowserContext | undefined, page: Page | undefined;
-  const checkpoint = async () => { if (Date.now() > inp.deadline) throw new Error("run exceeded its time limit"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); };
+  const checkpoint = async () => { if (Date.now() > inp.deadline) throw new TimeUp("the run's time limit was reached"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); };
 
   let lastClicked: ElementHandle | null = null; // element of the last click: highlighted when a request it caused fails
   async function defect(d: Omit<Defect, "id" | "at" | "url"> & { url?: string }, shot = true, target?: ElementHandle | null) {
@@ -221,13 +224,18 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const open = async (url: string, label: string) => {
       await checkpoint();
       const t = Date.now();
-      const r = await page!.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch((e: Error) => { step(`${label}: ${e.message.split("\n")[0]}`, "fail"); return null; });
+      // Retries refused/reset connections, timeouts and waking hosts (502/503/504); a partly loaded page still counts.
+      const g = await gotoResilient(page!, url, { attempts: guessing ? 1 : 3, isStopped: () => Date.now() > inp.deadline });
+      for (const n of g.notes) step(`${label}: ${n}`, "info");
+      if (g.error) step(`${label}: ${g.error.replace(/^page\.goto: /, "")}${guessing ? " (it was only a guess, so that is fine)" : ` (after ${g.attempts} attempts)`}`, guessing ? "info" : "fail");
+      const r: Pick<Response, "status"> | null = g.error ? null : g.response ?? { status: () => 0 };
       const dom = Date.now() - t;
       const idle = await page!.waitForLoadState("networkidle", { timeout: 15_000 }).then(() => true, () => false);
       const settled = Date.now() - t;
       if (!r) return r;
       const asked = new URL(url).pathname, now = new URL(page!.url()).pathname;
-      step(`${label}: ${asked}${now !== asked ? ` → redirected to ${now}` : ""} (HTTP ${r.status()}, page ready in ${(dom / 1000).toFixed(1)} s, ${idle ? `network settled in ${(settled / 1000).toFixed(1)} s` : "network still busy after 15 s"})`, r.status() >= 400 ? "fail" : "pass");
+      // A guessed page (/login, /cart) that does not exist is information, not a failure of the site.
+      step(`${label}: ${asked}${now !== asked ? ` → redirected to ${now}` : ""} (HTTP ${r.status() || "?"}, page ready in ${(dom / 1000).toFixed(1)} s, ${idle ? `network settled in ${(settled / 1000).toFixed(1)} s` : "network still busy after 15 s"})${guessing && r.status() >= 400 ? " (it was only a guess)" : ""}`, r.status() >= 400 ? (guessing ? "info" : "fail") : "pass");
       await scanErrorUi(); // after the step, so reports list the navigation before the error it led to
       if (!idle || settled > SLOW_MS) {
         const slowest = net.filter((n) => Date.parse(n.startedAt) >= t).sort((a, b) => b.ms - a.ms)[0];
@@ -526,7 +534,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         loginGap = true; login = "failed";
         // With the agent available the defect waits until it has also looked (sites name login "Enter", "Account", ...).
         if (agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) step("No login form found by the fixed rules; the AI agent will look", "warn");
-        else { step("No login form found", "fail"); await loginFormMissing(false); }
+        else { step("No login form found on this site, so login checks are skipped", "warn"); await loginFormMissing(false); }
       }
       else {
         step("Login form found", "pass");
@@ -802,6 +810,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     await cdp.send("Page.stopScreencast").catch(() => {});
     return await finish(defects.length ? "defect_detected" : "completed");
   } catch (e) {
+    // The time limit ends the run with what it found so far: a report, not a failure.
+    if (e instanceof TimeUp) {
+      step("Time limit reached: stopping here. Everything checked so far is in the report.", "warn");
+      await page?.screenshot({ path: path.join(inp.outDir, "final.png") }).catch(() => {});
+      return await finish(defects.length ? "defect_detected" : "completed");
+    }
     const cancelled = e instanceof Cancelled;
     step(cancelled ? "Run cancelled" : `Run stopped: ${(e as Error).message.split("\n")[0]}`, cancelled ? "warn" : "fail");
     await page?.screenshot({ path: path.join(inp.outDir, "final.png") }).catch(() => {});

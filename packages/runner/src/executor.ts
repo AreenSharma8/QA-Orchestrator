@@ -26,7 +26,7 @@ export function egressPolicy(scope: Scope, baseUrl: string): EgressPolicy {
   return { allowHosts: scope.allowedHosts, allowPrivate: !!scope.allowPrivate, ports: [80, 443, ...(port ? [port] : [])] };
 }
 
-export interface ExecInput { step: PlanStep; cfg: QaConfig; scope: Scope; runDir: string; repoDir?: string; isolation: Isolation; }
+export interface ExecInput { step: PlanStep; cfg: QaConfig; scope: Scope; runDir: string; repoDir?: string; isolation: Isolation; limits?: { memoryMb?: number; cpus?: number; pids?: number }; sandboxName?: string }
 
 const ENV_LABEL: Record<Tier, string> = {
   local: "LOCAL PROCESS — NOT ISOLATED",
@@ -50,8 +50,8 @@ export async function executeStep(inp: ExecInput): Promise<RunnerResult> {
   let sb: Sandbox;
   try {
     sb = await runners[isolation].start({
-      runId: `${path.basename(runDir)}-${step.tool}`, egress: egressPolicy(scope, cfg.baseUrl), passEnv: secretEnvNames(inp.cfg),
-      input: inp.repoDir, limits: { maxRuntimeS: step.timeout_s + 120 },
+      runId: inp.sandboxName ?? `${path.basename(runDir)}-${step.tool}`, egress: egressPolicy(scope, cfg.baseUrl), passEnv: secretEnvNames(inp.cfg),
+      input: inp.repoDir, limits: { ...inp.limits, maxRuntimeS: step.timeout_s + 120 },
     });
   } catch (e) { return fail(`${isolation} runner could not start: ${(e as Error).message}`); }
   try {

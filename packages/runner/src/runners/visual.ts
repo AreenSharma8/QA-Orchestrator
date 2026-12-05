@@ -7,6 +7,7 @@ import type { ExecutedCheck, QaConfig, RawFinding, RunnerResult, VisualBrowser, 
 import { assertInScope } from "@qa/core/scope.ts";
 import { evidenceDir, rel, slug, type RunnerCtx } from "./common.ts";
 import { NAME_SHIM } from "../discovery/discover.ts";
+import { gotoResilient } from "../resilient.ts";
 import { baselineKey, findTarget, openTarget, type BrowserTarget, type OpenedTarget } from "../browsers/targets.ts";
 
 /**
@@ -107,7 +108,9 @@ async function capture(opened: OpenedTarget, name: string, viewport: VisualViewp
     page.on("pageerror", (e) => cell.consoleErrors.push(`${e.name}: ${e.message}`.slice(0, 200)));
     page.on("requestfailed", (r) => { if (!/blockedbyclient/i.test(r.failure()?.errorText ?? "")) cell.failedRequests.push(`${r.method()} ${r.url()} (${r.failure()?.errorText})`.slice(0, 200)); });
     page.on("response", (r) => { if (r.status() >= 400) cell.failedRequests.push(`${r.request().method()} ${r.url()} -> HTTP ${r.status()}`.slice(0, 200)); });
-    await page.goto(new URL(route, cfg.baseUrl).toString(), { waitUntil: "load", timeout: 45_000 });
+    const g = await gotoResilient(page, new URL(route, cfg.baseUrl).toString(), { attempts: 3, timeout: 45_000 });
+    if (g.error) throw new Error(`the page did not open after ${g.attempts} attempts: ${g.error}`);
+    await page.waitForLoadState("load", { timeout: 20_000 }).catch(() => {});
     await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     await page.addStyleTag({ content: STABLE_CSS });
     await page.evaluate(() => document.fonts?.ready).catch(() => {});

@@ -20,8 +20,9 @@ test("fill rules: no unknown names, passwords only in password fields, no free t
   assert.match((resolveFill("{{password}}", "text", ctx) as { error: string }).error, /password fields only/);
   assert.match((resolveFill("hunter2", "password", ctx) as { error: string }).error, /password fields take/);
   assert.match((resolveFill("{{promo.code}}", "password", ctx) as { error: string }).error, /password fields take/);
-  assert.match((resolveFill("code {{promo.code}}", "text", ctx) as { error: string }).error, /whole value/);
+  assert.ok(!("error" in resolveFill("code {{promo.code}}", "text", ctx)), "text around one placeholder: the placeholder is meant");
+  assert.match((resolveFill("{{promo.code}} {{promo.code}}", "text", ctx) as { error: string }).error, /one placeholder per field/);
   assert.match((resolveFill("{{username}}", "text", { data: [] }) as { error: string }).error, /no test account/);
   assert.match((resolveFill("", "text", ctx) as { error: string }).error, /fill needs "value"/);
-  assert.match((resolveFill("x".repeat(81), "text", ctx) as { error: string }).error, /too long/);
+  assert.deepEqual(resolveFill("x".repeat(81), "text", ctx), { value: "x".repeat(80) }, "too long is shortened, not refused");
 });
