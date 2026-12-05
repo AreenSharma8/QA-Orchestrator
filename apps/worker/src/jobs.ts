@@ -19,6 +19,8 @@ import { revealForRun } from "@qa/data/vault.ts";
 import { liveRun, PROFILES, type Profile, type RunSummary } from "@qa/runner/live-run.ts";
 import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
+import { readOnlyPlan } from "@qa/core/monitor.ts";
+import { evaluateAlerts, stopScheduler } from "@qa/data/schedules.ts";
 
 const PROJECT_LIMIT = () => Number(process.env.QA_PROJECT_CONCURRENCY ?? 1); // runs at a time against one site
 const MAX_RECOVERIES = () => Number(process.env.QA_RUN_MAX_RECOVERIES ?? 2); // a stalled run is picked up again at most this often
@@ -46,7 +48,7 @@ export function startWorker(concurrency = Number(process.env.QA_WEB_CONCURRENCY 
   recoveryTimer.unref?.();
 }
 let worker: Worker | undefined, recoveryTimer: NodeJS.Timeout | undefined;
-export async function stopJobs() { clearInterval(recoveryTimer); clearInterval(janitorTimer); janitorTimer = undefined; await worker?.close(); await closeQueue(); worker = undefined; }
+export async function stopJobs() { await stopScheduler().catch(() => {}); clearInterval(recoveryTimer); clearInterval(janitorTimer); janitorTimer = undefined; await worker?.close(); await closeQueue(); worker = undefined; }
 
 /** Stores the run summary on the session (its state is kept by the run state machine) and tells watchers. */
 async function publishState(sid: string, run?: RunSummary, runId?: string) {
@@ -160,11 +162,16 @@ export async function processRun(runId: string): Promise<RunSummary | undefined>
     console.error("[run]", runId, e);
     await endIfActive(runId, "failed", (e as Error).message ?? String(e), isRetryable(e) ? "retryable" : "fatal").catch(() => {});
     return undefined;
-  } finally { clearInterval(pulse); forgetSecrets(runId); }
+  } finally {
+    clearInterval(pulse); forgetSecrets(runId);
+    // a scheduled run that ended (in any way) may confirm or clear a problem: open or resolve alerts
+    if (run.kind === "scheduled") await evaluateAlerts(runId).catch((e) => console.error("[alerts]", runId, e));
+  }
 }
 
 async function execute(run: RunRow, row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }): Promise<RunSummary | undefined> {
-  const sid = row.id, plan = row.intake.plan!, profile = await workspaceProfile(row.workspace_id);
+  // Scheduled (monitoring) runs are read-only whatever the session planned: public pages and the passive baseline only.
+  const sid = row.id, plan = run.kind === "scheduled" ? readOnlyPlan(row.intake.plan!) : row.intake.plan!, profile = await workspaceProfile(row.workspace_id);
   let credentials: { username: string; password: string; name?: string } | undefined;
   if (plan.credentials) {
     const sec = await revealForRun(row.workspace_id, [plan.credentials.usernameId, plan.credentials.passwordId]);

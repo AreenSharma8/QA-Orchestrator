@@ -11,6 +11,20 @@ import { approve, diffCatalogs, formatDiff, loadApproved, loadCatalogFile, loadC
 import { catalogToConfig } from "@qa/core/catalog/outcomes.ts";
 import type { Catalog } from "@qa/core/catalog/types.ts";
 import type { Step } from "@qa/core/types.ts";
+import { spawnSync } from "node:child_process";
+import { impactOf, nothingToTest, scopeConfig } from "@qa/core/impact.ts";
+import type { PrScope } from "@qa/pipeline/pipeline.ts";
+
+/** Files changed between two refs, relative to the app's folder (files outside it are not part of this site). */
+function gitChanged(repoDir: string, base: string, head: string): string[] {
+  const r = spawnSync("git", ["diff", "--name-only", "--relative", `${base}...${head}`], { cwd: repoDir, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git diff ${base}...${head} failed in ${repoDir}: ${(r.stderr || "").trim().split("\n")[0]} (or pass --changed a,b,c)`);
+  return r.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+}
+function gitRev(repoDir: string, ref: string): string | undefined {
+  const r = spawnSync("git", ["rev-parse", ref], { cwd: repoDir, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : undefined;
+}
 
 function flags(argv: string[]) {
   const f: Record<string, string | boolean> = {};
@@ -24,7 +38,7 @@ try { if (fs.existsSync(".env")) process.loadEnvFile(".env"); } catch (e) { cons
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const f = flags(rest);
-  if (cmd === "run") {
+  if (cmd === "run" || cmd === "pr") {
     const configPath = path.resolve(String(f.config ?? "qa.config.json"));
     const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as QaConfig;
     const repoDir = path.resolve(String(f.repo ?? path.dirname(configPath)));
@@ -61,7 +75,23 @@ async function main() {
       catalog = { cat, approved: !!approvedCat && approvedCat.catalogHash === cat.catalogHash, caseMode, file: path.relative(process.cwd(), file), pending: pend && pend.proposedHash !== cat.catalogHash ? { against: pend.against, text: pend.text } : undefined };
       console.log(`catalog: v${cat.version} ${catalog.approved ? "(approved)" : "(NOT approved: verification run)"} ${cat.cases.length} cases, mode ${caseMode}, hash ${cat.catalogHash.slice(0, 12)}`);
     }
-    const out = await runPipeline({ project: String(f.project ?? cfg.name), config: runCfg, repoDir, scope, isolation, store, outDir: path.resolve(String(f.out ?? "runs")), testCasesFile: catalog ? undefined : path.join(path.dirname(configPath), "testcases.json"), revision: f.revision ? String(f.revision) : fixed ? "demo-fixed" : undefined, zap: !!f.zap, startApp: f.start ? { env: fixed ? { FIXED: "1" } : {} } : undefined, catalog, onProgress: (m) => console.log(m) });
+    // qa pr: only what the pull request's changed files can affect, against its preview deployment.
+    let pr: PrScope | undefined;
+    if (cmd === "pr") {
+      const base = String(f.base ?? "origin/main"), head = String(f.head ?? "HEAD");
+      const changed = f.changed ? String(f.changed).split(",").map((x) => x.trim()).filter(Boolean) : gitChanged(repoDir, base, head);
+      const impact = impactOf(changed, runCfg);
+      const previewUrl = f["preview-url"] ? String(f["preview-url"]) : undefined;
+      runCfg = { ...scopeConfig(runCfg, impact), ...(previewUrl ? { baseUrl: previewUrl } : {}) };
+      if (previewUrl) { const h = new URL(previewUrl).hostname; if (!scope.allowedHosts.includes(h)) scope.allowedHosts.push(h); }
+      console.log(`pull request ${base}...${head}: ${changed.length} changed file(s)`);
+      for (const x of impact.files) console.log(`  ${x.effect === "full" ? "ALL " : x.effect === "targets" ? "RUN " : "skip"}  ${x.file}  (${x.why})`);
+      console.log(impact.full ? "-> everything runs" : `-> ${impact.routes.length} route(s) [${impact.routes.join(", ")}], ${impact.workflows.length} workflow(s), ${impact.api.length} API check(s)`);
+      if (nothingToTest(runCfg)) { console.log("nothing on the site can be affected by these changes: no run needed"); await store.close(); return; }
+      pr = { base, head, previewUrl, impact };
+      if (!f.revision) f.revision = gitRev(repoDir, head) ?? head;
+    }
+    const out = await runPipeline({ project: String(f.project ?? cfg.name), config: runCfg, repoDir, scope, isolation, store, outDir: path.resolve(String(f.out ?? "runs")), testCasesFile: catalog || pr ? undefined : path.join(path.dirname(configPath), "testcases.json"), revision: f.revision ? String(f.revision) : fixed ? "demo-fixed" : undefined, zap: !!f.zap, startApp: f.start ? { env: fixed ? { FIXED: "1" } : {} } : undefined, catalog, pr, onProgress: (m) => console.log(m) });
     await store.close();
     const s = out.score;
     console.log(`\nrun ${out.run_id} @ ${out.commit}\nscore: ${s.overall ?? "n/a"}${s.provisional ? " (provisional)" : ""} confidence=${s.confidence.level}`);

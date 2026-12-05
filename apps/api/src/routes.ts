@@ -6,6 +6,7 @@ import { deleteSecret, listVault, putSecret } from "@qa/data/vault.ts";
 import * as I from "./intake.ts";
 import * as R from "@qa/data/runstore.ts";
 import * as S from "@qa/data/allowlist.ts";
+import * as M from "@qa/data/schedules.ts";
 import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
@@ -285,6 +286,20 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     return status(reply, added ? 201 : 200, { added, domains: await S.listDomains(req.user!.workspaceId) });
   });
   r.delete("/settings/domains/:host", auth("admin"), async (req) => { await S.removeDomain(req.user!, req.params.host); return S.listDomains(req.user!.workspaceId); });
+
+  // ---------- monitoring: schedules (read-only re-runs of a session) and alerts on confirmed failures ----------
+  const INT = { type: "integer" }, BOOL = { type: "boolean" };
+  r.get("/schedules", auth(), async (req) => M.listSchedules(req.user!.workspaceId));
+  r.post("/schedules", { ...auth(), ...body({ sessionId: TEXT, everyMinutes: INT }) }, async (req, reply) =>
+    status(reply, 201, await M.createSchedule(req.user!, str(req.body?.sessionId, 100), Number(req.body?.everyMinutes))));
+  r.post("/schedules/:id", { ...auth(), ...body({ enabled: BOOL, everyMinutes: INT }) }, async (req) =>
+    M.updateSchedule(req.user!, req.params.id, { enabled: req.body?.enabled as boolean | undefined, everyMinutes: req.body?.everyMinutes === undefined ? undefined : Number(req.body.everyMinutes) }));
+  r.delete("/schedules/:id", auth(), async (req) => { await M.deleteSchedule(req.user!, req.params.id); return { ok: true }; });
+  r.get("/alerts", auth(), async (req) => M.listAlerts(req.user!.workspaceId, (["open", "resolved"] as const).find((x) => x === (req.query as { state?: string }).state)));
+  r.get("/settings/alerts", auth(), async (req) => M.getAlertSettings(req.user!.workspaceId));
+  r.post("/settings/alerts", { ...auth("admin"), ...body({ webhook: { type: ["string", "null"], maxLength: 2000 } }) }, async (req) => {
+    await M.setAlertSettings(req.user!, req.body?.webhook ? str(req.body.webhook, 2000) : null); return M.getAlertSettings(req.user!.workspaceId);
+  });
 
   // ---------- audit (admins) ----------
   r.get("/audit", auth("admin"), async (req) =>

@@ -13,6 +13,7 @@ import { fingerprintOf } from "@qa/core/fingerprint.ts";
 import { redact } from "@qa/core/redact.ts";
 import { computeDefects, flakeRates, type Similar } from "@qa/core/memory.ts";
 import type { TimelineEvent } from "@qa/core/timeline.ts";
+import type { Impact } from "@qa/core/impact.ts";
 import { computeScore } from "@qa/core/score.ts";
 import { summarize } from "./summarize.ts";
 import { writeReport, type Comparison } from "./report.ts";
@@ -24,7 +25,10 @@ export interface RunOptions {
   revision?: string; zap?: boolean; startApp?: { env?: Record<string, string> }; testCasesFile?: string; onProgress?: (m: string) => void;
   /** Fixed-catalog regression mode: the approved catalog defines every test; the AI planner is not used. */
   catalog?: { cat: Catalog; approved: boolean; caseMode: "all" | "public"; file: string; pending?: { against: string; text: string } };
+  /** Pull-request run: only what the changed files can affect (the config is already narrowed), against the PR's preview. */
+  pr?: PrScope;
 }
+export interface PrScope { base: string; head: string; previewUrl?: string; impact: Impact }
 export interface CatalogRunResult {
   catalog: { site: string; version: number; status: string; approved: boolean; catalogHash: string; file: string; caseMode: string; cases: number };
   outcomes: (CaseOutcome & { version: number; page: string; feature: string; category: string; severity: string; weight: number; expected: string; mode: string })[];
@@ -74,6 +78,10 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
   // 2-3. detect stack, propose + validate plan
   const stack = detectStack(o.repoDir);
   const plan = o.catalog ? deterministicPlan(stack, o.config, { zap: o.zap }) : proposePlan(stack, o.config, { zap: o.zap });
+  if (o.pr) {
+    plan.notes.push(o.pr.impact.full ? `Pull-request run (${o.pr.base}...${o.pr.head}): everything runs (${o.pr.impact.reasons[0] ?? "full"}).` : `Pull-request run (${o.pr.base}...${o.pr.head}): only ${o.pr.impact.routes.length} route(s), ${o.pr.impact.workflows.length} workflow(s) and ${o.pr.impact.api.length} API check(s) that ${o.pr.impact.changed.length} changed file(s) can affect.`);
+    fs.writeFileSync(path.join(runDir, "impact.json"), JSON.stringify(o.pr, null, 2));
+  }
   if (o.catalog) plan.notes.push(`Catalog mode: ${o.catalog.approved ? "approved" : "UNAPPROVED"} catalog v${o.catalog.cat.version} (${o.catalog.cat.catalogHash.slice(0, 12)}); fixed tests, fixed time limits and a fixed retry policy; the AI planner is not used.`);
   for (const s of plan.steps) { const err = validateStep(s, o.config, stack); if (err) throw new Error(`invalid plan step ${s.id}: ${err}`); }
   fs.writeFileSync(path.join(runDir, "plan.json"), JSON.stringify(plan, null, 2));
@@ -172,7 +180,7 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     const finished = new Date().toISOString();
     const environment = [...new Set(results.map((r) => r.environment))].join("; ");
     await o.store.saveRun({ run_id, project: o.project, target: o.config.baseUrl, commit, started, finished, environment, executed, findings,
-      extra: catalogRun ? { catalog_version: catalogRun.catalog.version, catalog_hash: catalogRun.catalog.catalogHash, catalog_approved: catalogRun.catalog.approved, env_fingerprint: catalogRun.env.hash, case_mode: catalogRun.catalog.caseMode, case_outcomes: Object.fromEntries(catalogRun.outcomes.map((x) => [x.id, x.status])), det_score: catalogRun.score.overall, inputs_hash: catalogRun.score.inputsHash } : undefined });
+      extra: o.pr ? { kind: "pr", base: o.pr.base, head: o.pr.head, full: o.pr.impact.full } : catalogRun ? { catalog_version: catalogRun.catalog.version, catalog_hash: catalogRun.catalog.catalogHash, catalog_approved: catalogRun.catalog.approved, env_fingerprint: catalogRun.env.hash, case_mode: catalogRun.catalog.caseMode, case_outcomes: Object.fromEntries(catalogRun.outcomes.map((x) => [x.id, x.status])), det_score: catalogRun.score.overall, inputs_hash: catalogRun.score.inputsHash } : undefined });
     const defects = computeDefects(await o.store.runs(o.project));
     mark("phase", `scored and compared with ${prevRun ? `run ${prevRun.run_id}` : "no earlier run"}`);
     const comparison: Comparison = {
@@ -192,7 +200,7 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     fs.writeFileSync(path.join(runDir, "flakes.json"), JSON.stringify(flakes, null, 2));
     mark("phase", "writing the report");
     fs.writeFileSync(path.join(runDir, "events.json"), JSON.stringify(timeline, null, 2));
-    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, catalogRun, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects, timeline, flakes, runCount: runsNow.length });
+    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, catalogRun, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects, timeline, flakes, runCount: runsNow.length, pr: o.pr });
     log(`report: ${rep.html}`);
     return { run_id, runDir, findings, score, reportHtml: rep.html, reportPdf: rep.pdf, commit, catalogRun };
   } finally { if (app?.pid) { if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(app.pid), "/T", "/F"]); else app.kill("SIGKILL"); } }

@@ -5,6 +5,7 @@ import type { ExecutedCheck, Finding, Plan } from "@qa/core/types.ts";
 import type { Defect, FlakeRate, Similar } from "@qa/core/memory.ts";
 import { timelineHtml, type TimelineEvent } from "@qa/core/timeline.ts";
 import { thumbnail, type Cell } from "@qa/runner/runners/visual.ts";
+import type { PrScope } from "./pipeline.ts";
 import type { Score } from "@qa/core/score.ts";
 import { embedAssets } from "./embed.ts";
 import type { TcOutcome } from "@qa/core/testcases.ts";
@@ -18,7 +19,7 @@ export interface ReportInput {
   run_id: string; project: string; target: string; commit: string; environment: string; isolation: string; started: string; finished: string;
   scopeText: string; plan: Plan; executed: ExecutedCheck[]; findings: Finding[]; score: Score; summary: Summary;
   history: Record<string, Similar[]>; videos: string[]; testCases: TcOutcome[]; catalogRun?: CatalogRunResult; network: Record<string, { method: string; url: string; status: number; ms: number }[]>; captures: { tc: string; tab: string; title: string; file: string }[]; observations: { tc: string; unit: string; text: string }[]; comparison: Comparison; limitations: string[]; defects: Defect[];
-  timeline?: TimelineEvent[]; flakes?: FlakeRate[]; runCount?: number; visual?: { os: string; versions: string[]; cells: Cell[] };
+  timeline?: TimelineEvent[]; flakes?: FlakeRate[]; runCount?: number; visual?: { os: string; versions: string[]; cells: Cell[] }; pr?: PrScope;
 }
 
 const sevOrder = ["critical", "high", "medium", "low", "info"];
@@ -57,6 +58,12 @@ function visualSection(v: NonNullable<ReportInput["visual"]>, runDir: string): s
   };
   return `<h2>Cross-browser visual grid</h2><p>${esc(v.versions.join(" · "))} on ${esc(v.os)}: <b>${v.cells.length}</b> captures, ${count("same")} same as the baseline, ${count("changed") + count("size-changed")} changed, ${count("new")} without a baseline, ${count("error")} errors. Full-size images, baselines and diffs: <a href="evidence/visual/index.html">evidence/visual/index.html</a> (open it from the run folder).</p>
 <table><tr><th>Width</th><th>Route</th>${browsers.map((b) => `<th>${esc(b)}</th>`).join("")}</tr>${rows.map((k) => { const [vp, route] = k.split("\u0001"); return `<tr><td>${esc(vp)}</td><td><code>${esc(route)}</code></td>${browsers.map((b) => cell(v.cells.find((c) => c.viewport === vp && c.route === route && c.browser === b))).join("")}</tr>`; }).join("")}</table>`;
+}
+/** What a pull request changed and why each file did (or did not) widen the run. */
+function prSection(pr: PrScope): string {
+  const im = pr.impact, eff = { ignored: "na", targets: "ok", full: "warnc" } as const;
+  return `<h2>Pull request scope</h2><p>Changes <code>${esc(pr.base)}...${esc(pr.head)}</code>${pr.previewUrl ? ` tested on the preview <code>${esc(pr.previewUrl)}</code>` : ""}: ${im.changed.length} file(s). ${im.full ? `<b>Everything ran</b>, because ${esc(im.reasons[0] ?? "a shared file changed")}.` : `Only what they can affect ran: <b>${im.routes.length}</b> route(s) (${im.routes.map((r) => `<code>${esc(r)}</code>`).join(", ") || "none"}), <b>${im.workflows.length}</b> workflow(s), <b>${im.api.length}</b> API check(s).`}</p>
+<table><tr><th>Changed file</th><th>Effect</th><th>Why</th></tr>${im.files.map((f) => `<tr><td><code>${esc(f.file)}</code></td><td class="${eff[f.effect]}"><b>${f.effect === "targets" ? "runs its checks" : f.effect === "full" ? "runs everything" : "no checks"}</b></td><td>${esc(f.why)}</td></tr>`).join("")}</table>`;
 }
 /** Checks whose result changes without a code change, over this project's recent runs. */
 function flakeSection(fl: FlakeRate[], runCount: number): string {
@@ -122,6 +129,7 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding
 <h1>QA Report</h1><div>Run <code>${esc(r.run_id)}</code> &middot; project <b>${esc(r.project)}</b> &middot; ${esc(r.finished)}</div>
 <table class="kv"><tr><th>Target</th><td>${esc(r.target)}</td></tr><tr><th>Revision</th><td><code>${esc(r.commit)}</code></td></tr><tr><th>Environment</th><td>${esc(r.environment)}</td></tr><tr><th>Scope</th><td>${esc(r.scopeText)}</td></tr><tr><th>Planner</th><td>${esc(r.plan.planner)} &middot; ${esc(r.plan.notes.join(" "))}</td></tr><tr><th>Summary by</th><td>${r.summary.llm ? "LLM (validated against evidence refs)" : "deterministic template (no LLM)"}</td></tr></table>
 ${r.isolation !== "docker" ? '<p class="warn"><b>Not isolated:</b> checks ran as local processes, not in disposable containers. Do not use this mode on untrusted code.</p>' : ""}
+${r.pr ? prSection(r.pr) : ""}
 ${r.catalogRun ? catalogSection(r.catalogRun) : ""}
 <h2>${r.catalogRun ? "Findings index (legacy, not used for the QA score)" : "Quality score"}</h2><div class="score">${esc(overall)}</div><p>${rangeTxt} Confidence: <b>${sc.confidence.level}</b> (${esc(sc.confidence.reasons.join("; "))}). Coverage: ${sc.coverage.assessed}/${sc.coverage.total} categories, ${sc.coverage.checksExecuted} checks executed${sc.coverage.checksSkipped ? `, ${sc.coverage.checksSkipped} skipped` : ""}.</p>
 <table><tr><th>Category</th><th>Weight</th><th>Score</th><th>Checks run</th><th>Failed</th></tr>${cats}</table>

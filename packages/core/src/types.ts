@@ -84,6 +84,14 @@ export interface QaConfig {
   retries?: number; // fixed retry policy: re-run a failed route/flow once and mark disagreeing results as flaky
   /** Cross-browser visual grid (Phase 6). Present = the visual_grid tool runs. */
   visual?: VisualConfig;
+  /** Pull-request runs (Phase 8): how changed files map to routes, workflows and API checks. */
+  impact?: ImpactConfig;
+}
+export interface ImpactRule { files: string; routes?: string[]; workflows?: string[]; api?: string[]; full?: boolean; why?: string }
+export interface ImpactConfig {
+  rules?: ImpactRule[];   // explicit mappings, checked first (glob: *, **, ?)
+  ignore?: string[];      // files that never affect the running site (added to the defaults: docs, tests, markdown, CI)
+  shared?: string[];      // files every page uses: a change runs everything (added to the defaults: server, layout, styles, lockfiles)
 }
 export type VisualBrowser = "chromium" | "firefox" | "webkit";
 export type VisualViewport = "desktop" | "tablet" | "phone";

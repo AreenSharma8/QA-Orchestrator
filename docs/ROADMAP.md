@@ -103,6 +103,27 @@ Not yet: the web app's live runs do not run the grid (they use the profile's one
 1. Changed files → routes and flows; only affected tests against a per-PR preview.
 2. Scheduled read-only checks (BullMQ repeatable jobs); alerts on confirmed failures (two of three runs), not single flakes.
 
+**Phase 8 status: done.**
+- Pull-request runs: `qa pr --config <cfg> --repo <app> --base origin/main [--head HEAD] [--preview-url <url>] [--changed a,b]`.
+  - It reads the changed files with `git diff --name-only --relative base...head`, inside the app's folder.
+  - `impactOf` (`packages/core/src/impact.ts`) decides each file, with a reason, in this order:
+    1. an explicit `impact.rules` glob in the config;
+    2. ignored: docs, tests, markdown, CI;
+    3. shared: server, layouts, styles, lockfiles, configs, `*common*`, `lib/`; these run everything;
+    4. a name match to a route ("cart.html" → `/cart`; home/index → `/`), a workflow (by name or the URLs it visits) or an API check;
+    5. anything else runs everything, to be safe.
+  - `scopeConfig` narrows the routes, workflows, API checks and visual-grid routes to the affected ones, and the run goes to the preview URL. A docs-only change needs no run.
+  - The run writes `impact.json`. The report gets a "Pull request scope" section that says why each file did or did not widen the run.
+- Monitoring (web): `app_schedules` and `app_alerts` (migration 0007, `packages/data/src/schedules.ts`).
+  - Schedules: a schedule repeats a planned session every N minutes (5 minutes to 1 week) as a `scheduled` run. It needs a planned session on an allowed site.
+  - Read-only: scheduled runs always use `readOnlyPlan`, meaning public pages and the passive security baseline. There is no login, sign-up, cart or order. Creating a schedule lists what it drops.
+  - The tick: one `UPDATE` claims due schedules, so two ticks or two workers never start the same slot twice. A busy session or a site removed from the allowlist is skipped and noted. With Redis the tick is a BullMQ job scheduler (`upsertJobScheduler`, one tick for all workers); without Redis it is a timer in the API process.
+  - Alerts: after each scheduled run, `decideAlerts` (`packages/core/src/monitor.ts`) compares problem keys (defect kind + title without numbers, ids or quoted values; a run that did not finish counts too) over the last 3 runs. A problem in 2 of them opens an alert, once. A single occurrence is a possible flake and stays quiet. 2 clean runs resolve the alert.
+  - Delivery: alerts are always stored; an admin can set a webhook that receives `alert.opened` / `alert.resolved` as JSON.
+  - API: `GET/POST /schedules`, `POST/DELETE /schedules/:id`, `GET /alerts?state=open`, `GET/POST /settings/alerts`.
+- Tests: `tests/pr-monitoring.test.ts`.
+- Not yet: a screen for schedules and alerts in the web app (they work through the API), and catalog-mode PR runs (`qa pr` narrows the hand-written config, not an approved catalog).
+
 ### Phase 9: Real browsers and operating systems
 Real Safari, Windows Chrome/Edge, macOS, iOS and Android through VM or device providers behind the `Runner` interface.
 
