@@ -1,97 +1,109 @@
 @import 'tailwindcss';
 
-@theme {
-  --color-slate-950: #0b1120;
-
-  --color-ink: #0f172a;
-  --color-panel: #1e293b;
-  --color-line: #334155;
-  --color-brand: #2563eb;
-  --color-crimson: #ef4444;
-
-  --font-sans: Inter, Geist, ui-sans-serif, system-ui, Segoe UI, sans-serif;
-  --font-mono: JetBrains Mono, Fira Code, ui-monospace, Consolas, monospace;
-}
-
 /*
-  The default border color has changed to `currentcolor` in Tailwind CSS v4,
-  so we've added these compatibility styles to make sure everything still
-  looks the same as it did with Tailwind CSS v3.
-
-  If we ever want to remove these styles, we need to add an explicit border
-  color utility to any element that depends on these defaults.
+  Light design system: a white canvas with hairline grid lines, near-black ink, grey secondary text, 10px radii,
+  a blue gradient for the one primary action on a screen, pill-shaped badges. Display type is Geist with tight
+  tracking; body text is Instrument Sans. Colours carry meaning only (state, severity), never decoration.
 */
-@layer base {
-  *,
-  ::after,
-  ::before,
-  ::backdrop,
-  ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
-  }
+@theme {
+  --color-canvas: #ffffff;
+  --color-surface: #ffffff;
+  --color-sunken: #f7f8fa;      /* inputs, insets, hover rows */
+  --color-fg: #262626;          /* headings and primary text */
+  --color-fg-2: #4a4f57;        /* body text */
+  --color-muted: #727272;       /* secondary text */
+  --color-subtle: #6b7078;      /* hints, timestamps (4.5:1 on white and on sunken) */
+  --color-line: #e7eaee;        /* hairlines */
+  --color-line-strong: #d6dbe1; /* control outlines */
+  --color-brand: #1f7cf5;
+  --color-brand-deep: #0b63e5;
+  --color-brand-soft: #e8f2ff;
+  --color-crimson: #e5484d;
+  /* kept for the few places that still name them */
+  --color-ink: #f7f8fa;
+  --color-panel: #f7f8fa;
+
+  --font-sans: var(--font-body), "Instrument Sans", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-display: var(--font-geist), Geist, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), "Geist Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 1px rgb(16 24 40 / 0.02);
+  --shadow-pop: 0 12px 32px -12px rgb(16 24 40 / 0.18), 0 2px 6px rgb(16 24 40 / 0.06);
 }
 
-/* Tailwind v3 defaults that v4's preflight dropped: pointer cursor on buttons, gray-400 placeholders. */
 @layer base {
-  button:not(:disabled),
-  [role="button"]:not(:disabled) {
-    cursor: pointer;
-  }
-  input::placeholder,
-  textarea::placeholder {
-    color: var(--color-gray-400);
-  }
+  *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-line); }
+  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  body { background: var(--color-canvas); color: var(--color-fg-2); font-family: var(--font-sans); }
+  h1, h2, h3 { font-family: var(--font-display); color: var(--color-fg); letter-spacing: -0.02em; }
+  button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+  input::placeholder, textarea::placeholder { color: var(--color-subtle); }
+  ::selection { background: var(--color-brand-soft); }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  select { background-color: var(--color-surface); }
 }
 
+/* ---------- controls ---------- */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] px-3.5 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
 }
-
 @utility btn-primary {
-  @apply btn bg-brand text-white hover:bg-blue-500;
+  @apply btn text-white;
+  background-image: linear-gradient(100deg, var(--color-brand-deep) 0%, var(--color-brand) 45%, #46b0ff 100%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25), 0 1px 2px rgb(11 99 229 / 0.25);
+  &:hover:not(:disabled) { filter: brightness(1.06) saturate(1.05); }
 }
-
 @utility btn-ghost {
-  @apply btn border border-line text-slate-300 hover:bg-panel;
+  @apply btn bg-surface text-fg-2 hover:bg-sunken hover:text-fg;
+  box-shadow: inset 0 0 0 1px var(--color-line-strong);
 }
-
 @utility btn-danger {
-  @apply btn border border-crimson/40 text-red-300 hover:bg-crimson/10;
+  @apply btn bg-surface text-red-700 hover:bg-red-50;
+  box-shadow: inset 0 0 0 1px rgb(229 72 77 / 0.35);
 }
-
 @utility input {
-  @apply w-full rounded-md border border-line bg-ink px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-brand focus:outline-hidden;
+  @apply w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-fg transition placeholder:text-subtle focus:border-brand focus:outline-hidden;
+  &:focus { box-shadow: 0 0 0 3px rgb(31 124 245 / 0.15); }
 }
-
 @utility label {
-  @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400;
+  @apply mb-1.5 block text-[13px] font-medium text-fg;
 }
 
+/* ---------- surfaces ---------- */
 @utility card {
-  @apply rounded-lg border border-line bg-panel;
+  @apply rounded-2xl border border-line bg-surface;
+  box-shadow: var(--shadow-card);
 }
-
 @utility pane-title {
-  @apply flex items-center justify-between border-b border-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400;
+  @apply flex items-center justify-between border-b border-line bg-surface px-4 py-3 text-[13px] font-semibold text-fg;
 }
-
 @utility badge {
-  @apply inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium;
+  @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium;
+}
+/* A pill with a hairline outline: labels like "Backed by", platform chips, filters. */
+@utility pill {
+  @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-[13px] text-fg-2;
+  box-shadow: var(--shadow-card);
+}
+/* Display headings: large, tight. */
+@utility display {
+  font-family: var(--font-display);
+  @apply font-normal text-fg;
+  letter-spacing: -0.045em;
+  line-height: 1.02;
+}
+/* The faint square grid behind hero areas, fading out towards the edges. */
+@utility bg-grid {
+  background-image: linear-gradient(to right, rgb(16 24 40 / 0.045) 1px, transparent 1px), linear-gradient(to bottom, rgb(16 24 40 / 0.045) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 35%, #000 40%, transparent 100%);
+}
+/* Thin vertical rails that frame the page content, as on a printed page. */
+@utility rails {
+  @apply relative mx-auto max-w-[1180px] border-x border-line;
 }
 
-@layer utilities {
-  html,
-  body {
-    height: 100%;
-  }
-  body {
-    @apply bg-ink text-slate-200 font-sans antialiased;
-  }
-  ::selection {
-    background: #2563eb55;
-  }
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: #334155 transparent;
-  }
+/* Numbered step chip in pane titles. */
+@utility step {
+  @apply inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-soft px-1.5 font-mono text-[10px] font-semibold text-brand-deep;
 }

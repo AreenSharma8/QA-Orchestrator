@@ -16,10 +16,10 @@ function Checklist({ s }: { s?: TestSession }) {
     ["Scope chosen", a.flows ? "done" : "todo"],
     ["Browser active", s?.state === "running" ? "active" : ["completed", "defect_detected"].includes(s?.state ?? "") ? "done" : "todo"],
   ];
-  const icon = { done: ["✓", "text-emerald-400"], todo: ["○", "text-slate-600"], active: ["◐", "text-amber-300 animate-pulse"], fail: ["✕", "text-red-400"], skip: ["–", "text-slate-500"] } as const;
+  const icon = { done: ["✓", "text-emerald-600"], todo: ["○", "text-subtle"], active: ["◐", "text-amber-700 animate-pulse"], fail: ["✕", "text-red-600"], skip: ["–", "text-subtle"] } as const;
   return (
     <ul className="grid grid-cols-2 gap-x-3 gap-y-1 border-b border-line px-4 py-2.5 text-xs">
-      {items.map(([label, st]) => <li key={label} className="flex items-center gap-1.5"><span className={`w-3 text-center font-mono ${icon[st][1]}`}>{icon[st][0]}</span><span className={st === "todo" ? "text-slate-500" : "text-slate-300"}>{label}</span></li>)}
+      {items.map(([label, st]) => <li key={label} className="flex items-center gap-1.5"><span className={`w-3 text-center font-mono ${icon[st][1]}`}>{icon[st][0]}</span><span className={st === "todo" ? "text-subtle" : "text-fg-2"}>{label}</span></li>)}
     </ul>
   );
 }
@@ -42,7 +42,7 @@ function CredentialField({ value, onChange }: { value: Answers; onChange: (v: An
           <input className="input" placeholder="Name (used if the site needs a sign-up)" autoComplete="off" value={(value.name as string) ?? ""} onChange={(e) => onChange({ ...value, mode, name: e.target.value })} />
           <input className="input" placeholder="Test email or user name" autoComplete="off" value={(value.username as string) ?? ""} onChange={(e) => onChange({ ...value, mode, username: e.target.value })} />
           <input className="input" type="password" placeholder="Test password" autoComplete="new-password" value={(value.password as string) ?? ""} onChange={(e) => onChange({ ...value, mode, password: e.target.value })} />
-          <p className="text-[11px] text-slate-500">Saved encrypted (AES-256-GCM) in this workspace's vault as label.name / label.username / label.password. Use a test account, never a real one.</p>
+          <p className="text-[11px] text-subtle">Saved encrypted (AES-256-GCM) in this workspace's vault as label.name / label.username / label.password. Use a test account, never a real one.</p>
         </div>
       )}
       {mode === "vault" && (
@@ -53,7 +53,7 @@ function CredentialField({ value, onChange }: { value: Answers; onChange: (v: An
           <select className="input" value={(value.passwordId as string) ?? ""} onChange={(e) => onChange({ ...value, mode, passwordId: e.target.value })}>
             <option value="">Password…</option>{pws.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select>
-          {!users.length && <p className="col-span-2 text-[11px] text-slate-500">The vault has no user names yet.</p>}
+          {!users.length && <p className="col-span-2 text-[11px] text-subtle">The vault has no user names yet.</p>}
         </div>
       )}
     </div>
@@ -65,11 +65,11 @@ function QuestionForm({ questions, onSubmit, busy }: { questions: Question[]; on
     q.kind === "choice" && q.default ? [[q.id, q.default]] : q.kind === "multi" ? [[q.id, q.default ?? []]] : q.kind === "credential" ? [[q.id, { mode: "new" }]] : [])));
   const set = (id: string, v: unknown) => setA((x) => ({ ...x, [id]: v }));
   return (
-    <form className="mt-2 space-y-3 rounded-md border border-line bg-ink/60 p-3" onSubmit={(e) => { e.preventDefault(); onSubmit(a); }}>
+    <form className="mt-2 space-y-3 rounded-md border border-line bg-sunken p-3" onSubmit={(e) => { e.preventDefault(); onSubmit(a); }}>
       {questions.map((q) => (
         <fieldset key={q.id} className="space-y-1.5">
-          <legend className="mb-1 text-xs font-medium text-slate-300">{q.prompt}{q.required && q.kind !== "confirm" && <span className="text-red-400"> *</span>}</legend>
-          {q.kind === "confirm" && <label className="flex items-start gap-2 text-xs text-slate-300"><input type="checkbox" className="mt-0.5" checked={a[q.id] === true} onChange={(e) => set(q.id, e.target.checked ? true : undefined)} />Yes, I confirm</label>}
+          <legend className="mb-1 text-xs font-medium text-fg-2">{q.prompt}{q.required && q.kind !== "confirm" && <span className="text-red-600"> *</span>}</legend>
+          {q.kind === "confirm" && <label className="flex items-start gap-2 text-xs text-fg-2"><input type="checkbox" className="mt-0.5" checked={a[q.id] === true} onChange={(e) => set(q.id, e.target.checked ? true : undefined)} />Yes, I confirm</label>}
           {q.kind === "choice" && q.options.map((o) => <label key={o.value} className="flex items-center gap-2 text-xs"><input type="radio" name={q.id} checked={a[q.id] === o.value} onChange={() => set(q.id, o.value)} />{o.label}</label>)}
           {q.kind === "multi" && q.options.map((o) => {
             const cur = (a[q.id] as string[]) ?? [];
@@ -130,11 +130,11 @@ function Thumbs({ sid, items }: { sid: string; items: Attachment[] }) {
 
 function ReplyTimingLine({ t }: { t: ReplyTiming }) {
   return (
-    <details className="mt-1.5 text-[10px] text-slate-500">
+    <details className="mt-1.5 text-[10px] text-subtle">
       <summary className="cursor-pointer select-none">⏱ acknowledged in {fmtMs(t.ackMs)} · first words {fmtMs(t.firstWordsMs)} · total {fmtMs(t.totalMs)}</summary>
       <ol className="mt-1 space-y-0.5 pl-3">
         {t.stages.map((s, i) => <li key={i} className="flex justify-between gap-3"><span>{s.name}</span><span className="font-mono">{fmtMs(s.ms)}</span></li>)}
-        <li className="flex justify-between gap-3 border-t border-line pt-0.5 text-slate-400"><span>Request received → answer complete</span><span className="font-mono">{fmtMs(t.totalMs)}</span></li>
+        <li className="flex justify-between gap-3 border-t border-line pt-0.5 text-muted"><span>Request received → answer complete</span><span className="font-mono">{fmtMs(t.totalMs)}</span></li>
       </ol>
     </details>
   );
@@ -143,11 +143,11 @@ function ReplyTimingLine({ t }: { t: ReplyTiming }) {
 /** The AI's request for form values: one input per field, or Skip. Values can also be typed in the chat, comma-separated. */
 function InputRequestForm({ fields, open, busy, onSend }: { fields: InputField[]; open: boolean; busy: boolean; onSend: (values: Record<string, string> | null) => void }) {
   const [v, setV] = useState<Record<string, string>>({});
-  if (!open) return <p className="mt-1 text-[11px] text-slate-400">Answered.</p>;
+  if (!open) return <p className="mt-1 text-[11px] text-muted">Answered.</p>;
   return (
-    <form className="mt-2 space-y-2 rounded-md border border-line bg-ink/60 p-2" onSubmit={(e) => { e.preventDefault(); onSend(v); }}>
+    <form className="mt-2 space-y-2 rounded-md border border-line bg-sunken p-2" onSubmit={(e) => { e.preventDefault(); onSend(v); }}>
       {fields.map((f) => (
-        <label key={f.key} className="block text-[11px] text-slate-300">{f.label}{f.required && <span className="text-red-300"> *</span>}
+        <label key={f.key} className="block text-[11px] text-fg-2">{f.label}{f.required && <span className="text-red-700"> *</span>}
           {f.type === "select" && f.options?.length ? (
             <select className="input mt-0.5" value={v[f.key] ?? ""} onChange={(e) => setV({ ...v, [f.key]: e.target.value })}><option value="">Choose…</option>{f.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
           ) : f.type === "textarea" ? (
@@ -159,7 +159,7 @@ function InputRequestForm({ fields, open, busy, onSend }: { fields: InputField[]
       ))}
       <div className="flex gap-2">
         <button className="btn-primary flex-1" disabled={busy || !Object.values(v).some((x) => x.trim())}>Fill these</button>
-        <button type="button" className="btn border border-line px-3 text-slate-300 hover:text-white" disabled={busy} onClick={() => onSend(null)}>Skip</button>
+        <button type="button" className="btn border border-line px-3 text-fg-2 hover:text-fg" disabled={busy} onClick={() => onSend(null)}>Skip</button>
       </div>
     </form>
   );
@@ -231,18 +231,18 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
   const stop = (mid: number) => { if (session) void api(`/sessions/${session.id}/messages/${mid}/cancel`, { method: "POST" }).catch(() => {}); };
 
   return (
-    <section className="relative flex min-h-0 flex-1 flex-col border-r border-line bg-panel/40"
+    <section className="relative flex min-h-0 flex-1 flex-col border-r border-line bg-sunken/60"
       onDragOver={(e) => { if (session && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false); }}
       onDrop={(e) => { if (!session) return; e.preventDefault(); setDrag(false); addFiles(Array.from(e.dataTransfer.files)); }}>
-      {drag && <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-brand bg-ink/80 text-sm text-blue-200">Drop images to attach (PNG, JPG, WEBP)</div>}
-      <div className="pane-title"><span>1 · AI Orchestrator &amp; Intake</span>{session && <button className="normal-case tracking-normal text-blue-400 hover:text-blue-300" onClick={onNew}>+ New session</button>}</div>
+      {drag && <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-brand bg-ink/80 text-sm text-blue-700">Drop images to attach (PNG, JPG, WEBP)</div>}
+      <div className="pane-title"><span className="flex items-center gap-2"><span className="step">1</span>AI orchestrator &amp; intake</span>{session && <button className="normal-case tracking-normal text-blue-600 hover:text-blue-700" onClick={onNew}>+ New session</button>}</div>
       {!session ? (
         <form className="space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); run(() => api<TestSession>("/sessions", { body: { url } })); }}>
           <label className="label" htmlFor="target">Target URL</label>
           <input id="target" className="input font-mono" placeholder="https://staging.example.com" value={url} onChange={(e) => setUrl(e.target.value)} required />
-          <p className="text-xs text-slate-500">Only test sites you own or have written permission to test. I will load the page once and ask a few questions before anything runs.</p>
-          {err && <p role="alert" className="text-sm text-red-300">{err}</p>}
+          <p className="text-xs text-subtle">Only test sites you own or have written permission to test. I will load the page once and ask a few questions before anything runs.</p>
+          {err && <p role="alert" className="text-sm text-red-700">{err}</p>}
           <button className="btn-primary w-full" disabled={busy}>{busy ? "Checking the site…" : "Start intake"}</button>
         </form>
       ) : (<>
@@ -253,8 +253,8 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
             const status = m.body.pending ? lr?.status ?? m.body.status : undefined, since = m.body.timing ? Date.parse(m.body.timing.receivedAt) : undefined;
             return (
               <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-                <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-slate-400" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-panel text-slate-200"}`}>
-                  {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-300" : "text-blue-300"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
+                <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-muted" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-sunken text-fg"}`}>
+                  {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-700" : "text-blue-700"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
                   {m.body.hint && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-100/80">Hint for the AI</div>}
                   {m.body.attachments?.length ? <Thumbs sid={session.id} items={m.body.attachments} /> : null}
                   {streamed && <p className="whitespace-pre-wrap">{streamed}{m.body.pending && <span className="ml-0.5 inline-block h-3 w-1.5 animate-pulse bg-blue-300 align-middle" />}</p>}
@@ -262,14 +262,14 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
                     <div className="mt-1 flex items-center gap-2 text-xs text-blue-200/90" role="status" aria-live="polite">
                       <span className="h-2 w-2 animate-ping rounded-full bg-blue-300" />
                       <span>{status ?? "Working…"}</span>
-                      {since !== undefined && <span className="font-mono text-slate-400">{clock(now - since)}</span>}
-                      <button className="ml-auto rounded-sm border border-line px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-red-400 hover:text-red-300" onClick={() => stop(m.id)}>Stop</button>
+                      {since !== undefined && <span className="font-mono text-muted">{clock(now - since)}</span>}
+                      <button className="ml-auto rounded-sm border border-line px-1.5 py-0.5 text-[10px] text-fg-2 hover:border-red-400 hover:text-red-700" onClick={() => stop(m.id)}>Stop</button>
                     </div>
                   )}
-                  {m.body.cancelled && <p className="mt-1 text-xs text-slate-400">{m.body.superseded ? "Stopped: you sent a new message, answered below." : "Stopped."}</p>}
-                  {m.body.error && <p className="mt-1 text-xs text-red-300">{m.body.error}</p>}
+                  {m.body.cancelled && <p className="mt-1 text-xs text-muted">{m.body.superseded ? "Stopped: you sent a new message, answered below." : "Stopped."}</p>}
+                  {m.body.error && <p className="mt-1 text-xs text-red-700">{m.body.error}</p>}
                   {m.body.timing && !m.body.pending && <ReplyTimingLine t={m.body.timing} />}
-                  {m.body.newSession && <button className="mt-1.5 text-xs text-blue-300 hover:text-blue-200" onClick={() => void api<TestSession>(`/sessions/${m.body.newSession}`).then(onSession)}>Open the new run →</button>}
+                  {m.body.newSession && <button className="mt-1.5 text-xs text-blue-700 hover:text-blue-700" onClick={() => void api<TestSession>(`/sessions/${m.body.newSession}`).then(onSession)}>Open the new run →</button>}
                   {m.body.inputRequest && <InputRequestForm fields={m.body.inputRequest.fields} open={!m.body.answered && running} busy={busy} onSend={sendInputs} />}
                   {m === lastAsk && session.state === "clarifying" && pending.length > 0 && (
                     <QuestionForm key={pending.map((q) => q.id).join()} questions={pending} busy={busy} onSubmit={(a) => run(() => api<TestSession>(`/sessions/${session.id}/answers`, { body: { answers: a } }))} />
@@ -291,17 +291,17 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           {session.state === "ready" && <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/sessions/${session.id}/start`, { method: "POST" }))}>Start run</button>}
           {session.state === "failed" && session.latestRun && ["failed", "interrupted"].includes(session.latestRun.state) && (
             <div className="space-y-1.5">
-              <p className="text-xs text-slate-400">The run {session.latestRun.state === "interrupted" ? "was interrupted" : "failed"}{session.latestRun.error ? `: ${session.latestRun.error}` : "."}{session.latestRun.attempt > 1 ? ` (${session.latestRun.attempt} attempts)` : ""}</p>
+              <p className="text-xs text-muted">The run {session.latestRun.state === "interrupted" ? "was interrupted" : "failed"}{session.latestRun.error ? `: ${session.latestRun.error}` : "."}{session.latestRun.attempt > 1 ? ` (${session.latestRun.attempt} attempts)` : ""}</p>
               <button className="btn-primary w-full" disabled={busy} onClick={() => run(() => api<TestSession>(`/runs/${session.latestRun!.id}/retry`, { method: "POST" }))}>Retry run</button>
             </div>
           )}
-          {err && <p role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 px-3 py-2 text-sm text-red-300">{err}</p>}
+          {err && <p role="alert" className="rounded-sm border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{err}</p>}
           <div ref={end} />
         </div>
         <form className={`border-t p-3 ${stuck || openInputs ? "border-amber-400/60 bg-amber-500/5" : "border-line"}`} onSubmit={(e) => { e.preventDefault(); void send(); }}>
-          {running && live.ai && <p className="mb-1.5 flex items-center gap-1.5 text-[11px] text-violet-300" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI is thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></p>}
+          {running && live.ai && <p className="mb-1.5 flex items-center gap-1.5 text-[11px] text-violet-700" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI is thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></p>}
           {openInputs && <p className="mb-1.5 text-[11px] text-amber-200">The AI is waiting for form values: use the form above, or type them separated by commas in this order: {openInputs.body.inputRequest!.fields.map((f) => f.label).join(", ")}. Type “skip” to let it choose.</p>}
-          {running && !openInputs && <p className="mb-1.5 text-[11px] text-slate-400">{stuck ? "The AI is waiting for your answer." : "AI confused or slow? Tell it what to do. It stops its current task and does yours next."}</p>}
+          {running && !openInputs && <p className="mb-1.5 text-[11px] text-muted">{stuck ? "The AI is waiting for your answer." : "AI confused or slow? Tell it what to do. It stops its current task and does yours next."}</p>}
           {files.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {files.map((f) => (
@@ -309,16 +309,16 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
                   <button type="button" title="Replace this image" onClick={() => { replaceKey.current = f.key; picker.current?.click(); }} className="block">
                     <img src={f.preview} alt={f.name} className={`h-14 w-14 rounded-sm border object-cover ${f.state === "error" ? "border-red-400 opacity-50" : "border-line"} ${f.state === "ready" ? "" : "opacity-70"}`} />
                   </button>
-                  {(f.state === "preparing" || f.state === "uploading") && <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-ink/50 text-[9px] text-slate-200">{f.state === "preparing" ? "preparing…" : "uploading…"}</span>}
-                  <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.key)} className="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-slate-700 text-[11px] leading-5 text-white hover:bg-crimson">×</button>
-                  {f.error && <p className="mt-0.5 max-w-28 text-[9px] leading-tight text-red-300">{f.error}</p>}
+                  {(f.state === "preparing" || f.state === "uploading") && <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-ink/50 text-[9px] text-fg">{f.state === "preparing" ? "preparing…" : "uploading…"}</span>}
+                  <button type="button" aria-label={`Remove ${f.name}`} onClick={() => remove(f.key)} className="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-slate-100 text-[11px] leading-5 text-white hover:bg-crimson">×</button>
+                  {f.error && <p className="mt-0.5 max-w-28 text-[9px] leading-tight text-red-700">{f.error}</p>}
                 </div>
               ))}
             </div>
           )}
           <div className="flex gap-2">
             <input ref={picker} type="file" accept={ACCEPT.join(",")} multiple className="hidden" onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-            <button type="button" className="btn shrink-0 border border-line px-2 text-slate-300 hover:text-white" aria-label="Attach images" title="Attach images (PNG, JPG, WEBP), or drop or paste them here" disabled={files.length >= MAX_FILES} onClick={() => { replaceKey.current = undefined; picker.current?.click(); }}>📎</button>
+            <button type="button" className="btn shrink-0 border border-line px-2 text-fg-2 hover:text-fg" aria-label="Attach images" title="Attach images (PNG, JPG, WEBP), or drop or paste them here" disabled={files.length >= MAX_FILES} onClick={() => { replaceKey.current = undefined; picker.current?.click(); }}>📎</button>
             <input ref={input} className="input" aria-label={running ? "Hint for the AI agent" : "Message"} placeholder={openInputs ? openInputs.body.inputRequest!.fields.map((f) => f.label).join(", ") : running ? "Tell the AI what to do, e.g. open a product and add it to the cart…" : "Message the AI, or paste a screenshot…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} onFocus={warm}
               onPaste={(e) => { const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/")); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }} />
             <button className="btn-primary" disabled={!canSend} aria-label={running ? "Send hint" : "Send"} title={uploading ? "Waiting for the images to upload" : undefined}>→</button>

@@ -22,5 +22,6 @@ __pycache__/
 # web app
 uploads-web/
 apps/web/.next/
+apps/web/.next-ui/
 apps/web/out/
 *.tsbuildinfo

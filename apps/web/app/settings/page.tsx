@@ -5,14 +5,14 @@ import { PasswordGate, TopBar, useMe } from "@/components/shell";
 
 function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   return (
-    <section className="card p-5">
-      <h2 className="font-semibold text-slate-100">{title}</h2>
-      <p className="mb-4 mt-0.5 text-sm text-slate-400">{desc}</p>
+    <section className="card p-6">
+      <h2 className="text-lg font-medium">{title}</h2>
+      <p className="mb-4 mt-0.5 text-sm text-muted">{desc}</p>
       {children}
     </section>
   );
 }
-const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-2 text-sm text-red-300">{m}</p> : null);
+const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-2 text-sm text-red-700">{m}</p> : null);
 
 function Vault() {
   const [items, setItems] = useState<VaultItem[]>([]); const [f, setF] = useState({ name: "", kind: "other", value: "" }); const [err, setErr] = useState("");
@@ -23,10 +23,10 @@ function Vault() {
   return (
     <Section title="Test credentials & test data" desc="Name any value the tests need (address.pincode, phone.number, promo.code, admin.password). The AI agent can type each one by its name as {{name}} on any run in this workspace; it sees the names, never the values. Stored with AES-256-GCM; only a masked hint is shown again. Use test values only.">
       <table className="mb-4 w-full text-sm">
-        <thead className="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th className="py-1">Name</th><th>Kind</th><th>Hint</th><th /></tr></thead>
+        <thead className="text-left text-xs uppercase tracking-wide text-subtle"><tr><th className="py-1">Name</th><th>Kind</th><th>Hint</th><th /></tr></thead>
         <tbody>
-          {items.map((v) => <tr key={v.id} className="border-t border-line/60"><td className="py-1.5 font-mono text-xs">{v.name} <span className="text-slate-500">→ {`{{${v.name}}}`}</span></td><td className="text-slate-400">{v.kind}</td><td className="font-mono text-xs text-slate-400">{v.hint}</td><td className="text-right"><button className="text-xs text-red-300 hover:text-red-200" onClick={() => del(v.id)}>Delete</button></td></tr>)}
-          {!items.length && <tr><td colSpan={4} className="py-3 text-slate-500">Nothing stored yet.</td></tr>}
+          {items.map((v) => <tr key={v.id} className="border-t border-line"><td className="py-1.5 font-mono text-xs">{v.name} <span className="text-subtle">→ {`{{${v.name}}}`}</span></td><td className="text-muted">{v.kind}</td><td className="font-mono text-xs text-muted">{v.hint}</td><td className="text-right"><button className="text-xs text-red-700 hover:text-red-700" onClick={() => del(v.id)}>Delete</button></td></tr>)}
+          {!items.length && <tr><td colSpan={4} className="py-3 text-subtle">Nothing stored yet.</td></tr>}
         </tbody>
       </table>
       <form onSubmit={add} className="grid grid-cols-[1fr_130px_1fr_auto] gap-2">
@@ -54,17 +54,17 @@ function Members({ myRole, myId }: { myRole: Role; myId: string }) {
   return (
     <Section title="Members & roles" desc="Owners manage everything, admins manage members and settings, members run tests. Invite with a temporary password or as SSO-only.">
       <table className="mb-4 w-full text-sm">
-        <thead className="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th className="py-1">Person</th><th>Sign-in</th><th>Role</th><th /></tr></thead>
+        <thead className="text-left text-xs uppercase tracking-wide text-subtle"><tr><th className="py-1">Person</th><th>Sign-in</th><th>Role</th><th /></tr></thead>
         <tbody>
           {rows.map((m) => (
-            <tr key={m.id} className="border-t border-line/60">
-              <td className="py-1.5"><div className="text-slate-200">{m.name}</div><div className="text-xs text-slate-500">{m.email}</div></td>
-              <td className="text-xs text-slate-400">{[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</td>
+            <tr key={m.id} className="border-t border-line">
+              <td className="py-1.5"><div className="text-fg">{m.name}</div><div className="text-xs text-subtle">{m.email}</div></td>
+              <td className="text-xs text-muted">{[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</td>
               <td>{admin && m.id !== myId ? (
-                <select className="rounded-sm border border-line bg-ink px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
+                <select className="rounded-sm border border-line bg-sunken px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
                   {(["owner", "admin", "member"] as Role[]).map((r) => <option key={r}>{r}</option>)}
-                </select>) : <span className="text-slate-300">{m.role}{m.id === myId ? " (you)" : ""}</span>}</td>
-              <td className="text-right">{admin && m.id !== myId && <button className="text-xs text-red-300 hover:text-red-200" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}</td>
+                </select>) : <span className="text-fg-2">{m.role}{m.id === myId ? " (you)" : ""}</span>}</td>
+              <td className="text-right">{admin && m.id !== myId && <button className="text-xs text-red-700 hover:text-red-700" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}</td>
             </tr>
           ))}
         </tbody>
@@ -99,7 +99,7 @@ function Account({ sso }: { sso: boolean }) {
         <input className="input" type="password" autoComplete="new-password" placeholder="new password (10+ chars)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required minLength={10} />
         <button className="btn-ghost">Change</button>
       </form>
-      {msg && <p className="mt-2 text-sm text-emerald-300">{msg}</p>}<Err m={err} />
+      {msg && <p className="mt-2 text-sm text-emerald-700">{msg}</p>}<Err m={err} />
     </Section>
   );
 }
@@ -112,9 +112,9 @@ function BrowserProfile({ canEdit }: { canEdit: boolean }) {
     <Section title="Browser / viewport profile" desc="The viewport every run in this workspace uses. Admins can change it.">
       <div className="flex flex-wrap gap-2">
         {data?.profiles.map((p) => (
-          <label key={p.name} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${data.profile === p.name ? "border-brand bg-brand/10 text-slate-100" : "border-line text-slate-400"}`}>
+          <label key={p.name} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${data.profile === p.name ? "border-brand bg-brand/10 text-fg" : "border-line text-muted"}`}>
             <input type="radio" name="profile" checked={data.profile === p.name} disabled={!canEdit} onChange={() => pick(p.name)} />
-            <span className="capitalize">{p.name}</span><span className="font-mono text-xs text-slate-500">{p.width}×{p.height}</span>
+            <span className="capitalize">{p.name}</span><span className="font-mono text-xs text-fg-2">{p.width}×{p.height}</span>
           </label>
         ))}
       </div>
@@ -136,17 +136,17 @@ function AllowedSites({ canEdit }: { canEdit: boolean }) {
       <ul className="mb-3 divide-y divide-line/60 rounded-md border border-line">
         {rows?.map((d) => (
           <li key={d.host} className="flex items-center gap-3 px-3 py-2 text-sm">
-            <span className="font-mono text-slate-200">{d.host}</span>
-            <span className="text-xs text-slate-500">confirmed {d.confirmed_by_email ? `by ${d.confirmed_by_email} ` : ""}on {new Date(d.confirmed_at).toLocaleDateString()}{d.source === "backfill" ? " (from an earlier session)" : d.source === "intake" ? " (in a session)" : ""}</span>
-            {canEdit && <button className="ml-auto text-xs text-slate-400 hover:text-red-300" onClick={() => del(d.host)}>Remove</button>}
+            <span className="font-mono text-fg">{d.host}</span>
+            <span className="text-xs text-subtle">confirmed {d.confirmed_by_email ? `by ${d.confirmed_by_email} ` : ""}on {new Date(d.confirmed_at).toLocaleDateString()}{d.source === "backfill" ? " (from an earlier session)" : d.source === "intake" ? " (in a session)" : ""}</span>
+            {canEdit && <button className="ml-auto text-xs text-muted hover:text-red-700" onClick={() => del(d.host)}>Remove</button>}
           </li>
         ))}
-        {rows && !rows.length && <li className="px-3 py-3 text-sm text-slate-500">No sites yet. The first owner or admin to confirm a site in a session adds it here.</li>}
+        {rows && !rows.length && <li className="px-3 py-3 text-sm text-subtle">No sites yet. The first owner or admin to confirm a site in a session adds it here.</li>}
       </ul>
       {canEdit && (
         <form onSubmit={add} className="space-y-2">
           <div className="flex gap-2"><input className="input" placeholder="shop.example.com" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Site host name" /><button className="btn-primary shrink-0" disabled={!host.trim() || !ok}>Add site</button></div>
-          <label className="flex items-center gap-2 text-xs text-slate-400"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I own this site or have the owner's written permission to test it.</label>
+          <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I own this site or have the owner's written permission to test it.</label>
         </form>
       )}
       <Err m={err} />
@@ -176,8 +176,8 @@ function Jira({ canEdit }: { canEdit: boolean }) {
         <input className="input" placeholder="test environment name for reports (e.g. Production (beta), Staging)" value={f.environmentName} disabled={!canEdit} onChange={(e) => setF({ ...f, environmentName: e.target.value })} />
         {canEdit && <div className="col-span-2 flex gap-2"><button className="btn-primary">Save</button><button type="button" className="btn-ghost" disabled={!v?.configured} onClick={testIt}>Test connection</button></div>}
       </form>
-      {msg && <p className="mt-2 text-sm text-emerald-300">{msg}</p>}<Err m={err} />
-      <p className="mt-3 text-xs text-slate-500">No Jira yet? Run the mock: <code className="font-mono">npx tsx orchestrator/src/cli.ts mock-jira --port 8090</code> and use http://127.0.0.1:8090, qa-bot@example.test, token mock-jira-token, project QA (needs QA_ALLOW_PRIVATE=1 on the API).</p>
+      {msg && <p className="mt-2 text-sm text-emerald-700">{msg}</p>}<Err m={err} />
+      <p className="mt-3 text-xs text-subtle">No Jira yet? Run the mock: <code className="font-mono">npx tsx orchestrator/src/cli.ts mock-jira --port 8090</code> and use http://127.0.0.1:8090, qa-bot@example.test, token mock-jira-token, project QA (needs QA_ALLOW_PRIVATE=1 on the API).</p>
     </Section>
   );
 }
@@ -199,9 +199,9 @@ export default function Settings() {
     <PasswordGate me={me}>
       <div className="flex h-screen flex-col">
         <TopBar me={me} />
-        <main className="min-h-0 flex-1 overflow-y-auto p-6">
+        <main className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[1180px] px-6 py-10">
           <div className="mx-auto max-w-4xl space-y-5">
-            <h1 className="text-lg font-semibold text-slate-100">Settings &amp; vault</h1>
+            <h1 className="display text-4xl">Settings &amp; vault</h1>
             <Vault />
             {me && <Members myRole={me.user.role} myId={me.user.id} />}
             {me && <AllowedSites canEdit={me.user.role !== "member"} />}
@@ -210,7 +210,7 @@ export default function Settings() {
             {me && <Account sso={me.user.sso} />}
             <NewWorkspace />
           </div>
-        </main>
+        </div></main>
       </div>
     </PasswordGate>
   );

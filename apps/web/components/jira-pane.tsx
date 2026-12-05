@@ -59,22 +59,22 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="pane-title"><span>3B · Bug Report (PDF / Jira)</span>
+      <div className="pane-title"><span className="flex items-center gap-2"><span className="step">3B</span>Bug report (PDF / Jira)</span>
         {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white">{live.defects.length} defects</span>}
       </div>
       {!session || (!done && !live.defects.length) ? (
-        <p className="p-4 text-sm text-slate-500">When a defect is detected, a draft appears here with summary, steps to reproduce, expected vs actual, the annotated screenshot and the HAR. You review and edit it before anything is sent.</p>
+        <p className="p-4 text-sm text-subtle">When a defect is detected, a draft appears here with summary, steps to reproduce, expected vs actual, the annotated screenshot and the HAR. You review and edit it before anything is sent.</p>
       ) : !done ? (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
-          <p className="text-xs text-slate-500">Drafts are written when the run finishes.</p>
-          {live.defects.map((d) => <div key={d.id} className="rounded-sm border border-line bg-ink/60 p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
+          <p className="text-xs text-subtle">Drafts are written when the run finishes.</p>
+          {live.defects.map((d) => <div key={d.id} className="rounded-sm border border-line bg-sunken p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
         </div>
       ) : !drafts.length ? (
-        <p className="p-4 text-sm text-slate-500">No defects in this run, so there is nothing to report.</p>
+        <p className="p-4 text-sm text-subtle">No defects in this run, so there is nothing to report.</p>
       ) : (<>
         <div className="flex gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
           {drafts.map((d) => (
-            <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>
+            <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>
               {d.defect_id}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
             </button>
           ))}
@@ -83,7 +83,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-xs">
             {cur.status === "exported" ? (
               <div className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 p-2 text-emerald-200">Exported as <a className="font-mono underline" href={cur.jira_url ?? "#"} target="_blank" rel="noreferrer">{cur.jira_key}</a>{cur.error ? ` — ${cur.error}` : ""}</div>
-            ) : cur.status === "failed" && cur.error && <div role="alert" className="rounded-sm border border-crimson/40 bg-crimson/10 p-2 text-red-300">Last push failed: {cur.error}</div>}
+            ) : cur.status === "failed" && cur.error && <div role="alert" className="rounded-sm border border-red-200 bg-red-50 p-2 text-red-700">Last push failed: {cur.error}</div>}
             <label className="label" htmlFor="jsum">Summary</label>
             <input id="jsum" className="input" value={edit.summary ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, summary: e.target.value })} maxLength={250} />
             <div className="grid grid-cols-2 gap-2">
@@ -95,7 +95,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
             <div className="flex items-center gap-2">
               <span className="label mb-0">Report</span>
               <div className="ml-auto flex gap-1">
-                {(["preview", "edit"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={`rounded-sm px-2 py-0.5 text-[11px] ${mode === m ? "bg-brand text-white" : "text-slate-400 hover:bg-panel"}`}>{m === "preview" ? "Preview" : "Edit text"}</button>)}
+                {(["preview", "edit"] as const).map((m) => <button key={m} onClick={() => setMode(m)} className={`rounded-sm px-2 py-0.5 text-[11px] ${mode === m ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>{m === "preview" ? "Preview" : "Edit text"}</button>)}
               </div>
             </div>
             {mode === "edit"
@@ -104,23 +104,23 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
             <div className="label">Attachments</div>
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_png} disabled={cur.status === "exported" || !(defect?.screenshot || defect?.consoleShot || defect?.networkShot)} onChange={(e) => setEdit({ ...edit, attach_png: e.target.checked })} />Screenshots: failure (annotated), Console view, Network view</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!edit.attach_har} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, attach_har: e.target.checked })} />HAR and console log (the minute around the defect)</label>
-            {defect && <p className="truncate font-mono text-[11px] text-slate-500">{shortUrl(defect.url)}</p>}
+            {defect && <p className="truncate font-mono text-[11px] text-subtle">{shortUrl(defect.url)}</p>}
           </div>
         )}
         <div className="space-y-1 border-t border-line p-3">
-          {msg && <p className={`text-xs ${/^(Created|Saved|Root cause)/.test(msg) ? "text-emerald-300" : "text-red-300"}`}>{msg}</p>}
-          {cur?.pdf_at && <p className="text-[11px] text-slate-500">Saved as PDF {new Date(cur.pdf_at).toLocaleString()}</p>}
+          {msg && <p className={`text-xs ${/^(Created|Saved|Root cause)/.test(msg) ? "text-emerald-700" : "text-red-700"}`}>{msg}</p>}
+          {cur?.pdf_at && <p className="text-[11px] text-subtle">Saved as PDF {new Date(cur.pdf_at).toLocaleString()}</p>}
           <div className="flex gap-2">
             {cur && cur.status !== "exported" && <button className="btn-ghost" disabled={busy} title="Rewrite sections 7-8 with the AI model" onClick={analyse}>Analyse with AI</button>}
             {dirty && <button className="btn-ghost" disabled={busy} onClick={() => save().then(() => setMsg("Saved")).catch((e) => setMsg(e.message))}>Save draft</button>}
             <button className="btn-primary flex-1" disabled={busy || !session} onClick={downloadRunPdf}>{busy ? "Working…" : "Download full report (PDF)"}</button>
           </div>
           <div className="flex items-center gap-2 text-[11px]">
-            {cur && <button className="text-slate-400 underline hover:text-slate-200" disabled={busy} onClick={downloadPdf}>Only this defect (PDF)</button>}
+            {cur && <button className="text-muted underline hover:text-fg" disabled={busy} onClick={downloadPdf}>Only this defect (PDF)</button>}
             <span className="ml-auto" />
             {jira?.configured
-              ? <button className="text-slate-400 underline hover:text-slate-200 disabled:opacity-50" disabled={busy || !cur || cur.status === "exported"} onClick={push}>{cur?.status === "exported" ? `In Jira as ${cur.jira_key}` : `Push to Jira${jira?.projectKey ? ` (${jira.projectKey})` : ""}`}</button>
-              : <Link className="text-slate-500 underline" href="/settings">Jira not set up</Link>}
+              ? <button className="text-muted underline hover:text-fg disabled:opacity-50" disabled={busy || !cur || cur.status === "exported"} onClick={push}>{cur?.status === "exported" ? `In Jira as ${cur.jira_key}` : `Push to Jira${jira?.projectKey ? ` (${jira.projectKey})` : ""}`}</button>
+              : <Link className="text-subtle underline" href="/settings">Jira not set up</Link>}
           </div>
         </div>
       </>)}
@@ -140,14 +140,14 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
   const flush = () => {
     if (!list) return;
     const L = list.ordered ? "ol" : "ul";
-    out.push(<L key={out.length} className={`${list.ordered ? "list-decimal" : "list-disc"} space-y-0.5 pl-5 text-slate-200`}>{list.items.map((it, i) => {
+    out.push(<L key={out.length} className={`${list.ordered ? "list-decimal" : "list-disc"} space-y-0.5 pl-5 text-fg`}>{list.items.map((it, i) => {
       const m = /^([A-Z][^:]{1,70}):\s(.*)$/.exec(it);
-      return <li key={i}>{m ? <><span className="text-slate-400">{m[1]}:</span> {m[2]}</> : it}</li>;
+      return <li key={i}>{m ? <><span className="text-muted">{m[1]}:</span> {m[2]}</> : it}</li>;
     })}</L>);
     list = undefined;
   };
   for (const line of lines) {
-    if (/^```/.test(line)) { if (code) { out.push(<pre key={out.length} className="overflow-x-auto whitespace-pre-wrap break-all rounded-sm bg-ink p-2 font-mono text-[11px] text-slate-300">{code.join("\n")}</pre>); code = undefined; } else { flush(); code = []; } continue; }
+    if (/^```/.test(line)) { if (code) { out.push(<pre key={out.length} className="overflow-x-auto whitespace-pre-wrap break-all rounded-sm bg-sunken p-2 font-mono text-[11px] text-fg-2">{code.join("\n")}</pre>); code = undefined; } else { flush(); code = []; } continue; }
     if (code) { code.push(line); continue; }
     const ol = /^\d+\.\s+(.*)$/.exec(line), ul = /^[-•]\s+(.*)$/.exec(line);
     if (ol || ul) { if (!list || list.ordered !== !!ol) { flush(); list = { ordered: !!ol, items: [] }; } list.items.push((ol ?? ul)![1]); continue; }
@@ -155,18 +155,18 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
     if (/^#\s/.test(line) || /^Issue ID:/.test(line)) continue; // shown in the header
     const h2 = /^##\s+(.*)$/.exec(line), h3 = /^###\s+(.*)$/.exec(line);
     if (h2) {
-      out.push(<div key={out.length} className="mt-3 border-t border-line/60 pt-2 font-semibold text-slate-100">{h2[1]}</div>);
-      if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded-sm border border-line object-cover object-top" /><span className="text-[10px] text-slate-500">{im.label}</span></a>)}</div>);
-    } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{h3[1]}</div>);
-    else if (line.trim()) out.push(<p key={out.length} className="text-slate-200">{line}</p>);
+      out.push(<div key={out.length} className="mt-3 border-t border-line pt-2 font-semibold text-fg">{h2[1]}</div>);
+      if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded-sm border border-line object-cover object-top" /><span className="text-[10px] text-subtle">{im.label}</span></a>)}</div>);
+    } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{h3[1]}</div>);
+    else if (line.trim()) out.push(<p key={out.length} className="text-fg">{line}</p>);
   }
   flush();
   const high = /highest|high/i.test(priority);
   return (
     <div className="space-y-1 rounded-lg border border-line bg-ink/70 p-3 text-xs leading-relaxed">
       <div className="flex items-start gap-2">
-        <div><div className="text-sm font-semibold text-slate-100">QA Issue Report</div>{issueId && <div className="text-[11px] text-slate-400">Issue ID: {issueId}</div>}</div>
-        <span className={`badge ml-auto ${high ? "bg-crimson/20 text-red-300" : "bg-amber-500/20 text-amber-300"}`}>{priority}</span>
+        <div><div className="text-sm font-semibold text-fg">QA Issue Report</div>{issueId && <div className="text-[11px] text-muted">Issue ID: {issueId}</div>}</div>
+        <span className={`badge ml-auto ${high ? "bg-red-50 text-red-700" : "bg-amber-100 text-amber-700"}`}>{priority}</span>
       </div>
       {out}
     </div>

@@ -48,5 +48,5 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
 const mergeNet = (a: NetEntry[], b: NetEntry[]) => { const m = new Map(a.map((x) => [x.id, x])); for (const x of b) m.set(x.id, x); return [...m.values()].sort((x, y) => x.id - y.id).slice(-2000); };
 const mergeDefects = (a: Defect[], b: Defect[]) => { const m = new Map(a.map((x) => [x.id, x])); for (const x of b) m.set(x.id, x); return [...m.values()]; };
 
-export const statusClass = (s: number) => s >= 500 ? "bg-crimson text-white" : s >= 400 ? "bg-amber-500/20 text-amber-300" : s === 0 ? "bg-red-900/40 text-red-300" : s >= 300 ? "bg-slate-600/40 text-slate-300" : "bg-emerald-500/15 text-emerald-300";
+export const statusClass = (s: number) => s >= 500 ? "bg-crimson text-white" : s >= 400 ? "bg-amber-100 text-amber-700" : s === 0 ? "bg-red-50 text-red-700" : s >= 300 ? "bg-slate-100 text-fg-2" : "bg-emerald-50 text-emerald-700";
 export const shortUrl = (u: string) => { try { const x = new URL(u); return x.pathname + x.search; } catch { return u; } };
