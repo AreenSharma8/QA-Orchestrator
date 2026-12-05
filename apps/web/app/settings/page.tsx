@@ -1,38 +1,49 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { api, type Member, type Role, type VaultItem } from "@/lib/api";
+import { useState } from "react";
+import Link from "next/link";
+import { api, type Member, type Me, type Role, type VaultItem } from "@/lib/api";
 import { PasswordGate, TopBar, useMe } from "@/components/shell";
+import { Boundary, EmptyState, Load, useResource } from "@/components/states";
 
-function Section({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+/**
+ * Settings: every section loads on its own and always shows one clear state: a skeleton while loading, its content,
+ * an empty state with the next step, or the error in place with a retry. A failing section never hides the others.
+ */
+const SECTIONS: [string, string][] = [["vault", "Test data"], ["members", "Members"], ["sites", "Allowed sites"], ["browser", "Browser"], ["monitoring", "Monitoring"], ["jira", "Jira"], ["account", "Account"], ["workspaces", "Workspaces"]];
+
+function Section({ id, title, desc, children }: { id: string; title: string; desc: string; children: React.ReactNode }) {
   return (
-    <section className="card p-6">
-      <h2 className="text-lg font-medium">{title}</h2>
-      <p className="mb-4 mt-0.5 text-sm text-muted">{desc}</p>
-      {children}
+    <section id={id} className="card scroll-mt-32 p-5 sm:p-6">
+      <h2 className="text-lg">{title}</h2>
+      <p className="mb-5 mt-1 text-sm text-muted">{desc}</p>
+      <Boundary what={title.toLowerCase()} compact>{children}</Boundary>
     </section>
   );
 }
-const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-2 text-sm text-red-700">{m}</p> : null);
+const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-3 rounded-[10px] border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{m}</p> : null);
+const Ok = ({ m }: { m: string }) => (m ? <p role="status" className="mt-3 text-sm text-emerald-700">{m}</p> : null);
+const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-subtle";
 
 function Vault() {
-  const [items, setItems] = useState<VaultItem[]>([]); const [f, setF] = useState({ name: "", kind: "other", value: "" }); const [err, setErr] = useState("");
-  const load = useCallback(() => api<VaultItem[]>("/vault").then(setItems).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); }, [load]);
-  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { await api("/vault", { body: f }); setF({ ...f, name: "", value: "" }); load(); } catch (x) { setErr((x as Error).message); } }
-  async function del(id: string) { if (!confirm("Delete this secret? Runs that use it will lose the value.")) return; try { await api(`/vault/${id}`, { method: "DELETE" }); load(); } catch (x) { setErr((x as Error).message); } }
+  const r = useResource<VaultItem[]>("/vault");
+  const [f, setF] = useState({ name: "", kind: "other", value: "" }); const [err, setErr] = useState("");
+  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { await api("/vault", { body: f }); setF({ ...f, name: "", value: "" }); r.reload(); } catch (x) { setErr((x as Error).message); } }
+  async function del(id: string) { if (!confirm("Delete this secret? Runs that use it will lose the value.")) return; try { await api(`/vault/${id}`, { method: "DELETE" }); r.reload(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section title="Test credentials & test data" desc="Name any value the tests need (address.pincode, phone.number, promo.code, admin.password). The AI agent can type each one by its name as {{name}} on any run in this workspace; it sees the names, never the values. Stored with AES-256-GCM; only a masked hint is shown again. Use test values only.">
-      <table className="mb-4 w-full text-sm">
-        <thead className="text-left text-xs uppercase tracking-wide text-subtle"><tr><th className="py-1">Name</th><th>Kind</th><th>Hint</th><th /></tr></thead>
-        <tbody>
-          {items.map((v) => <tr key={v.id} className="border-t border-line"><td className="py-1.5 font-mono text-xs">{v.name} <span className="text-subtle">→ {`{{${v.name}}}`}</span></td><td className="text-muted">{v.kind}</td><td className="font-mono text-xs text-muted">{v.hint}</td><td className="text-right"><button className="text-xs text-red-700 hover:text-red-700" onClick={() => del(v.id)}>Delete</button></td></tr>)}
-          {!items.length && <tr><td colSpan={4} className="py-3 text-subtle">Nothing stored yet.</td></tr>}
-        </tbody>
-      </table>
-      <form onSubmit={add} className="grid grid-cols-[1fr_130px_1fr_auto] gap-2">
-        <input className="input font-mono" placeholder="name (e.g. address.pincode)" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
-        <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{([["other", "test data"], ["username", "username"], ["password", "password"], ["token", "token / code"]] as const).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-        <input className="input" type={f.kind === "password" || f.kind === "token" ? "password" : "text"} autoComplete="off" placeholder="value" value={f.value} onChange={(e) => setF({ ...f, value: e.target.value })} required />
+    <Section id="vault" title="Test credentials & test data" desc="Name any value the tests need (address.pincode, phone.number, admin.password). The AI agent types each one by its name as {{name}}; it sees names, never values. Stored with AES-256-GCM; only a masked hint is shown again. Use test values only.">
+      <Load r={r} what="the test data" empty={(d) => !d.length && <EmptyState title="Nothing stored yet">Add a test value below, for example <code className="font-mono">shop.password</code>, and use it in a session as <code className="font-mono">{"{{shop.password}}"}</code>.</EmptyState>}>
+        {(items) => (
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full min-w-[520px] text-sm"><thead className="bg-sunken"><tr><th className={th}>Name</th><th className={th}>Kind</th><th className={th}>Hint</th><th /></tr></thead>
+              <tbody>{items.map((v) => <tr key={v.id} className="border-t border-line"><td className="px-3 py-2 font-mono text-xs text-fg">{v.name} <span className="text-subtle">→ {`{{${v.name}}}`}</span></td><td className="px-3 text-muted">{v.kind}</td><td className="px-3 font-mono text-xs text-muted">{v.hint}</td><td className="px-3 text-right"><button className="text-xs font-semibold text-red-700 hover:underline" onClick={() => del(v.id)}>Delete</button></td></tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </Load>
+      <form onSubmit={add} className="mt-4 grid gap-2 sm:grid-cols-[1fr_140px_1fr_auto]">
+        <input className="input font-mono" placeholder="name (e.g. address.pincode)" aria-label="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
+        <select className="input" aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{([["other", "test data"], ["username", "username"], ["password", "password"], ["token", "token / code"]] as const).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        <input className="input" aria-label="Value" type={f.kind === "password" || f.kind === "token" ? "password" : "text"} autoComplete="off" placeholder="value" value={f.value} onChange={(e) => setF({ ...f, value: e.target.value })} required />
         <button className="btn-primary">Save</button>
       </form>
       <Err m={err} />
@@ -40,113 +51,79 @@ function Vault() {
   );
 }
 
-function Members({ myRole, myId }: { myRole: Role; myId: string }) {
-  const [rows, setRows] = useState<Member[]>([]); const [err, setErr] = useState("");
-  const [f, setF] = useState({ email: "", name: "", role: "member" as Role, auth: "password", tempPassword: "" });
-  const load = useCallback(() => api<Member[]>("/members").then(setRows).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); }, [load]);
-  const admin = myRole !== "member";
-  const act = (fn: () => Promise<unknown>) => async () => { setErr(""); try { await fn(); load(); } catch (x) { setErr((x as Error).message); } };
+function Members({ me }: { me: Me }) {
+  const r = useResource<Member[]>("/members");
+  const [f, setF] = useState({ email: "", name: "", role: "member" as Role, auth: "password", tempPassword: "" }); const [err, setErr] = useState("");
+  const admin = me.user.role !== "member", myId = me.user.id;
+  const act = (fn: () => Promise<unknown>) => async () => { setErr(""); try { await fn(); r.reload(); } catch (x) { setErr((x as Error).message); } };
   async function invite(e: React.FormEvent) {
     e.preventDefault(); setErr("");
-    try { await api("/members", { body: { email: f.email, name: f.name, role: f.role, tempPassword: f.auth === "password" ? f.tempPassword : undefined } }); setF({ ...f, email: "", name: "", tempPassword: "" }); load(); } catch (x) { setErr((x as Error).message); }
+    try { await api("/members", { body: { email: f.email, name: f.name, role: f.role, tempPassword: f.auth === "password" ? f.tempPassword : undefined } }); setF({ ...f, email: "", name: "", tempPassword: "" }); r.reload(); } catch (x) { setErr((x as Error).message); }
   }
   return (
-    <Section title="Members & roles" desc="Owners manage everything, admins manage members and settings, members run tests. Invite with a temporary password or as SSO-only.">
-      <table className="mb-4 w-full text-sm">
-        <thead className="text-left text-xs uppercase tracking-wide text-subtle"><tr><th className="py-1">Person</th><th>Sign-in</th><th>Role</th><th /></tr></thead>
-        <tbody>
-          {rows.map((m) => (
-            <tr key={m.id} className="border-t border-line">
-              <td className="py-1.5"><div className="text-fg">{m.name}</div><div className="text-xs text-subtle">{m.email}</div></td>
-              <td className="text-xs text-muted">{[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</td>
-              <td>{admin && m.id !== myId ? (
-                <select className="rounded-sm border border-line bg-sunken px-1.5 py-0.5 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
-                  {(["owner", "admin", "member"] as Role[]).map((r) => <option key={r}>{r}</option>)}
-                </select>) : <span className="text-fg-2">{m.role}{m.id === myId ? " (you)" : ""}</span>}</td>
-              <td className="text-right">{admin && m.id !== myId && <button className="text-xs text-red-700 hover:text-red-700" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {admin && (
-        <form onSubmit={invite} className="space-y-2">
-          <div className="grid grid-cols-[1fr_1fr_120px] gap-2">
-            <input className="input" type="email" placeholder="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required />
-            <input className="input" placeholder="name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-            <select className="input" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}>{(myRole === "owner" ? ["member", "admin", "owner"] : ["member", "admin"]).map((r) => <option key={r}>{r}</option>)}</select>
+    <Section id="members" title="Members & roles" desc="Owners manage everything, admins manage members and settings, members run tests. Invite with a temporary password or as SSO-only.">
+      <Load r={r} what="the members">
+        {(rows) => (
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {rows.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-bold text-brand-deep">{m.name.slice(0, 1).toUpperCase()}</span>
+                <div className="min-w-0 flex-1"><div className="font-semibold text-fg">{m.name}{m.id === myId ? <span className="font-normal text-subtle"> (you)</span> : null}</div><div className="truncate text-xs text-subtle">{m.email} · {[m.has_password && "password", m.sso && "SSO"].filter(Boolean).join(" + ") || "SSO (pending first sign-in)"}</div></div>
+                {admin && m.id !== myId ? (
+                  <select aria-label={`Role of ${m.email}`} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-sm" value={m.role} onChange={(e) => act(() => api(`/members/${m.id}`, { method: "PATCH", body: { role: e.target.value } }))()}>
+                    {(["owner", "admin", "member"] as Role[]).map((x) => <option key={x}>{x}</option>)}
+                  </select>) : <span className="badge bg-slate-100 text-fg-2">{m.role}</span>}
+                {admin && m.id !== myId && <button className="text-xs font-semibold text-red-700 hover:underline" onClick={() => confirm(`Remove ${m.email} from this workspace?`) && act(() => api(`/members/${m.id}`, { method: "DELETE" }))()}>Remove</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Load>
+      {admin ? (
+        <form onSubmit={invite} className="mt-4 space-y-3">
+          <div className="grid gap-2 sm:grid-cols-[1fr_1fr_130px]">
+            <input className="input" type="email" aria-label="Email" placeholder="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required />
+            <input className="input" aria-label="Name" placeholder="name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+            <select className="input" aria-label="Role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}>{(me.user.role === "owner" ? ["member", "admin", "owner"] : ["member", "admin"]).map((x) => <option key={x}>{x}</option>)}</select>
           </div>
-          <div className="flex items-center gap-4 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
             <label className="flex items-center gap-1.5"><input type="radio" checked={f.auth === "password"} onChange={() => setF({ ...f, auth: "password" })} />Temporary password</label>
             <label className="flex items-center gap-1.5"><input type="radio" checked={f.auth === "sso"} onChange={() => setF({ ...f, auth: "sso" })} />SSO only</label>
-            {f.auth === "password" && <input className="input max-w-xs" type="password" autoComplete="new-password" placeholder="temporary password (10+ chars)" value={f.tempPassword} onChange={(e) => setF({ ...f, tempPassword: e.target.value })} required minLength={10} />}
-            <button className="btn-primary ml-auto">Invite</button>
+            {f.auth === "password" && <input className="input w-full sm:max-w-xs" type="password" aria-label="Temporary password" autoComplete="new-password" placeholder="temporary password (10+ chars)" value={f.tempPassword} onChange={(e) => setF({ ...f, tempPassword: e.target.value })} required minLength={10} />}
+            <button className="btn-primary sm:ml-auto">Invite</button>
           </div>
         </form>
-      )}
-      <Err m={err} />
-    </Section>
-  );
-}
-
-function Account({ sso }: { sso: boolean }) {
-  const [f, setF] = useState({ current: "", next: "" }); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
-  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/auth/password", { body: f }); setF({ current: "", next: "" }); setMsg("Password changed. Other sessions were signed out."); } catch (x) { setErr((x as Error).message); } }
-  return (
-    <Section title="Your account" desc={sso ? "Linked to single sign-on. You can also keep a password for direct sign-in." : "Change your password. This signs out your other sessions."}>
-      <form onSubmit={save} className="grid max-w-xl grid-cols-[1fr_1fr_auto] gap-2">
-        <input className="input" type="password" autoComplete="current-password" placeholder="current password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} />
-        <input className="input" type="password" autoComplete="new-password" placeholder="new password (10+ chars)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required minLength={10} />
-        <button className="btn-ghost">Change</button>
-      </form>
-      {msg && <p className="mt-2 text-sm text-emerald-700">{msg}</p>}<Err m={err} />
-    </Section>
-  );
-}
-
-function BrowserProfile({ canEdit }: { canEdit: boolean }) {
-  const [data, setData] = useState<{ profile: string; profiles: { name: string; width: number; height: number; mobile: boolean }[] }>(); const [err, setErr] = useState("");
-  useEffect(() => { api<typeof data>("/settings/browser").then(setData).catch((e) => setErr(e.message)); }, []);
-  async function pick(profile: string) { setErr(""); try { await api("/settings/browser", { method: "PUT", body: { profile } }); setData((d) => d && { ...d, profile }); } catch (x) { setErr((x as Error).message); } }
-  return (
-    <Section title="Browser / viewport profile" desc="The viewport every run in this workspace uses. Admins can change it.">
-      <div className="flex flex-wrap gap-2">
-        {data?.profiles.map((p) => (
-          <label key={p.name} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${data.profile === p.name ? "border-brand bg-brand/10 text-fg" : "border-line text-muted"}`}>
-            <input type="radio" name="profile" checked={data.profile === p.name} disabled={!canEdit} onChange={() => pick(p.name)} />
-            <span className="capitalize">{p.name}</span><span className="font-mono text-xs text-fg-2">{p.width}×{p.height}</span>
-          </label>
-        ))}
-      </div>
+      ) : <p className="mt-4 text-sm text-muted">Only owners and admins can invite people.</p>}
       <Err m={err} />
     </Section>
   );
 }
 
 interface ScopeDomain { host: string; confirmed_by_email: string | null; confirmed_at: string; source: string }
-/** The sites this workspace may test (scope allowlist). Owners and admins add or remove them; runs only start against these. */
 function AllowedSites({ canEdit }: { canEdit: boolean }) {
-  const [rows, setRows] = useState<ScopeDomain[]>(); const [host, setHost] = useState(""); const [ok, setOk] = useState(false); const [err, setErr] = useState("");
-  const load = useCallback(() => { api<ScopeDomain[]>("/settings/domains").then(setRows).catch((e) => setErr(e.message)); }, []);
-  useEffect(() => { load(); }, [load]);
-  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { const r = await api<{ domains: ScopeDomain[] }>("/settings/domains", { body: { host, confirm: ok } }); setRows(r.domains); setHost(""); setOk(false); } catch (x) { setErr((x as Error).message); } }
-  async function del(h: string) { if (!confirm(`Remove ${h}? Queued runs against it will not start.`)) return; setErr(""); try { setRows(await api<ScopeDomain[]>(`/settings/domains/${encodeURIComponent(h)}`, { method: "DELETE" })); } catch (x) { setErr((x as Error).message); } }
+  const r = useResource<ScopeDomain[]>("/settings/domains");
+  const [host, setHost] = useState(""); const [ok, setOk] = useState(false); const [err, setErr] = useState("");
+  async function add(e: React.FormEvent) { e.preventDefault(); setErr(""); try { await api("/settings/domains", { body: { host, confirm: ok } }); setHost(""); setOk(false); r.reload(); } catch (x) { setErr((x as Error).message); } }
+  async function del(h: string) { if (!confirm(`Remove ${h}? Queued runs against it will not start.`)) return; setErr(""); try { await api(`/settings/domains/${encodeURIComponent(h)}`, { method: "DELETE" }); r.reload(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section title="Allowed sites" desc="Runs, including the OWASP ZAP security scan, only start against these sites. A site is added when an owner or admin confirms they own it or have the owner's written permission, here or in a session's first question.">
-      <ul className="mb-3 divide-y divide-line/60 rounded-md border border-line">
-        {rows?.map((d) => (
-          <li key={d.host} className="flex items-center gap-3 px-3 py-2 text-sm">
-            <span className="font-mono text-fg">{d.host}</span>
-            <span className="text-xs text-subtle">confirmed {d.confirmed_by_email ? `by ${d.confirmed_by_email} ` : ""}on {new Date(d.confirmed_at).toLocaleDateString()}{d.source === "backfill" ? " (from an earlier session)" : d.source === "intake" ? " (in a session)" : ""}</span>
-            {canEdit && <button className="ml-auto text-xs text-muted hover:text-red-700" onClick={() => del(d.host)}>Remove</button>}
-          </li>
-        ))}
-        {rows && !rows.length && <li className="px-3 py-3 text-sm text-subtle">No sites yet. The first owner or admin to confirm a site in a session adds it here.</li>}
-      </ul>
+    <Section id="sites" title="Allowed sites" desc="Runs, including the OWASP ZAP security scan, only start against these sites. A site is added when an owner or admin confirms they own it or have the owner's written permission, here or in a session's first question.">
+      <Load r={r} what="the allowed sites" empty={(d) => !d.length && <EmptyState title="No sites yet">{canEdit ? "Add a site you own below, or confirm one in a session's first question." : "An owner or admin adds sites here or in a session."}</EmptyState>}>
+        {(rows) => (
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {rows.map((d) => (
+              <li key={d.host} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm">
+                <span className="font-mono font-semibold text-fg">{d.host}</span>
+                <span className="text-xs text-subtle">confirmed {d.confirmed_by_email ? `by ${d.confirmed_by_email} ` : ""}on {new Date(d.confirmed_at).toLocaleDateString()}{d.source === "backfill" ? " (from an earlier session)" : d.source === "intake" ? " (in a session)" : ""}</span>
+                {canEdit && <button className="ml-auto text-xs font-semibold text-muted hover:text-red-700" onClick={() => del(d.host)}>Remove</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Load>
       {canEdit && (
-        <form onSubmit={add} className="space-y-2">
-          <div className="flex gap-2"><input className="input" placeholder="shop.example.com" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Site host name" /><button className="btn-primary shrink-0" disabled={!host.trim() || !ok}>Add site</button></div>
-          <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I own this site or have the owner's written permission to test it.</label>
+        <form onSubmit={add} className="mt-4 space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row"><input className="input" placeholder="shop.example.com" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Site host name" /><button className="btn-primary shrink-0" disabled={!host.trim() || !ok}>Add site</button></div>
+          <label className="flex items-start gap-2 text-xs text-muted"><input type="checkbox" className="mt-0.5" checked={ok} onChange={(e) => setOk(e.target.checked)} />I own this site or have the owner's written permission to test it.</label>
         </form>
       )}
       <Err m={err} />
@@ -154,63 +131,169 @@ function AllowedSites({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean; environmentName?: string }
-function Jira({ canEdit }: { canEdit: boolean }) {
-  const [v, setV] = useState<JiraView>(); const [f, setF] = useState({ baseUrl: "", email: "", token: "", projectKey: "", issueType: "Bug", labels: "qa-orchestrator", environmentName: "" });
-  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
-  const load = useCallback(() => api<JiraView>("/settings/jira").then((x) => { setV(x); if (x.configured) setF((f) => ({ ...f, baseUrl: x.baseUrl ?? "", email: x.email ?? "", projectKey: x.projectKey ?? "", issueType: x.issueType ?? "Bug", labels: (x.labels ?? []).join(", "), environmentName: x.environmentName ?? "", token: "" })); }).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); }, [load]);
-  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/jira", { method: "PUT", body: { ...f, labels: f.labels.split(",").map((x) => x.trim()).filter(Boolean), token: f.token || undefined } }); setMsg("Saved"); load(); } catch (x) { setErr((x as Error).message); } }
-  async function testIt() { setErr(""); setMsg(""); try { const t = await api<{ user: string; project: string; issueTypeOk: boolean; issueTypes: string[] }>("/settings/jira/test", { method: "POST" }); setMsg(`Connected as ${t.user} to ${t.project}${t.issueTypeOk ? "" : ` — issue type not found (available: ${t.issueTypes.join(", ")})`}`); } catch (x) { setErr((x as Error).message); } }
+type Profiles = { profile: string; profiles: { name: string; width: number; height: number; mobile: boolean }[] };
+function BrowserProfile({ canEdit }: { canEdit: boolean }) {
+  const r = useResource<Profiles>("/settings/browser"); const [err, setErr] = useState("");
+  async function pick(profile: string) { setErr(""); try { await api("/settings/browser", { method: "PUT", body: { profile } }); r.reload(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section title="Jira" desc="Where bug reports are pushed (Jira Cloud REST API v3). The API token is encrypted and never shown again; it is kept apart from the test data, so the AI agent cannot use it. Admins can change this.">
-      <form onSubmit={save} className="grid grid-cols-2 gap-2">
-        <input className="input" placeholder="https://your-site.atlassian.net" value={f.baseUrl} disabled={!canEdit} onChange={(e) => setF({ ...f, baseUrl: e.target.value })} required />
-        <input className="input" type="email" placeholder="account email" value={f.email} disabled={!canEdit} onChange={(e) => setF({ ...f, email: e.target.value })} required />
-        <input className="input" type="password" autoComplete="off" placeholder={v?.hasToken ? "API token set (leave empty to keep)" : "API token"} value={f.token} disabled={!canEdit} onChange={(e) => setF({ ...f, token: e.target.value })} />
-        <div className="grid grid-cols-2 gap-2">
-          <input className="input font-mono" placeholder="project key (QA)" value={f.projectKey} disabled={!canEdit} onChange={(e) => setF({ ...f, projectKey: e.target.value })} required />
-          <input className="input" placeholder="issue type" value={f.issueType} disabled={!canEdit} onChange={(e) => setF({ ...f, issueType: e.target.value })} />
-        </div>
-        <input className="input" placeholder="labels, comma separated" value={f.labels} disabled={!canEdit} onChange={(e) => setF({ ...f, labels: e.target.value })} />
-        <input className="input" placeholder="test environment name for reports (e.g. Production (beta), Staging)" value={f.environmentName} disabled={!canEdit} onChange={(e) => setF({ ...f, environmentName: e.target.value })} />
-        {canEdit && <div className="col-span-2 flex gap-2"><button className="btn-primary">Save</button><button type="button" className="btn-ghost" disabled={!v?.configured} onClick={testIt}>Test connection</button></div>}
-      </form>
-      {msg && <p className="mt-2 text-sm text-emerald-700">{msg}</p>}<Err m={err} />
-      <p className="mt-3 text-xs text-subtle">No Jira yet? Run the mock: <code className="font-mono">npx tsx orchestrator/src/cli.ts mock-jira --port 8090</code> and use http://127.0.0.1:8090, qa-bot@example.test, token mock-jira-token, project QA (needs QA_ALLOW_PRIVATE=1 on the API).</p>
+    <Section id="browser" title="Browser / viewport profile" desc="The screen size every run in this workspace uses. Admins can change it.">
+      <Load r={r} what="the browser profiles" rows={2}>
+        {(data) => (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="Viewport profile">
+            {data.profiles.map((p) => (
+              <label key={p.name} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm transition ${data.profile === p.name ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg shadow-[inset_0_0_0_1px_var(--color-brand)]" : "border-line text-fg-2 hover:bg-sunken"} ${!canEdit ? "cursor-default" : ""}`}>
+                <input type="radio" name="profile" checked={data.profile === p.name} disabled={!canEdit} onChange={() => pick(p.name)} />
+                <span className="font-semibold capitalize">{p.name}</span><span className="ml-auto font-mono text-xs text-fg-2">{p.width}×{p.height}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </Load>
+      <Err m={err} />
     </Section>
   );
 }
 
-function NewWorkspace() {
+interface Schedule { id: string; session_id: string; every_minutes: number; enabled: boolean; next_due_at: string; last_note: string | null; target_url?: string }
+interface Alert { id: string; title: string; state: "open" | "resolved"; project: string; seen: number; opened_at: string }
+/** Monitoring (scheduled read-only runs and alerts on confirmed failures): see what runs on a schedule and where alerts go. */
+function Monitoring({ canEdit }: { canEdit: boolean }) {
+  const sch = useResource<Schedule[]>("/schedules"), al = useResource<Alert[]>("/alerts?state=open"), hook = useResource<{ webhook?: string }>("/settings/alerts");
+  const [url, setUrl] = useState<string>(); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const act = (fn: () => Promise<unknown>) => async () => { setErr(""); setMsg(""); try { await fn(); sch.reload(); } catch (x) { setErr((x as Error).message); } };
+  async function saveHook(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/alerts", { body: { webhook: (url ?? hook.data?.webhook ?? "").trim() || null } }); setMsg("Saved"); hook.reload(); } catch (x) { setErr((x as Error).message); } }
+  const host = (u?: string) => { try { return u ? new URL(u).host : "?"; } catch { return u; } };
+  return (
+    <Section id="monitoring" title="Monitoring" desc="Scheduled runs repeat a planned session as read-only checks (public pages only: no login, sign-up, cart or order). An alert opens only when the same problem shows up in 2 of the last 3 runs, and closes after 2 clean runs.">
+      <h3 className="mb-2 text-sm">Schedules</h3>
+      <Load r={sch} what="the schedules" rows={2} empty={(d) => !d.length && <EmptyState title="No schedules yet" action={<Link href="/" className="btn-ghost">Open the workspace</Link>}>Plan a session in the workspace, then schedule it through the API (<code className="font-mono">POST /api/schedules</code>).</EmptyState>}>
+        {(rows) => (
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {rows.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm">
+                <span className="font-mono font-semibold text-fg">{host(s.target_url)}</span>
+                <span className="badge bg-slate-100 text-fg-2">every {s.every_minutes >= 60 ? `${Math.round(s.every_minutes / 60)} h` : `${s.every_minutes} min`}</span>
+                <span className={`badge ${s.enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-muted"}`}>{s.enabled ? "on" : "paused"}</span>
+                <span className="text-xs text-subtle">{s.enabled ? `next ${new Date(s.next_due_at).toLocaleString()}` : ""}{s.last_note ? ` · ${s.last_note}` : ""}</span>
+                <span className="ml-auto flex gap-3">
+                  <button className="text-xs font-semibold text-blue-700 hover:underline" onClick={act(() => api(`/schedules/${s.id}`, { body: { enabled: !s.enabled } }))}>{s.enabled ? "Pause" : "Resume"}</button>
+                  <button className="text-xs font-semibold text-red-700 hover:underline" onClick={() => confirm("Delete this schedule?") && act(() => api(`/schedules/${s.id}`, { method: "DELETE" }))()}>Delete</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Load>
+      <h3 className="mb-2 mt-6 text-sm">Open alerts</h3>
+      <Load r={al} what="the alerts" rows={1} empty={(d) => !d.length && <p className="rounded-xl border border-line px-3 py-3 text-sm text-muted">No open alerts. Nothing has failed twice in a row.</p>}>
+        {(rows) => <ul className="divide-y divide-line rounded-xl border border-red-100">{rows.map((a) => <li key={a.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-sm"><span className="badge bg-red-50 text-red-700">open</span><span className="font-semibold text-fg">{a.title}</span><span className="text-xs text-subtle">{a.project} · seen in {a.seen} of 3 runs · since {new Date(a.opened_at).toLocaleString()}</span></li>)}</ul>}
+      </Load>
+      <h3 className="mb-2 mt-6 text-sm">Where alerts go</h3>
+      <Load r={hook} what="the alert settings" rows={1}>
+        {(h) => (
+          <form onSubmit={saveHook} className="flex flex-col gap-2 sm:flex-row">
+            <input className="input" type="url" aria-label="Alert webhook URL" placeholder="https://hooks.example.com/qa-alerts (empty: alerts are only listed here)" value={url ?? h.webhook ?? ""} disabled={!canEdit} onChange={(e) => setUrl(e.target.value)} />
+            {canEdit && <button className="btn-primary shrink-0">Save</button>}
+          </form>
+        )}
+      </Load>
+      <Ok m={msg} /><Err m={err} />
+    </Section>
+  );
+}
+
+interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean; environmentName?: string }
+function JiraForm({ v, canEdit, reload }: { v: JiraView; canEdit: boolean; reload: () => void }) {
+  const [f, setF] = useState({ baseUrl: v.baseUrl ?? "", email: v.email ?? "", token: "", projectKey: v.projectKey ?? "", issueType: v.issueType ?? "Bug", labels: (v.labels ?? ["qa-orchestrator"]).join(", "), environmentName: v.environmentName ?? "" });
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/jira", { method: "PUT", body: { ...f, labels: f.labels.split(",").map((x) => x.trim()).filter(Boolean), token: f.token || undefined } }); setMsg("Saved"); reload(); } catch (x) { setErr((x as Error).message); } }
+  async function testIt() { setErr(""); setMsg(""); try { const t = await api<{ user: string; project: string; issueTypeOk: boolean; issueTypes: string[] }>("/settings/jira/test", { method: "POST" }); setMsg(`Connected as ${t.user} to ${t.project}${t.issueTypeOk ? "" : ` — issue type not found (available: ${t.issueTypes.join(", ")})`}`); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <>
+      {!v.configured && <p className="mb-4 rounded-xl bg-brand-soft px-3 py-2.5 text-sm text-brand-deep">Not connected yet. {canEdit ? "Fill in your Jira Cloud site below and save." : "An admin can connect Jira here."}</p>}
+      <form onSubmit={save} className="grid gap-2 sm:grid-cols-2">
+        <input className="input" aria-label="Jira site" placeholder="https://your-site.atlassian.net" value={f.baseUrl} disabled={!canEdit} onChange={(e) => setF({ ...f, baseUrl: e.target.value })} required />
+        <input className="input" aria-label="Account email" type="email" placeholder="account email" value={f.email} disabled={!canEdit} onChange={(e) => setF({ ...f, email: e.target.value })} required />
+        <input className="input" aria-label="API token" type="password" autoComplete="off" placeholder={v.hasToken ? "API token set (leave empty to keep)" : "API token"} value={f.token} disabled={!canEdit} onChange={(e) => setF({ ...f, token: e.target.value })} />
+        <div className="grid grid-cols-2 gap-2">
+          <input className="input font-mono" aria-label="Project key" placeholder="project key (QA)" value={f.projectKey} disabled={!canEdit} onChange={(e) => setF({ ...f, projectKey: e.target.value })} required />
+          <input className="input" aria-label="Issue type" placeholder="issue type" value={f.issueType} disabled={!canEdit} onChange={(e) => setF({ ...f, issueType: e.target.value })} />
+        </div>
+        <input className="input" aria-label="Labels" placeholder="labels, comma separated" value={f.labels} disabled={!canEdit} onChange={(e) => setF({ ...f, labels: e.target.value })} />
+        <input className="input" aria-label="Environment name" placeholder="environment name for reports (e.g. Staging)" value={f.environmentName} disabled={!canEdit} onChange={(e) => setF({ ...f, environmentName: e.target.value })} />
+        {canEdit && <div className="flex flex-wrap gap-2 sm:col-span-2"><button className="btn-primary">Save</button><button type="button" className="btn-ghost" disabled={!v.configured} onClick={testIt}>Test connection</button></div>}
+      </form>
+      <Ok m={msg} /><Err m={err} />
+    </>
+  );
+}
+function Jira({ canEdit }: { canEdit: boolean }) {
+  const r = useResource<JiraView>("/settings/jira");
+  return (
+    <Section id="jira" title="Jira" desc="Where bug reports are pushed (Jira Cloud REST API v3). The API token is encrypted and never shown again; it is kept apart from the test data, so the AI agent cannot use it.">
+      <Load r={r} what="the Jira settings" rows={3}>{(v) => <JiraForm key={`${v.baseUrl}${v.projectKey}`} v={v} canEdit={canEdit} reload={r.reload} />}</Load>
+    </Section>
+  );
+}
+
+function Account({ me }: { me: Me }) {
+  const [f, setF] = useState({ current: "", next: "" }); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/auth/password", { body: f }); setF({ current: "", next: "" }); setMsg("Password changed. Other sessions were signed out."); } catch (x) { setErr((x as Error).message); } }
+  return (
+    <Section id="account" title="Your account" desc={me.user.sso ? "Linked to single sign-on. You can also keep a password for direct sign-in." : "Change your password. This signs out your other sessions."}>
+      <div className="mb-4 flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-b from-white to-brand-soft font-bold text-brand-deep shadow-[inset_0_0_0_1px_rgb(31_124_245/0.25)]">{me.user.name.slice(0, 1).toUpperCase()}</span><div><div className="font-bold text-fg">{me.user.name}</div><div className="text-sm text-muted">{me.user.email} · {me.user.role}</div></div></div>
+      <form onSubmit={save} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+        <input className="input" type="password" aria-label="Current password" autoComplete="current-password" placeholder="current password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} />
+        <input className="input" type="password" aria-label="New password" autoComplete="new-password" placeholder="new password (10+ chars)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required minLength={10} />
+        <button className="btn-ghost">Change</button>
+      </form>
+      <Ok m={msg} /><Err m={err} />
+    </Section>
+  );
+}
+
+function Workspaces({ me }: { me: Me }) {
   const [name, setName] = useState(""); const [err, setErr] = useState("");
   async function create(e: React.FormEvent) { e.preventDefault(); try { await api("/workspaces", { body: { name } }); window.location.reload(); } catch (x) { setErr((x as Error).message); } }
   return (
-    <Section title="Workspaces" desc="Each workspace has its own members, vault and sessions. Nothing is shared between workspaces.">
-      <form onSubmit={create} className="flex max-w-md gap-2"><input className="input" placeholder="new workspace name" value={name} onChange={(e) => setName(e.target.value)} required /><button className="btn-ghost">Create</button></form>
+    <Section id="workspaces" title="Workspaces" desc="Each workspace has its own members, vault and sessions. Nothing is shared between workspaces.">
+      <ul className="mb-4 flex flex-wrap gap-2">{me.workspaces.map((w) => <li key={w.id} className={`pill ${w.id === me.workspaceId ? "border-brand text-fg" : ""}`}><span className="font-semibold">{w.name}</span><span className="text-xs text-subtle">{w.role}{w.id === me.workspaceId ? " · current" : ""}</span></li>)}</ul>
+      <form onSubmit={create} className="flex max-w-md flex-col gap-2 sm:flex-row"><input className="input" aria-label="New workspace name" placeholder="new workspace name" value={name} onChange={(e) => setName(e.target.value)} required /><button className="btn-ghost shrink-0">Create</button></form>
       <Err m={err} />
     </Section>
   );
 }
 
 export default function Settings() {
-  const { me } = useMe();
+  const { me, status, error, reload } = useMe();
+  const canEdit = me?.user.role !== "member";
   return (
-    <PasswordGate me={me}>
-      <div className="flex h-screen flex-col">
+    <PasswordGate me={me} status={status} error={error} onRetry={reload}>
+      <div className="flex h-dvh flex-col">
         <TopBar me={me} />
-        <main className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[1180px] px-6 py-10">
-          <div className="mx-auto max-w-4xl space-y-5">
-            <h1 className="display text-4xl">Settings &amp; vault</h1>
-            <Vault />
-            {me && <Members myRole={me.user.role} myId={me.user.id} />}
-            {me && <AllowedSites canEdit={me.user.role !== "member"} />}
-            {me && <BrowserProfile canEdit={me.user.role !== "member"} />}
-            {me && <Jira canEdit={me.user.role !== "member"} />}
-            {me && <Account sso={me.user.sso} />}
-            <NewWorkspace />
+        <main className="min-h-0 flex-1 overflow-y-auto scroll-smooth">
+          <div className="mx-auto max-w-[1180px] px-4 py-8 sm:px-6 sm:py-10">
+            <h1 className="display text-3xl sm:text-4xl">Settings</h1>
+            <p className="mt-2 text-sm text-muted">Test data, people, allowed sites, the browser profile, monitoring and integrations for <b className="font-semibold text-fg">{me?.workspaces.find((w) => w.id === me.workspaceId)?.name ?? "this workspace"}</b>.</p>
+            <div className="mt-8 grid gap-8 lg:grid-cols-[200px_1fr]">
+              <nav aria-label="Settings sections" className="glass no-scrollbar -mx-4 flex gap-1 overflow-x-auto rounded-none px-4 py-2 lg:sticky lg:top-4 lg:mx-0 lg:flex-col lg:self-start lg:rounded-2xl lg:border lg:border-line lg:p-2">
+                {SECTIONS.map(([id, label]) => <a key={id} href={`#${id}`} className="capsule justify-start">{label}</a>)}
+              </nav>
+              <div className="min-w-0 space-y-6">
+                {me && (<>
+                  <Vault />
+                  <Members me={me} />
+                  <AllowedSites canEdit={canEdit} />
+                  <BrowserProfile canEdit={canEdit} />
+                  <Monitoring canEdit={canEdit} />
+                  <Jira canEdit={canEdit} />
+                  <Account me={me} />
+                  <Workspaces me={me} />
+                </>)}
+              </div>
+            </div>
           </div>
-        </div></main>
+        </main>
       </div>
     </PasswordGate>
   );

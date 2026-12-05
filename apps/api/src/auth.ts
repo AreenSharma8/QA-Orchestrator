@@ -93,6 +93,22 @@ export async function bootstrap(email: string, name: string, password: string, w
     return { uid, wid };
   } catch (e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
 }
+/** Self-service sign-up (QA_SIGNUP=off turns it off): a new user and their own workspace, as its owner. */
+export const signupOpen = () => (process.env.QA_SIGNUP ?? "open").toLowerCase() !== "off";
+export async function signup(email: string, name: string, password: string, workspace: string) {
+  const c = await db().connect();
+  try {
+    await c.query("BEGIN");
+    if ((await c.query("SELECT 1 FROM app_users WHERE email=$1", [email])).rowCount) throw Object.assign(new Error("An account with this email already exists. Sign in instead."), { status: 409 });
+    const uid = newId("usr"), wid = newId("ws");
+    await c.query("INSERT INTO app_users(id,email,name,password_hash) VALUES ($1,$2,$3,$4)", [uid, email, name, hashPassword(password)]);
+    await c.query("INSERT INTO app_workspaces(id,name) VALUES ($1,$2)", [wid, workspace]);
+    await c.query("INSERT INTO app_memberships(user_id,workspace_id,role) VALUES ($1,$2,'owner')", [uid, wid]);
+    await c.query("COMMIT");
+    await audit(wid, uid, "signup", { email });
+    return { uid, wid };
+  } catch (e) { await c.query("ROLLBACK"); throw (e as { code?: string }).code === "23505" ? Object.assign(new Error("An account with this email already exists. Sign in instead."), { status: 409 }) : e; } finally { c.release(); }
+}
 export async function passwordLogin(email: string, password: string) {
   const r = await db().query("SELECT id, password_hash, active FROM app_users WHERE email=$1", [email]);
   const row = r.rows[0];

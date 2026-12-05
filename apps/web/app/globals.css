@@ -2,8 +2,9 @@
 
 /*
   Light design system: a white canvas with hairline grid lines, near-black ink, grey secondary text, 10px radii,
-  a blue gradient for the one primary action on a screen, pill-shaped badges. Display type is Geist with tight
-  tracking; body text is Instrument Sans. Colours carry meaning only (state, severity), never decoration.
+  a blue gradient for the one primary action on a screen, pill-shaped badges, an Apple-style glass header.
+  Type is Sora throughout: bold (700) for headings and emphasis, regular (400) for body text and labels,
+  semibold (600) for buttons and tabs. Colours carry meaning only (state, severity), never decoration.
 */
 @theme {
   --color-canvas: #ffffff;
@@ -23,8 +24,8 @@
   --color-ink: #f7f8fa;
   --color-panel: #f7f8fa;
 
-  --font-sans: var(--font-body), "Instrument Sans", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
-  --font-display: var(--font-geist), Geist, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-sans: var(--font-sora), Sora, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-display: var(--font-sora), Sora, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-mono: var(--font-geist-mono), "Geist Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
 
   --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 1px rgb(16 24 40 / 0.02);
@@ -35,7 +36,8 @@
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-line); }
   html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   body { background: var(--color-canvas); color: var(--color-fg-2); font-family: var(--font-sans); }
-  h1, h2, h3 { font-family: var(--font-display); color: var(--color-fg); letter-spacing: -0.02em; }
+  h1, h2, h3 { font-family: var(--font-display); color: var(--color-fg); font-weight: 700; letter-spacing: -0.02em; }
+  label, p, td, li { font-weight: 400; }
   button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
   input::placeholder, textarea::placeholder { color: var(--color-subtle); }
   ::selection { background: var(--color-brand-soft); }
@@ -45,7 +47,7 @@
 
 /* ---------- controls ---------- */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] px-3.5 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] px-3.5 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50;
 }
 @utility btn-primary {
   @apply btn text-white;
@@ -66,7 +68,7 @@
   &:focus { box-shadow: 0 0 0 3px rgb(31 124 245 / 0.15); }
 }
 @utility label {
-  @apply mb-1.5 block text-[13px] font-medium text-fg;
+  @apply mb-1.5 block text-[13px] font-normal text-fg-2;
 }
 
 /* ---------- surfaces ---------- */
@@ -88,9 +90,9 @@
 /* Display headings: large, tight. */
 @utility display {
   font-family: var(--font-display);
-  @apply font-normal text-fg;
-  letter-spacing: -0.045em;
-  line-height: 1.02;
+  @apply font-bold text-fg;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
 }
 /* The faint square grid behind hero areas, fading out towards the edges. */
 @utility bg-grid {
@@ -106,4 +108,35 @@
 /* Numbered step chip in pane titles. */
 @utility step {
   @apply inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-soft px-1.5 font-mono text-[10px] font-semibold text-brand-deep;
+}
+
+/* Apple-style glass: translucent white, blurred and saturated backdrop, a hairline edge and a soft shadow. */
+@utility glass {
+  background: rgb(255 255 255 / 0.62);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid rgb(255 255 255 / 0.7);
+  box-shadow: 0 1px 0 rgb(16 24 40 / 0.06), 0 8px 24px -12px rgb(16 24 40 / 0.12);
+}
+/*
+  Capsule tags (main navigation, tabs). Hover fills the capsule with a white-to-blue gradient from top to bottom;
+  text stays dark blue on it (over 7:1 on the darkest stop). The current page keeps a lighter version of the
+  gradient and a blue outline; keyboard focus gets a visible ring.
+*/
+@utility capsule {
+  @apply inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold text-fg-2 transition;
+  box-shadow: inset 0 0 0 1px transparent;
+  &:hover { background-image: linear-gradient(to bottom, #ffffff 0%, #a9d2ff 100%); color: #0a2e6e; box-shadow: inset 0 0 0 1px rgb(31 124 245 / 0.25), 0 2px 8px -2px rgb(31 124 245 / 0.25); }
+  &[aria-current="page"], &[aria-selected="true"] { background-image: linear-gradient(to bottom, #ffffff 0%, #dcebff 100%); color: #0a2e6e; box-shadow: inset 0 0 0 1px rgb(31 124 245 / 0.35); }
+  &[aria-current="page"]:hover, &[aria-selected="true"]:hover { background-image: linear-gradient(to bottom, #ffffff 0%, #a9d2ff 100%); }
+  &:focus-visible { outline: 2px solid var(--color-brand-deep); outline-offset: 2px; }
+}
+/* Skeleton block while a section loads. */
+@utility skeleton {
+  @apply animate-pulse rounded-md bg-slate-100;
+}
+/* Swipeable rows (capsule bars on small screens) without a visible scrollbar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
 }

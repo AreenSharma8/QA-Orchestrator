@@ -4,34 +4,38 @@ import Link from "next/link";
 import { api, type DeadRun, type PerfReply, type PerfRun, type SessionRow } from "@/lib/api";
 import { fmtMs } from "@/lib/format";
 import { PasswordGate, StateBadge, TopBar, useMe } from "@/components/shell";
+import { errorInfo, LoadError, Skeleton, type LoadErrorInfo } from "@/components/states";
 
 const host = (u: string) => { try { return new URL(u).host; } catch { return u; } };
 const median = (xs: number[]) => { if (!xs.length) return undefined; const s = [...xs].sort((a, b) => a - b), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 export default function History() {
-  const { me } = useMe();
+  const { me, status, error, reload } = useMe();
+  const [err, setErr] = useState<{ rows?: LoadErrorInfo; perf?: LoadErrorInfo }>({});
   const [rows, setRows] = useState<SessionRow[]>();
   const [perf, setPerf] = useState<{ runs: PerfRun[]; replies: PerfReply[] }>();
   const [dead, setDead] = useState<DeadRun[]>(); const [retryErr, setRetryErr] = useState<string>();
   const loadDead = () => api<DeadRun[]>("/runs/dead").then(setDead).catch(() => setDead([]));
   const retry = async (id: string) => { setRetryErr(undefined); try { await api(`/runs/${id}/retry`, { method: "POST" }); await loadDead(); api<SessionRow[]>("/sessions").then(setRows).catch(() => {}); } catch (e) { setRetryErr((e as Error).message); } };
-  useEffect(() => {
-    if (!me) return;
-    api<SessionRow[]>("/sessions").then(setRows).catch(() => setRows([]));
-    api<{ runs: PerfRun[]; replies: PerfReply[] }>("/performance").then(setPerf).catch(() => setPerf({ runs: [], replies: [] }));
+  // A failed load shows its error in place (with a retry); the other sections keep working.
+  const load = () => {
+    setErr({}); setRows(undefined); setPerf(undefined);
+    api<SessionRow[]>("/sessions").then(setRows).catch((e) => setErr((x) => ({ ...x, rows: errorInfo(e) })));
+    api<{ runs: PerfRun[]; replies: PerfReply[] }>("/performance").then(setPerf).catch((e) => setErr((x) => ({ ...x, perf: errorInfo(e) })));
     void loadDead();
-  }, [me]);
+  };
+  useEffect(() => { if (me) load(); }, [me]); // eslint-disable-line react-hooks/exhaustive-deps
   const answered = perf?.replies.filter((r) => r.timing?.totalMs !== undefined && !r.error) ?? [];
   return (
-    <PasswordGate me={me}>
+    <PasswordGate me={me} status={status} error={error} onRetry={reload}>
       <div className="flex h-screen flex-col">
         <TopBar me={me} />
-        <main className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[1180px] space-y-10 px-6 py-10">
+        <main className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[1180px] space-y-10 px-4 py-8 sm:px-6 sm:py-10">
           <section>
-            <h1 className="display mb-2 text-4xl">Run history</h1>
+            <h1 className="display mb-2 text-3xl sm:text-4xl">Run history</h1>
             <p className="mb-4 text-sm text-muted">Every test session in this workspace. Open a run to see its requests in the network inspector, or download its HAR.</p>
-            <div className="card overflow-hidden">
-              <table className="w-full text-sm">
+            <div className="card overflow-x-auto">
+              <table className="w-full min-w-[720px] text-sm">
                 <thead className="border-b border-line bg-sunken text-left text-xs uppercase tracking-wide text-muted">
                   <tr><th className="px-4 py-2">Target</th><th className="px-4 py-2">State</th><th className="px-4 py-2">Started by</th><th className="px-4 py-2">Created</th><th className="px-4 py-2">Updated</th><th /></tr>
                 </thead>
@@ -47,7 +51,8 @@ export default function History() {
                     </tr>
                   ))}
                   {rows && !rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-subtle">No sessions yet. Start one from the workspace.</td></tr>}
-                  {!rows && <tr><td colSpan={6} className="px-4 py-8 text-center text-subtle">Loading…</td></tr>}
+                  {err.rows && <tr><td colSpan={6} className="p-4"><LoadError what="the test sessions" error={err.rows} onRetry={load} compact /></td></tr>}
+                  {!rows && !err.rows && <tr><td colSpan={6} className="p-4"><Skeleton rows={3} /></td></tr>}
                 </tbody>
               </table>
             </div>
@@ -58,8 +63,8 @@ export default function History() {
               <h2 className="mb-1 text-xl font-medium">Failed and interrupted runs</h2>
               <p className="mb-4 text-sm text-muted">Runs that ended without a result: the browser or a service failed after every retry, or the worker stopped while running them. Retry runs the same plan again.</p>
               {retryErr && <p role="alert" className="mb-3 rounded-sm border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{retryErr}</p>}
-              <div className="card overflow-hidden">
-                <table className="w-full text-sm">
+              <div className="card overflow-x-auto">
+                <table className="w-full min-w-[720px] text-sm">
                   <thead className="border-b border-line bg-sunken text-left text-xs uppercase tracking-wide text-muted">
                     <tr><th className="px-4 py-2">Target</th><th className="px-4 py-2">Ended as</th><th className="px-4 py-2">Reason</th><th className="px-4 py-2">Attempts</th><th className="px-4 py-2">When</th><th /></tr>
                   </thead>
@@ -92,7 +97,7 @@ export default function History() {
             )}
             <h3 className="mb-2 text-sm font-semibold text-fg">Test runs</h3>
             <div className="card mb-6 overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[860px] text-sm">
                 <thead className="border-b border-line bg-sunken text-left text-xs uppercase tracking-wide text-muted">
                   <tr><th className="px-4 py-2">Started</th><th className="px-4 py-2">Site</th><th className="px-4 py-2">Outcome</th><th className="px-4 py-2 text-right">Total</th><th className="px-4 py-2 text-right">Queue wait</th><th className="px-4 py-2 text-right">AI calls</th><th className="px-4 py-2 text-right">AI average</th><th className="px-4 py-2">Slowest stage</th><th /></tr>
                 </thead>
@@ -114,13 +119,14 @@ export default function History() {
                     );
                   })}
                   {perf && !perf.runs.length && <tr><td colSpan={9} className="px-4 py-6 text-center text-subtle">No finished runs yet.</td></tr>}
-                  {!perf && <tr><td colSpan={9} className="px-4 py-6 text-center text-subtle">Loading…</td></tr>}
+                  {err.perf && <tr><td colSpan={9} className="p-4"><LoadError what="the run timings" error={err.perf} onRetry={load} compact /></td></tr>}
+                  {!perf && !err.perf && <tr><td colSpan={9} className="p-4"><Skeleton rows={2} /></td></tr>}
                 </tbody>
               </table>
             </div>
             <h3 className="mb-2 text-sm font-semibold text-fg">AI replies in the chat</h3>
             <div className="card overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[760px] text-sm">
                 <thead className="border-b border-line bg-sunken text-left text-xs uppercase tracking-wide text-muted">
                   <tr><th className="px-4 py-2">Asked</th><th className="px-4 py-2">Site</th><th className="px-4 py-2 text-right">Acknowledged</th><th className="px-4 py-2 text-right">First words</th><th className="px-4 py-2 text-right">Total</th><th className="px-4 py-2 text-right">Images</th><th className="px-4 py-2">Result</th></tr>
                 </thead>

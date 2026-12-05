@@ -92,6 +92,29 @@ test("login, logout, wrong password, unauthenticated access", { skip }, async ()
   assert.equal((await c.get("/me")).status, 401);
 });
 
+test("sign-up: a new account gets its own workspace as owner; duplicates, weak passwords and a closed sign-up are refused", { skip }, async () => {
+  const st = await new Client().get("/auth/status");
+  assert.equal(st.json.signup, true, "sign-up is open by default");
+  assert.equal((await new Client(false).post("/auth/signup", { email: "new@example.com", name: "New", password: "New-person-2026" })).status, 403, "no CSRF header");
+  assert.equal((await new Client().post("/auth/signup", { email: "new@example.com", name: "New", password: "short1" })).status, 400);
+  assert.equal((await new Client().post("/auth/signup", { email: "OWNER@example.com", name: "Again", password: "New-person-2026" })).status, 409, "an existing email cannot sign up again");
+  const c = new Client();
+  const r = await c.post("/auth/signup", { email: "New@Example.com", name: "New Person", password: "New-person-2026" });
+  assert.equal(r.status, 201);
+  const me = await c.get("/me");
+  assert.equal(me.json.user.email, "new@example.com");
+  assert.equal(me.json.user.role, "owner", "owner of their own workspace");
+  assert.deepEqual(me.json.workspaces.map((w: { name: string }) => w.name), ["New's workspace"]);
+  const owner = new Client(); await owner.post("/auth/login", { email: "owner@example.com", password: OWNER_PW });
+  assert.ok(!(await owner.get("/members")).json.some((m: { email: string }) => m.email === "new@example.com"), "not added to anyone else's workspace");
+  process.env.QA_SIGNUP = "off";
+  try {
+    assert.equal((await new Client().get("/auth/status")).json.signup, false);
+    const closed = await new Client().post("/auth/signup", { email: "late@example.com", name: "Late", password: "Late-person-2026" });
+    assert.equal(closed.status, 403); assert.match(closed.json.error, /Ask a workspace admin/);
+  } finally { delete process.env.QA_SIGNUP; }
+});
+
 test("roles: admin invites with a temporary password, member must change it and cannot manage people", { skip }, async () => {
   assert.equal((await owner.post("/members", { email: "admin@example.com", name: "Admin", role: "admin", tempPassword: TEMP })).status, 201);
   assert.equal((await admin.post("/auth/login", { email: "admin@example.com", password: TEMP })).status, 200);

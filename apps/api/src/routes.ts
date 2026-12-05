@@ -69,7 +69,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   // ---------- auth ----------
   r.get("/auth/status", async (req) => {
     const u = await A.loadUser(req);
-    return { setupNeeded: (await A.userCount()) === 0, sso: ssoEnabled() ? { label: ssoLabel() } : null, signedIn: !!u };
+    return { setupNeeded: (await A.userCount()) === 0, sso: ssoEnabled() ? { label: ssoLabel() } : null, signedIn: !!u, signup: A.signupOpen() };
   });
   r.post("/auth/bootstrap", text("email", "name", "workspace", "password"), async (req, reply) => {
     const email = A.normEmail(req.body?.email), name = str(req.body?.name), ws = str(req.body?.workspace) || "My workspace", pw = String(req.body?.password ?? "");
@@ -78,6 +78,22 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     const { uid, wid } = await A.bootstrap(email, name, pw, ws);
     await A.startSession(reply, uid, wid);
     return status(reply, 201, { ok: true });
+  });
+  // Self-service sign-up: a new account with its own workspace (owner). The first account still goes through /auth/bootstrap.
+  r.post("/auth/signup", text("email", "name", "workspace", "password"), async (req, reply) => {
+    if (!A.signupOpen()) return reply.code(403).send({ error: "Sign-up is turned off here. Ask a workspace admin to invite you." });
+    const email = A.normEmail(req.body?.email), key = throttleKey(req, `signup:${email}`);
+    if (A.throttled(key)) return reply.code(429).send({ error: "Too many attempts. Wait 15 minutes." });
+    const name = str(req.body?.name), pw = String(req.body?.password ?? "");
+    if (!A.validEmail(email) || !name) throw bad("email and name are required");
+    const p = passwordProblem(pw); if (p) throw bad(p);
+    if ((await A.userCount()) === 0) return reply.code(409).send({ error: "This installation is not set up yet: create the owner account first." });
+    try {
+      const { uid, wid } = await A.signup(email, name, pw, str(req.body?.workspace) || `${name.split(" ")[0]}'s workspace`);
+      A.clearFailures(key);
+      await A.startSession(reply, uid, wid);
+      return status(reply, 201, { ok: true });
+    } catch (e) { A.noteFailure(key); throw e; }
   });
   r.post("/auth/login", text("email", "password"), async (req, reply) => {
     const email = A.normEmail(req.body?.email), key = throttleKey(req, email);

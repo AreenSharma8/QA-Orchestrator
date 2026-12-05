@@ -8,9 +8,13 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     headers: { ...(init.body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-qa-csrf": "1" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `HTTP ${res.status}`, (data as { code?: string }).code);
-  return data as T;
+  const data = await res.json().catch(() => undefined);
+  if (!res.ok) {
+    // No JSON error from the orchestrator: the proxy could not reach it (it answers 5xx with a page). Status 0 = unreachable.
+    if (!data || typeof (data as { error?: unknown }).error !== "string") throw new ApiError(0, "the orchestrator API could not be reached", "unreachable");
+    throw new ApiError(res.status, (data as { error: string }).error, (data as { code?: string }).code);
+  }
+  return (data ?? {}) as T;
 }
 
 export type Role = "owner" | "admin" | "member";
