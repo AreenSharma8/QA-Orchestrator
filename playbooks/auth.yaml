@@ -1,0 +1,50 @@
+# Sign-in and accounts. Used for any site with user accounts.
+name: auth
+title: Sign-in and accounts
+capabilities:
+  - id: login
+    description: A way to sign in
+    any:
+      - intent: login_link
+      - intent: login_submit
+  - id: signup
+    description: A way to create an account
+    any:
+      - intent: signup_link
+      - intent: signup_submit
+  - id: forgot_password
+    description: A way to recover a forgotten password
+    any:
+      - intent: forgot_password
+checks:
+  - id: login_page_has_form
+    description: The sign-in link leads to a page with a password field and a sign-in button
+    when: login_link
+    expect:
+      - element_appears: [field_password]
+      - element_appears: [login_submit, form_submit]
+  - id: login_rejects_unknown_user
+    description: Signing in with an email and password nobody registered is refused with a message
+    when: login_submit
+    expect:
+      - text_appears: "invalid|incorrect|wrong|not (found|registered|recogni[sz]ed)|does ?n.t exist|no account|try again|failed"
+  - id: signup_page_has_form
+    description: The sign-up link leads to a page with a password field
+    when: signup_link
+    expect:
+      - element_appears: [field_password]
+  - id: signup_completes
+    description: Submitting the sign-up form with valid new data leaves the form (to the account or a confirmation)
+    when: signup_submit
+    expect:
+      - url_changes: true
+  - id: forgot_password_asks_for_email
+    description: The forgot-password link leads to a form that asks for an email
+    when: forgot_password
+    expect:
+      - element_appears: [field_email]
+  - id: reset_link_sent
+    description: Requesting a reset link confirms that an email was sent
+    when: reset_password_submit
+    expect:
+      - text_appears: "check your (e-?mail|inbox)|we.?ve sent|we (have )?sent|link (has been|was) sent|if an account exists"

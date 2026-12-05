@@ -75,6 +75,12 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
       case "/help": return html(shell("Help", `<h1>Help</h1><p><a href="https://example.org/partner">Partner site</a> · <a href="mailto:help@example.test">Email us</a>
         · <a href="/terms" target="_blank">Terms in a new tab</a> · <a href="/broken">Status page</a></p><button onclick="null.boom()">Run diagnostics</button>`));
       case "/broken": return html(shell("Error", "<h1>Something went wrong</h1>"), 500);
+      // A site with nothing but a sign-in (no header, no sign-up link anywhere): for "absent" findings.
+      case "/bare/login": return html(`<!doctype html><title>Sign in</title><h1>Sign in</h1><form action="/bare/account" method="get"><input type="email" name="email" placeholder="Email">
+        <input type="password" name="password" placeholder="Password"><button>Log in</button></form><p><a href="/bare/forgot">Forgot password?</a></p>`);
+      case "/bare/forgot": return html(`<!doctype html><title>Reset</title><form action="/bare/sent" method="get"><input type="email" name="email" placeholder="Email"><button>Send reset link</button></form>`);
+      case "/bare/sent": return html(`<!doctype html><title>Sent</title><p>Check your email for a reset link.</p>`);
+      case "/bare/account": return html(u.searchParams.get("email")?.endsWith("@registered.test") ? `<!doctype html><title>Account</title><p>Welcome back.</p>` : `<!doctype html><title>Sign in</title><p>Invalid email or password.</p><p><a href="/bare/login">Try again</a></p>`);
       default: return html(shell(u.pathname.slice(1) || "Page", `<h1>${u.pathname.slice(1)}</h1>`));
     }
   });

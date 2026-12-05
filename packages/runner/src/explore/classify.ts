@@ -58,6 +58,11 @@ export function ruleLabel(e: Interactable, onSite?: (u: string) => boolean): Lab
   if (e.href && /\/(terms|privacy|cookies?|legal)(\/|$|\?|-)/.test(p)) return rule("legal_link", "links to terms / privacy");
   if (e.href && /\/(cart|basket|bag)(\/|$|\?)/.test(p)) return rule("cart_link", "links to the cart");
   if (/^add to (cart|bag|basket)\b/.test(name)) return rule("add_to_cart", "named add to cart");
+  // Controls named exactly "log in" / "sign up" / "send reset link": a link goes to the page, a button submits the form.
+  const isButton = !e.href && (e.role === "button" || e.tag === "button" || (e.tag === "input" && /^(submit|button|image)$/.test(e.type ?? "")));
+  if (/^(log ?in|sign ?in)$/.test(name)) return e.href ? rule("login_link", "a link named log in / sign in") : isButton ? rule("login_submit", "a button named log in / sign in") : undefined;
+  if (/^(sign ?up|register|create (an )?account)$/.test(name)) return e.href ? rule("signup_link", "a link named sign up / register") : isButton ? rule("signup_submit", "a button named sign up / register") : undefined;
+  if (isButton && /^(send|email|get) (me )?(a |the )?(reset|recovery) (link|email|code)$|^reset (my )?password$/.test(name)) return rule("reset_password_submit", "a button that sends a password reset");
   return undefined;
 }
 

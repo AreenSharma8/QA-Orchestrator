@@ -1,3 +1,5 @@
+import type { AssertionResult, CapabilityResult } from "./playbook.ts";
+
 /**
  * The state graph of an exploration: nodes are page states (by fingerprint), edges are actions taken on elements.
  * Plain data, so it can be written as graph.json, rendered as Mermaid, and stored in the knowledge store later.
@@ -9,11 +11,14 @@ export type ElementStatus =
   | "acted"          // acted on here
   | "covered"        // the same control (site-wide navigation, same link) was acted on in another state
   | "blocked"        // a guardrail refused it (logout, irreversible, leaves the site, payment field)
-  | "needs_data"     // a text field: filled when form data exists (a later step), not clicked
+  | "needs_data"     // a text field that was not filled (filling turned off for the run)
   | "skipped";       // could not be tried: budget, depth, the state could not be reached again, element gone
 
 export interface ElementRecord {
   id: string; role: string; name: string; href?: string; landmark?: string; region?: string; revealedBy?: string;
+  tag?: string; type?: string; form?: string;
+  /** A field that takes typed text (filled with generated data, step 4). */
+  field?: boolean;
   status: ElementStatus; reason?: string;
   /** Step 3: what using it does, from the fixed vocabulary (classify.ts), with confidence and where the label came from. */
   intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none"; intentReason?: string;
@@ -42,7 +47,7 @@ export interface Outcome {
   newTab?: string;               // a new tab/window opened at this URL (closed again)
   dialog?: string;               // an alert/confirm/prompt appeared (dismissed)
   download?: string;             // a download started (cancelled)
-  httpErrors: { url: string; status: number }[];
+  httpErrors: { url: string; status: number; type?: string }[];
   consoleErrors: string[];
   how?: string;                  // which click fallback worked
   ms: number;
@@ -52,8 +57,12 @@ export interface Edge {
   step: number;
   from: string; to: string;
   element: string; elementName: string; role: string;
-  action: "click" | "select";
-  intent?: string;               // filled in by classification (a later step)
+  action: "click" | "select" | "fill";
+  intent?: string;               // from classification (step 3)
+  /** Fields filled for this action (a submit fills its form first). Passwords are not written out: the run's seed recreates them. */
+  fills?: { element: string; name: string; kind: string; value: string }[];
+  /** Checks run after the action (step 4): the core ones and the playbooks'. */
+  assertions?: AssertionResult[];
   status: "ok" | "failed";
   error?: string;
   outcome?: Outcome;
@@ -71,6 +80,24 @@ export interface ExploreGraph {
   log: string[];
   /** How elements were labelled (step 3): by rule, by the model, or not at all. */
   labels?: { rule: number; model: number; unknown: number; calls: number; failedCalls: number; modelConfigured: boolean };
+  /** Step 4: which playbooks applied and why, what they expected, and what failed or was absent. */
+  playbooks?: { names: string[]; source: "set" | "model" | "detected" | "none"; reason?: string; checksFrom: string[] };
+  capabilities?: CapabilityResult[];
+  findings?: Finding[];
+  /** The seed and locale of the generated form data: the same seed fills the same values again. */
+  data?: { seed: number; locale: string };
+}
+
+/** A problem the run found: a check that failed after an action, or a capability the playbook expects that is absent. */
+export interface Finding {
+  kind: "fail" | "absent";
+  playbook: string;              // "core" for the built-in checks
+  check: string;                 // check id, or capability id for "absent"
+  description?: string;
+  step?: number; state?: string; element?: string; elementName?: string;
+  expected?: string; actual?: string;
+  url?: string; screenshot?: string;
+  statesSearched?: number;
 }
 
 export interface Coverage { controls: number; acted: number; blocked: number; needsData: number; skipped: number; untried: number; percent: number }
@@ -119,6 +146,23 @@ export function toMermaid(g: ExploreGraph): string {
   return lines.join("\n");
 }
 
+/** Findings and capabilities as Markdown: failed checks first, then absent capabilities, then what was present. */
+function findingsMd(g: ExploreGraph): string[] {
+  const out: string[] = [], f = g.findings ?? [];
+  if (!g.findings && !g.capabilities) return out;
+  const fails = f.filter((x) => x.kind === "fail"), absent = f.filter((x) => x.kind === "absent");
+  out.push(`## Findings: ${fails.length} failed check(s), ${absent.length} absent capabilit${absent.length === 1 ? "y" : "ies"}`, "");
+  if (fails.length) {
+    out.push("| Step | Check | Element | Expected | Actual | Evidence |", "|---|---|---|---|---|---|");
+    for (const x of fails) out.push(`| ${x.step} | ${x.playbook}/${x.check} | ${esc(x.elementName ?? "").slice(0, 40)} \`${x.element}\` | ${esc(x.expected ?? "")} | ${esc(x.actual ?? "").slice(0, 160)} | ${x.screenshot ? `[screenshot](${x.screenshot.split(/[\\/]/).pop()})` : "—"} |`);
+    out.push("");
+  }
+  if (absent.length) { out.push("Absent:", ""); for (const x of absent) out.push(`- **${x.playbook}/${x.check}**: ${esc(x.description ?? "")}; ${esc(x.actual ?? "")}`); out.push(""); }
+  const present = (g.capabilities ?? []).filter((c) => c.status === "present");
+  if (present.length) { out.push("Present:", ""); for (const c of present) out.push(`- ${c.playbook}/${c.id}: ${c.found.map((x) => `"${esc(x.name).slice(0, 30)}"`).join(", ")}`); out.push(""); }
+  return out;
+}
+
 /** A readable summary (Markdown) with the Mermaid graph, coverage and what was not tried and why. */
 export function toMarkdown(g: ExploreGraph): string {
   const c = coverage(g);
@@ -127,6 +171,8 @@ export function toMarkdown(g: ExploreGraph): string {
     `${g.states.length} state(s), ${g.edges.length} action(s) in ${Math.round(g.ms / 1000)} s; stopped: ${g.stoppedBecause}.`, "",
     `**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails, ${c.needsData} waiting for form data, ${c.skipped} skipped, ${c.untried} not reached).`, "",
     ...(g.labels ? [`**Labels:** ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}.`, ""] : []),
+    ...(g.playbooks ? [`**Playbooks:** ${g.playbooks.names.join(", ") || "none"} (${{ set: "chosen for this run", model: "suggested by the model", detected: "detected from what was found", none: "none matched" }[g.playbooks.source]}${g.playbooks.reason ? `: ${esc(g.playbooks.reason)}` : ""}).${g.data ? ` Form data: seed ${g.data.seed}, locale ${g.data.locale}.` : ""}`, ""] : []),
+    ...findingsMd(g),
     "```mermaid", toMermaid(g), "```", "", "## States", "",
   ];
   for (const s of g.states) {

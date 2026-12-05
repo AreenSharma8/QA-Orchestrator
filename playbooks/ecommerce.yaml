@@ -1,0 +1,38 @@
+# Shops: browsing, search, cart and checkout.
+name: ecommerce
+title: Online shop
+capabilities:
+  - id: browse_products
+    description: A way to open a product or a product listing
+    any:
+      - intent: view_item
+      - intent: nav_link
+        name: "shop|store|product|catalog|collection|categor|men|women|kids|sale|new arrivals"
+  - id: search
+    description: A product search
+    any:
+      - intent: search_input
+      - intent: search_submit
+  - id: add_to_cart
+    description: A way to add an item to the cart
+    any:
+      - intent: add_to_cart
+  - id: cart
+    description: A link to the cart
+    any:
+      - intent: cart_link
+  - id: checkout
+    description: A way to start checkout
+    any:
+      - intent: checkout
+checks:
+  - id: cart_count_goes_up
+    description: Adding an item increases a cart count on the page
+    when: add_to_cart
+    expect:
+      - counter_increases: "cart|basket|bag|item"
+  - id: cart_opens
+    description: The cart link opens the cart
+    when: cart_link
+    expect:
+      - url_matches: "cart|basket|bag"

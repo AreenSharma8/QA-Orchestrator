@@ -21,7 +21,7 @@ before(async () => {
   site = await startExploreSite();
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  g = await exploreGraph(page, `${site.url}/`, { classifier: false }); // no model: this file is about the graph
+  g = await exploreGraph(page, `${site.url}/`, { classifier: false, data: false }); // no model, no form data: this file is about the graph
   await page.close();
 });
 after(async () => { await browser?.close(); site?.close(); });
@@ -51,7 +51,7 @@ test("explore: every control is acted on once; nothing is left untried; the run 
   assert.equal(g.stoppedBecause, "done");
   assert.deepEqual([c.untried, c.skipped], [0, 0], "nothing untried or skipped");
   assert.equal(c.acted + c.blocked + c.needsData, c.controls);
-  assert.equal(c.needsData, 7, "text fields wait for form data: search, login email+password, forgot email, signup name+email+password");
+  assert.equal(c.needsData, 7, "with form filling off, text fields wait: search, login email+password, forgot email, signup name+email+password");
   assert.ok(c.percent > 80, `coverage ${c.percent}%`);
   // hidden kinds were acted on: hover-menu item, 3-dot menu item, tab, accordion, lazy content, shadow DOM, iframe, <select>
   for (const n of ["About us", "Report a problem", "Details", "Shipping questions", "Read the blog", "Subscribe", "Rate this page", "Start chat", "Full specifications"]) assert.ok(edgesNamed(n).length >= 1, `acted on "${n}"`);
@@ -100,7 +100,7 @@ test("explore: outcomes on the edges - dialogs, new tabs, HTTP errors, script er
 
 test("explore: budgets stop the run; what is left is reported as skipped with the reason", async () => {
   const p = await browser.newPage();
-  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3, classifier: false });
+  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3, classifier: false, data: false });
   await p.close();
   assert.equal(small.stoppedBecause, "steps");
   assert.equal(small.edges.length, 3);

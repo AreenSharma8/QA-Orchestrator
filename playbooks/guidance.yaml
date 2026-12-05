@@ -1,0 +1,29 @@
+# Guidance and counselling services (career, education, wellbeing).
+name: guidance
+title: Guidance or counselling service
+capabilities:
+  - id: book_session
+    description: A way to book a session or appointment
+    any:
+      - name: "book|appointment|schedule|consult|session|get started|talk to"
+  - id: advisors
+    description: The counsellors, mentors or experts
+    any:
+      - name: "counsel|mentor|expert|advisor|adviser|coach|our team"
+  - id: resources
+    description: Articles, guides or resources
+    any:
+      - name: "blog|article|guide|resource|insight"
+  - id: contact
+    description: A way to get in touch
+    any:
+      - intent: contact
+      - intent: chat_widget
+      - name: "contact"
+checks:
+  - id: booking_opens_a_form
+    description: A booking link leads somewhere new
+    when: nav_link
+    name: "book|appointment|schedule|consult"
+    expect:
+      - url_changes: true

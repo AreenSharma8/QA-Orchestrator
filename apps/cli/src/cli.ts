@@ -216,7 +216,7 @@ async function main() {
   } else if (cmd === "explore") {
     // Explore step 2: act on every interactable once and build the state graph (no AI). Same scope rules as a run.
     const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? String(f.url ?? "");
-    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--no-ai]");
+    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai]");
     if (!String(f["authorized-by"] ?? "").trim()) throw new Error("--authorized-by is required: state who authorized testing this site");
     const { assertInScope } = await import("@qa/core/scope.ts");
     const scope: Scope = { allowedHosts: [new URL(url).hostname], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"]) };
@@ -232,11 +232,17 @@ async function main() {
       await ctx.route("**/*", (r) => { try { assertInScope(r.request().url(), scope); return r.continue(); } catch { return r.abort("blockedbyclient"); } });
       const page = await ctx.newPage();
       const num = (k: string) => (f[k] !== undefined ? Number(f[k]) : undefined);
-      const g = await exploreGraph(page, url, { maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), ...(f["no-ai"] ? { classifier: false as const } : {}) });
+      const { TestData } = await import("@qa/runner/explore/data.ts");
+      const playbooks = f.playbook ? String(f.playbook).split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+      const data = f["no-fill"] ? (false as const) : new TestData({ seed: num("seed"), locale: f.locale ? String(f.locale) : undefined });
+      const g = await exploreGraph(page, url, { maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), ...(f["no-ai"] ? { classifier: false as const } : {}),
+        playbooks, data, evidenceDir: path.join(outDir, "evidence") });
       fs.writeFileSync(path.join(outDir, "graph.json"), JSON.stringify(g, null, 2));
       fs.writeFileSync(path.join(outDir, "graph.md"), toMarkdown(g));
       const c = coverage(g);
       console.log(`\n${g.states.length} state(s), ${g.edges.length} action(s), coverage ${c.percent}% (${c.acted}/${c.controls - c.blocked}; ${c.blocked} blocked, ${c.needsData} need form data, ${c.skipped} skipped); stopped: ${g.stoppedBecause}`);
+      if (g.playbooks) console.log(`playbooks: ${g.playbooks.names.join(", ") || "none"} (${g.playbooks.source})${g.data ? `; form data seed ${g.data.seed} (${g.data.locale})` : ""}`);
+      for (const x of g.findings ?? []) console.log(x.kind === "fail" ? `FAIL   ${x.playbook}/${x.check} at step ${x.step} on "${x.elementName}": expected ${x.expected}; got ${x.actual}` : `ABSENT ${x.playbook}/${x.check}: ${x.description}`);
       if (g.labels) console.log(`labels: ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}`);
       console.log(`written: ${path.relative(process.cwd(), path.join(outDir, "graph.json"))}, ${path.relative(process.cwd(), path.join(outDir, "graph.md"))}`);
     } finally { await browser.close(); }
@@ -285,7 +291,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--no-ai]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15]\n                [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }

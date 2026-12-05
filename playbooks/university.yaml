@@ -1,0 +1,28 @@
+# Universities, colleges and schools.
+name: university
+title: University or college
+capabilities:
+  - id: programs
+    description: Courses, programmes or departments
+    any:
+      - name: "course|program|programme|degree|department|faculty|school of|academics"
+  - id: admissions
+    description: Admissions or a way to apply
+    any:
+      - name: "admission|apply|application|enrol|enroll"
+  - id: fees
+    description: Fees, tuition or scholarships
+    any:
+      - name: "fee|tuition|scholarship|financial aid"
+  - id: contact
+    description: A way to contact the institution
+    any:
+      - intent: contact
+      - name: "contact"
+checks:
+  - id: apply_opens_a_form
+    description: An apply / admissions link leads somewhere new
+    when: nav_link
+    name: "apply|admission"
+    expect:
+      - url_changes: true

@@ -25,6 +25,7 @@ export interface Interactable {
   visible: boolean; inViewport: boolean; disabled: boolean;
   landmark?: string;             // header, nav, main, footer, aside, form, menu, dialog, tablist ...
   region?: string;               // the page region it sits in: header, nav, main, footer, aside (a menu inside the header is "header")
+  form?: string;                 // the form it belongs to ("form0", "form1", ... in its frame), so a submit button knows its fields
   attrs: { id?: string; name?: string; placeholder?: string; ariaLabel?: string; testId?: string };
   revealedBy?: { id: string; how: "click" | "hover" };
   source: ("dom" | "ax" | "pointer")[];
@@ -38,7 +39,7 @@ export interface Enumeration {
 export interface EnumerateOptions { expand?: boolean; maxExpand?: number; scroll?: boolean; ax?: boolean }
 
 interface Raw { mark: string; tag: string; role: string; name: string; type: string; href: string; rect: { x: number; y: number; width: number; height: number };
-  snippet: string; visible: boolean; inViewport: boolean; disabled: boolean; landmark: string; region: string; attrs: Interactable["attrs"]; toggler: string; source: ("dom" | "ax" | "pointer")[]; expanded: string }
+  snippet: string; visible: boolean; inViewport: boolean; disabled: boolean; landmark: string; region: string; form: string; attrs: Interactable["attrs"]; toggler: string; source: ("dom" | "ax" | "pointer")[]; expanded: string }
 
 const INTERACTIVE_ROLES = ["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "checkbox", "radio", "switch", "combobox", "textbox", "searchbox", "slider", "spinbutton", "option", "treeitem", "listbox"];
 
@@ -84,6 +85,8 @@ function collectInFrame(arg: { roles: string[]; prefix: string }): Raw[] {
     return lm.getAttribute("role") || lm.tagName.toLowerCase();
   };
   const REGION: Record<string, string> = { banner: "header", navigation: "nav", contentinfo: "footer", main: "main", complementary: "aside" };
+  const forms = Array.from(document.querySelectorAll("form"));
+  const formOf = (el: Element) => { const f = (el as HTMLInputElement).form ?? el.closest("form"); return f ? `form${forms.indexOf(f)}` : ""; };
   const regionOf = (el: Element) => {
     const r = el.closest("header,nav,footer,aside,main,[role=banner],[role=navigation],[role=contentinfo],[role=main],[role=complementary]");
     if (!r) return ""; const role = r.getAttribute("role"); return (role && REGION[role]) || r.tagName.toLowerCase();
@@ -130,7 +133,7 @@ function collectInFrame(arg: { roles: string[]; prefix: string }): Raw[] {
       mark, tag, role, name, type: (el.getAttribute("type") ?? "").toLowerCase(), href: tag === "a" ? (el as HTMLAnchorElement).href : "",
       rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), width: Math.round(r.width), height: Math.round(r.height) },
       snippet: html.length > 220 ? `${html.slice(0, 200)}…` : html, visible, inViewport: r.bottom > 0 && r.top < innerHeight,
-      disabled: (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true", landmark: landmarkOf(el), region: regionOf(el),
+      disabled: (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true", landmark: landmarkOf(el), region: regionOf(el), form: formOf(el),
       attrs: { id: el.getAttribute("id") ?? undefined, name: el.getAttribute("name") ?? undefined, placeholder: el.getAttribute("placeholder") ?? undefined, ariaLabel: el.getAttribute("aria-label") ?? undefined, testId: el.getAttribute("data-testid") ?? undefined },
       toggler, source: [el.hasAttribute("data-qa-ax") && !el.matches(sel.replace(",[data-qa-ax]", "")) ? "ax" : src], expanded,
     });
@@ -192,7 +195,7 @@ function toElements(items: { frame: Frame; raw: Raw }[], page: Page, counts = ne
     const n = counts.get(signature) ?? 0; counts.set(signature, n + 1);
     const id = `e${crypto.createHash("sha1").update(`${signature}#${n}`).digest("hex").slice(0, 10)}`;
     return { id, frame: fk, tag: raw.tag, role: raw.role, name: raw.name, type: raw.type || undefined, href: raw.href || undefined, position: raw.rect, snippet: raw.snippet,
-      visible: raw.visible, inViewport: raw.inViewport, disabled: raw.disabled, landmark: raw.landmark || undefined, region: raw.region || undefined, attrs: raw.attrs, source: raw.source, signature: `${signature}#${n}`,
+      visible: raw.visible, inViewport: raw.inViewport, disabled: raw.disabled, landmark: raw.landmark || undefined, region: raw.region || undefined, form: raw.form ? `${fk}#${raw.form}` : undefined, attrs: raw.attrs, source: raw.source, signature: `${signature}#${n}`,
       _mark: raw.mark, _frame: frame, _toggler: raw.toggler, _expanded: raw.expanded };
   });
 }
@@ -255,7 +258,7 @@ export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<E
       }
       // Register what it revealed (ids computed with the shared counts, so a revealed duplicate gets its own ordinal).
       if (how) {
-        const registered = toElements(fresh.map((e) => ({ frame: e._frame, raw: { mark: e._mark, tag: e.tag, role: e.role, name: e.name, type: e.type ?? "", href: e.href ?? "", rect: e.position, snippet: e.snippet, visible: e.visible, inViewport: e.inViewport, disabled: e.disabled, landmark: e.landmark ?? "", region: e.region ?? "", attrs: e.attrs, toggler: e._toggler, source: e.source, expanded: e._expanded } })), page, counts);
+        const registered = toElements(fresh.map((e) => ({ frame: e._frame, raw: { mark: e._mark, tag: e.tag, role: e.role, name: e.name, type: e.type ?? "", href: e.href ?? "", rect: e.position, snippet: e.snippet, visible: e.visible, inViewport: e.inViewport, disabled: e.disabled, landmark: e.landmark ?? "", region: e.region ?? "", form: e.form?.replace(/^.*#/, "") ?? "", attrs: e.attrs, toggler: e._toggler, source: e.source, expanded: e._expanded } })), page, counts);
         for (const e of registered) if (!all.has(e.id)) all.set(e.id, { ...e, revealedBy: { id: t.id, how } });
         expanded.push({ id: t.id, name: t.name, how, revealed: registered.length });
       }
