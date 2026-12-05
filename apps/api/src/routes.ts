@@ -22,6 +22,10 @@ import { runsDir, workspaceProfile } from "@qa/data/runs.ts";
 import { PROFILES } from "@qa/core/profiles.ts";
 import { cancelReply, MAX_UPLOAD_BYTES, saveUpload, uploadPath, warmModel } from "./assist.ts";
 import { errorHandler, jsonBodies, sendFile } from "./http.ts";
+import { openKnowledge, type KnowledgeStore } from "@qa/data/knowledge.ts";
+import { INTENTS } from "@qa/runner/explore/classify.ts";
+
+let knowledge: Promise<KnowledgeStore> | undefined; // opened on first use (the web app's Postgres)
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 interface G { Params: Record<string, string>; Querystring: Record<string, string | undefined>; Body: Record<string, any> | undefined }
@@ -331,6 +335,37 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   r.get("/settings/alerts", auth(), async (req) => M.getAlertSettings(req.user!.workspaceId));
   r.post("/settings/alerts", { ...auth("admin"), ...body({ webhook: { type: ["string", "null"], maxLength: 2000 } }) }, async (req) => {
     await M.setAlertSettings(req.user!, req.body?.webhook ? str(req.body.webhook, 2000) : null); return M.getAlertSettings(req.user!.workspaceId);
+  });
+
+  // ---------- knowledge (explore engine): what runs learnt per site, and people's corrections ----------
+  // Labels are per workspace and site. A correction becomes the element's label (source "human"), overrides what runs
+  // verified, is never overwritten by a run, and is kept in the corrections log; removing it hands the element back.
+  const kn = () => (knowledge ??= openKnowledge({ postgres: true }));
+  const site = (v: unknown) => { const d = str(v, 300).toLowerCase(); if (!d) throw bad("domain is required"); return d; };
+  r.get("/knowledge/intents", auth(), async () => ({ intents: INTENTS }));
+  r.get("/knowledge/sites", auth(), async (req) => (await kn()).sites(req.user!.workspaceId));
+  r.get("/knowledge/labels", auth(), async (req) => (await kn()).labels(req.user!.workspaceId, site(req.query.domain)));
+  r.get("/knowledge/corrections", auth(), async (req) => (await kn()).corrections(req.user!.workspaceId, req.query.domain ? site(req.query.domain) : undefined));
+  r.put("/knowledge/labels", { ...auth(), ...text("domain", "key", "intent", "note") }, async (req) => {
+    const domain = site(req.body?.domain), key = str(req.body?.key, 600), intent = str(req.body?.intent, 60);
+    if (!key) throw bad("key is required");
+    if (!(INTENTS as readonly string[]).includes(intent)) throw bad(`"${intent}" is not an intent`);
+    const l = await (await kn()).correct({ workspaceId: req.user!.workspaceId, domain, elementKey: key, intent, by: req.user!.email, note: str(req.body?.note, 300) || undefined });
+    await audit(req.user!.workspaceId, req.user!.id, "knowledge.correct", { domain, key, intent });
+    return l;
+  });
+  r.delete("/knowledge/labels", auth(), async (req) => {
+    const domain = site(req.query.domain), key = str(req.query.key, 600);
+    const removed = await (await kn()).uncorrect(req.user!.workspaceId, domain, key, req.user!.email);
+    if (!removed) throw Object.assign(new Error("that element has no correction"), { status: 404 });
+    await audit(req.user!.workspaceId, req.user!.id, "knowledge.uncorrect", { domain, key });
+    return { ok: true };
+  });
+  r.get("/knowledge/export", auth(), async (req, reply) => {
+    const domain = req.query.domain ? site(req.query.domain) : undefined;
+    const rows = await (await kn()).exportRows(req.user!.workspaceId, domain);
+    reply.header("content-type", "application/x-ndjson; charset=utf-8").header("content-disposition", `attachment; filename="knowledge${domain ? `-${domain.replace(/[^a-z0-9.-]/g, "_")}` : ""}.jsonl"`);
+    return reply.send(rows.map((x) => JSON.stringify(x)).join("\n") + (rows.length ? "\n" : ""));
   });
 
   // ---------- audit (admins) ----------

@@ -214,9 +214,10 @@ async function main() {
       if (f.out) { fs.writeFileSync(String(f.out), JSON.stringify(e, null, 2)); console.log(`written: ${f.out}`); }
     } finally { await browser.close(); }
   } else if (cmd === "explore") {
-    // Explore step 2: act on every interactable once and build the state graph (no AI). Same scope rules as a run.
+    // The explore engine: act on every interactable once, build the state graph, label, fill, check, find what is
+    // absent, and learn from verified outcomes (knowledge store). Same scope rules as a run.
     const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? String(f.url ?? "");
-    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai]");
+    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id]");
     if (!String(f["authorized-by"] ?? "").trim()) throw new Error("--authorized-by is required: state who authorized testing this site");
     const { assertInScope } = await import("@qa/core/scope.ts");
     const scope: Scope = { allowedHosts: [new URL(url).hostname], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"]) };
@@ -235,7 +236,18 @@ async function main() {
       const { TestData } = await import("@qa/runner/explore/data.ts");
       const playbooks = f.playbook ? String(f.playbook).split(",").map((x) => x.trim()).filter(Boolean) : undefined;
       const data = f["no-fill"] ? (false as const) : new TestData({ seed: num("seed"), locale: f.locale ? String(f.locale) : undefined });
-      const g = await exploreGraph(page, url, { maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), ...(f["no-ai"] ? { classifier: false as const } : {}),
+      // Knowledge: what earlier runs verified and people set for this site (unless --no-learn).
+      const K = f["no-learn"] ? undefined : await import("@qa/data/knowledge.ts").then((m) => m.openKnowledge());
+      const L = await import("@qa/runner/explore/learn.ts");
+      const workspaceId = f.workspace ? String(f.workspace) : "";
+      let classifier: import("@qa/runner/explore/classify.ts").Classifier | undefined;
+      if (K) {
+        const c = await L.classifierFor(K, workspaceId, L.siteOf(url), { model: f["no-ai"] ? false : undefined });
+        classifier = c.classifier;
+        console.log(`knowledge: ${K.where}; ${c.known} label(s) for ${L.siteOf(url)} (${c.human} set by people, ${c.verified} verified)`);
+      } else if (f["no-ai"]) classifier = new (await import("@qa/runner/explore/classify.ts")).Classifier({ model: false });
+      const startedAt = new Date();
+      const g = await exploreGraph(page, url, { maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), classifier,
         playbooks, data, evidenceDir: path.join(outDir, "evidence") });
       fs.writeFileSync(path.join(outDir, "graph.json"), JSON.stringify(g, null, 2));
       fs.writeFileSync(path.join(outDir, "graph.md"), toMarkdown(g));
@@ -244,8 +256,55 @@ async function main() {
       if (g.playbooks) console.log(`playbooks: ${g.playbooks.names.join(", ") || "none"} (${g.playbooks.source})${g.data ? `; form data seed ${g.data.seed} (${g.data.locale})` : ""}`);
       for (const x of g.findings ?? []) console.log(x.kind === "fail" ? `FAIL   ${x.playbook}/${x.check} at step ${x.step} on "${x.elementName}": expected ${x.expected}; got ${x.actual}` : `ABSENT ${x.playbook}/${x.check}: ${x.description}`);
       if (g.labels) console.log(`labels: ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}`);
+      if (K) {
+        const r = await L.recordRun(K, g, { workspaceId, startedAt });
+        console.log(`knowledge: run ${r.runId} saved; learnt ${r.verified} verified label(s), ${r.unverified} unverified (not reused)${r.keptHuman ? `; ${r.keptHuman} label(s) set by people kept` : ""}`);
+        await K.close();
+      }
       console.log(`written: ${path.relative(process.cwd(), path.join(outDir, "graph.json"))}, ${path.relative(process.cwd(), path.join(outDir, "graph.md"))}`);
     } finally { await browser.close(); }
+  } else if (cmd === "knowledge") {
+    // The knowledge store: what explore runs learnt per site, people's corrections, and the dataset export.
+    // Words that are not flags and not a flag's value, in order: the subcommand, then its arguments.
+    const pos: string[] = [];
+    for (let i = 0; i < rest.length; i++) { if (rest[i].startsWith("--")) { if (rest[i + 1] && !rest[i + 1].startsWith("--")) i++; } else pos.push(rest[i]); }
+    const [sub = "", ...args] = pos;
+    const usage = "usage: qa knowledge sites | labels <domain> [--source human|verified|llm_unverified] | label <domain> <element key> <intent> --by <name> [--note text] | unlabel <domain> <element key> --by <name> | corrections [domain] | export --out file.jsonl [--domain d]   (all: [--workspace id] [--sqlite file])";
+    const { openKnowledge } = await import("@qa/data/knowledge.ts");
+    const K = await openKnowledge({ sqliteFile: f.sqlite ? String(f.sqlite) : undefined });
+    const ws = f.workspace ? String(f.workspace) : "";
+    try {
+      console.log(`knowledge store: ${K.where}${ws ? ` (workspace ${ws})` : ""}`);
+      if (sub === "sites") {
+        const s = await K.sites(ws);
+        if (!s.length) console.log("nothing learnt yet: run qa explore first");
+        for (const x of s) console.log(`${x.domain.padEnd(40)} ${String(x.labels).padStart(5)} label(s): ${x.human} by people, ${x.verified} verified, ${x.unverified} unverified; ${x.runs} run(s)${x.lastRun ? `, last ${x.lastRun.slice(0, 16).replace("T", " ")}` : ""}`);
+      } else if (sub === "labels") {
+        if (!args[0]) throw new Error(usage);
+        const want = f.source ? String(f.source) : undefined;
+        for (const l of (await K.labels(ws, args[0].toLowerCase())).filter((x) => !want || x.source === want))
+          console.log(`${l.elementKey.padEnd(44)} ${l.intent.padEnd(22)} ${l.source.padEnd(15)} ${JSON.stringify(l.name.slice(0, 36)).padEnd(40)} ${l.role}${l.source === "verified" ? `  (${l.verifiedRuns} run(s), ${l.lastVerifiedAt?.slice(0, 10)})` : l.source === "human" ? `  (by ${l.updatedBy})` : ""}`);
+      } else if (sub === "label") {
+        const [domain, key, intent] = args;
+        if (!domain || !key || !intent) throw new Error(usage);
+        const { INTENTS } = await import("@qa/runner/explore/classify.ts");
+        if (!(INTENTS as readonly string[]).includes(intent)) throw new Error(`"${intent}" is not an intent; choose one of: ${INTENTS.join(", ")}`);
+        if (!String(f.by ?? "").trim()) throw new Error("--by <name> is required: say who made the correction");
+        const l = await K.correct({ workspaceId: ws, domain: domain.toLowerCase(), elementKey: key, intent, by: String(f.by), note: f.note ? String(f.note) : undefined });
+        console.log(`${l.elementKey} on ${l.domain} is now ${l.intent} (set by ${l.updatedBy}); runs use it from now on and never overwrite it`);
+      } else if (sub === "unlabel") {
+        const [domain, key] = args;
+        if (!domain || !key || !String(f.by ?? "").trim()) throw new Error(usage);
+        console.log((await K.uncorrect(ws, domain.toLowerCase(), key, String(f.by))) ? `correction removed: ${key} is learnt by runs again` : `${key} has no correction on ${domain}`);
+      } else if (sub === "corrections") {
+        for (const c of await K.corrections(ws, args[0]?.toLowerCase())) console.log(`${c.at.slice(0, 16).replace("T", " ")}  ${c.domain}  ${c.elementKey}  ${c.oldIntent ?? "(none)"} -> ${c.intent}  by ${c.by}${c.note ? `: ${c.note}` : ""}`);
+      } else if (sub === "export") {
+        if (!f.out) throw new Error(usage);
+        const rows = await K.exportRows(ws, f.domain ? String(f.domain).toLowerCase() : undefined);
+        fs.writeFileSync(String(f.out), rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
+        console.log(`exported ${rows.length} row(s) (${rows.filter((r) => r.source === "verified").length} verified step(s), ${rows.filter((r) => r.source === "human").length} label(s) set by people) to ${f.out}`);
+      } else throw new Error(usage);
+    } finally { await K.close(); }
   } else if (cmd === "browsers") {
     // Every browser target, and whether it can be used from here; --check <url> opens the page on each one.
     const T = await import("@qa/runner/browsers/targets.ts");
@@ -291,7 +350,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15]\n                [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15]\n                [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id]\n       qa knowledge sites | labels <domain> | label <domain> <key> <intent> --by <name> | unlabel <domain> <key> --by <name> | corrections | export --out f.jsonl\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }

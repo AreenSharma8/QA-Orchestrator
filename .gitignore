@@ -25,3 +25,6 @@ apps/web/.next/
 apps/web/.next-ui/
 apps/web/out/
 *.tsbuildinfo
+
+# explore knowledge store for command-line runs without DATABASE_URL (QA_KNOWLEDGE_DB)
+.qa/

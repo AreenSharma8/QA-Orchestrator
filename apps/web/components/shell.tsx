@@ -47,7 +47,7 @@ export function Brand() {
   return <Link href="/" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-fg"><Mark />QA Orchestrator</Link>;
 }
 
-export const NAV: [string, string][] = [["/", "Workspace"], ["/history", "Run history"], ["/exports", "Exported tickets"], ["/settings", "Settings"]];
+export const NAV: [string, string][] = [["/", "Workspace"], ["/history", "Run history"], ["/exports", "Exported tickets"], ["/knowledge", "Knowledge"], ["/settings", "Settings"]];
 /** The main navigation as capsule tags (white-to-blue gradient on hover; the current page outlined). */
 export function CapsuleNav({ className = "" }: { className?: string }) {
   const path = usePathname();

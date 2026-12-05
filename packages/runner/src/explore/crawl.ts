@@ -78,8 +78,12 @@ function readCounters(): { key: string; value: number }[] {
 }
 const CHROME = new Set(["header", "nav", "footer"]);
 
-/** The control's identity for "tried once": site-wide (links, header/nav/footer controls) or per page pattern. */
-const keyOf = (e: Interactable, url: string) => (e.href || (e.region && CHROME.has(e.region)) ? e.id : `${normUrl(url)}|${e.id}`);
+/**
+ * The control's identity for "tried once" and for the knowledge store: site-wide (links, header/nav/footer controls)
+ * is the element id; any other control is the page's path pattern plus the id. The host is left out (the store keeps
+ * the site separately), so the key is the same across runs, ports and http/https.
+ */
+const keyOf = (e: Interactable, url: string) => (e.href || (e.region && CHROME.has(e.region)) ? e.id : `${normUrl(url).replace(/^[a-z]+:\/\/[^/]+/i, "")}|${e.id}`);
 
 export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptions = {}): Promise<ExploreGraph> {
   const t0 = Date.now();
@@ -154,7 +158,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     });
     // Step 3: an intent for every element. A label can only add a block (an icon-only logout), never lift one.
     if (classifier) {
-      const labels = await classifier.classify(e.elements, { url: e.url, title: e.title, onSite, signal: o.signal }, (x) => keyOf(x, e.url));
+      const labels = await classifier.classify(e.elements, { url: e.url, title: e.title, onSite, signal: o.signal, state: fp.id }, (x) => keyOf(x, e.url));
       for (const rec of elements) {
         const l = labels.get(rec.id); if (!l) continue;
         Object.assign(rec, { intent: l.intent, confidence: l.confidence, intentSource: l.source, intentReason: l.reason });
@@ -306,6 +310,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   }
   const labelled = [...states.values()].flatMap((s) => s.elements);
   const labels = classifier ? { rule: labelled.filter((x) => x.intentSource === "rule").length, model: labelled.filter((x) => x.intentSource === "model").length, unknown: labelled.filter((x) => x.intentSource === "none").length,
+    verified: labelled.filter((x) => x.intentSource === "verified").length, human: labelled.filter((x) => x.intentSource === "human").length, stale: classifier.reuse.stale,
     calls: classifier.calls.length, failedCalls: classifier.calls.filter((c) => !c.ok).length, modelConfigured: classifier.modelConfigured } : undefined;
   // Which playbooks apply: a person's choice, else the model's suggestion, else detection from what was found.
   const reached = [...states.values()];

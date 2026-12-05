@@ -21,7 +21,7 @@ export interface ElementRecord {
   field?: boolean;
   status: ElementStatus; reason?: string;
   /** Step 3: what using it does, from the fixed vocabulary (classify.ts), with confidence and where the label came from. */
-  intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none"; intentReason?: string;
+  intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none" | "verified" | "human"; intentReason?: string;
   /** The key used to decide whether this control was already tried somewhere (site-wide controls share one). */
   key: string;
 }
@@ -79,7 +79,9 @@ export interface ExploreGraph {
   steps: number; ms: number;
   log: string[];
   /** How elements were labelled (step 3): by rule, by the model, or not at all. */
-  labels?: { rule: number; model: number; unknown: number; calls: number; failedCalls: number; modelConfigured: boolean };
+  labels?: { rule: number; model: number; unknown: number; calls: number; failedCalls: number; modelConfigured: boolean;
+    /** Step 5: labels reused from the knowledge store (verified by an earlier run, or set by a person), and stored ones not reused because they were too old or for another state. */
+    verified?: number; human?: number; stale?: number };
   /** Step 4: which playbooks applied and why, what they expected, and what failed or was absent. */
   playbooks?: { names: string[]; source: "set" | "model" | "detected" | "none"; reason?: string; checksFrom: string[] };
   capabilities?: CapabilityResult[];
@@ -170,7 +172,7 @@ export function toMarkdown(g: ExploreGraph): string {
     `# Exploration of ${g.startUrl}`, "",
     `${g.states.length} state(s), ${g.edges.length} action(s) in ${Math.round(g.ms / 1000)} s; stopped: ${g.stoppedBecause}.`, "",
     `**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails, ${c.needsData} waiting for form data, ${c.skipped} skipped, ${c.untried} not reached).`, "",
-    ...(g.labels ? [`**Labels:** ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}.`, ""] : []),
+    ...(g.labels ? [`**Labels:** ${g.labels.human ? `${g.labels.human} set by a person, ` : ""}${g.labels.verified ? `${g.labels.verified} verified on earlier runs, ` : ""}${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}.`, ""] : []),
     ...(g.playbooks ? [`**Playbooks:** ${g.playbooks.names.join(", ") || "none"} (${{ set: "chosen for this run", model: "suggested by the model", detected: "detected from what was found", none: "none matched" }[g.playbooks.source]}${g.playbooks.reason ? `: ${esc(g.playbooks.reason)}` : ""}).${g.data ? ` Form data: seed ${g.data.seed}, locale ${g.data.locale}.` : ""}`, ""] : []),
     ...findingsMd(g),
     "```mermaid", toMermaid(g), "```", "", "## States", "",

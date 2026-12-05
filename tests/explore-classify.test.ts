@@ -28,6 +28,8 @@ before(async () => {
     let body = ""; for await (const c of req) body += c;
     if (mode === "fail") { res.writeHead(500); res.end("{}"); return; }
     const j = JSON.parse(body) as { messages: { content: string }[]; response_format: { json_schema: { schema: { properties: { labels: { items: { properties: { id: { enum: string[] }; intent: { enum: string[] } } } } } } } } };
+    // The explorer also asks for a site type (step 4); this file is about labels, so it suggests none.
+    if (!j.response_format.json_schema.schema.properties.labels) { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ site_types: [], reason: "mock" }) } }] })); return; }
     const items = j.response_format.json_schema.schema.properties.labels.items.properties;
     const user = j.messages[1].content;
     reqs.push({ user, system: j.messages[0].content, ids: items.id.enum, intents: items.intent.enum });
@@ -69,7 +71,10 @@ test("rules: obvious intents need no model; anything that needs judgment is left
   assert.equal(r(el("Sign out")), "logout");
   assert.equal(r(el("Partner", "https://example.org/x")), "external_link");
   assert.equal(r(el("Mail us", "mailto:a@b.test")), "contact");
-  for (const n of ["Shop", "Browse the shop", "Create one", "More options", "Log in"]) assert.equal(r(byName(n === "Create one" || n === "Log in" ? login : home, n)), undefined, `"${n}" is left to the model`);
+  // Exact names: a link named "Login" goes to the sign-in page, a button named "Log in" submits it.
+  assert.equal(r(byName(home, "Login")), "login_link");
+  assert.equal(r(byName(login, "Log in")), "login_submit");
+  for (const n of ["Shop", "Browse the shop", "Create one", "More options"]) assert.equal(r(byName(n === "Create one" ? login : home, n)), undefined, `"${n}" is left to the model`);
 });
 
 test("model: one batched call per page; only listed ids and allowed intents; bad answers are dropped", async () => {
@@ -87,7 +92,7 @@ test("model: one batched call per page; only listed ids and allowed intents; bad
   assert.equal(labels.size, login.elements.length);
   assert.ok(!labels.has("e0000000000"));
   for (const l of labels.values()) assert.ok(([...INTENTS, "unknown"] as string[]).includes(l.intent) && l.confidence >= 0 && l.confidence <= 1, JSON.stringify(l));
-  assert.deepEqual([labels.get(byName(login, "Log in").id)!.intent, labels.get(byName(login, "Log in").id)!.source], ["login_submit", "model"]);
+  assert.deepEqual([labels.get(byName(login, "Create one").id)!.intent, labels.get(byName(login, "Create one").id)!.source], ["signup_link", "model"]);
   assert.equal(labels.get(byName(login, "Forgot password?").id)!.source, "rule");
   const [first, second] = q.user.split("\n").filter((l) => /^e[0-9a-f]{10} \|/.test(l)).map((l) => l.split(" | ")[0]);
   // the first listed element got a second label ("logout") from the model: the first one counts
@@ -107,8 +112,10 @@ test("model: confidence is clamped; controls shared by pages are labelled once p
   // Only an element still "unknown" after the first page is asked about again (the mock gave it an invalid intent).
   assert.deepEqual(twice.map((id) => a.get(id)!.intent), twice.map(() => "unknown"), "labelled elements are never sent twice");
   assert.ok(twice.length <= 1);
-  assert.equal(a.get(byName(home, "Login").id)!.source, "model");
-  assert.ok(!reqs[1].ids.includes(byName(shop, "Login").id), "the header link labelled on the home page is not sent again");
+  // a header control the model labelled on the home page, also shown on /shop
+  const shared = shop.elements.find((e) => e.region === "header" && a.get(e.id)?.source === "model")!;
+  assert.ok(shared, "a model-labelled header control is on both pages");
+  assert.ok(reqs[0].ids.includes(shared.id) && !reqs[1].ids.includes(shared.id), `"${shared.name}" labelled on the home page is not sent again`);
 });
 
 test("model failures: labels are unknown with the reason, and after 3 failed calls the model is not asked again", async () => {

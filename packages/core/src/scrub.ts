@@ -3,7 +3,8 @@ import { redact } from "./redact.ts";
 /** Removes test credentials and session material from captured traffic before anything is stored or streamed. */
 export const SENSITIVE_HEADERS = new Set(["authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key", "x-auth-token", "x-csrf-token"]);
 const JSON_KEYS = /("(?:password|passwd|pass|pwd|token|access_?token|refresh_?token|id_?token|secret|api_?key|otp|cvv|card_?number)"\s*:\s*)"[^"]*"/gi;
-const FORM_KEYS = /(^|&)((?:password|passwd|pwd|token|otp|cvv)=)[^&]*/gi;
+// A form value ends at the next field (&) or at whitespace: a URL inside a longer text must not take the rest with it.
+const FORM_KEYS = /(^|[&?])((?:password|passwd|pwd|token|otp|cvv)=)[^&\s]*/gi;
 
 export function scrubText(s: string | undefined, secrets: string[]): string | undefined {
   if (s === undefined || s === null) return s;
