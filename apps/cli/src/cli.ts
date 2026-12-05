@@ -186,6 +186,33 @@ async function main() {
     const files = walk(src).map((x) => path.relative(src, x)).filter(only);
     for (const r of files) { const to = path.join(repo, "visual-baselines", r); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(path.join(src, r), to); }
     console.log(`approved ${files.length} baseline(s) into ${path.join(repo, "visual-baselines")}${f["approved-by"] ? ` (by ${f["approved-by"]})` : ""}`);
+  } else if (cmd === "enumerate") {
+    // Explore step 1, on its own: every interactable on one page, with stable ids (no AI). Same scope rules as a run.
+    const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? String(f.url ?? "");
+    if (!url) throw new Error("usage: qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]");
+    if (!String(f["authorized-by"] ?? "").trim()) throw new Error("--authorized-by is required: state who authorized testing this site");
+    const { assertInScope } = await import("@qa/core/scope.ts");
+    const scope: Scope = { allowedHosts: [new URL(url).hostname], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"]) };
+    assertInScope(url, scope);
+    const { chromium } = await import("playwright");
+    const { observePage } = await import("@qa/runner/explore/observe.ts");
+    const { enumerate } = await import("@qa/runner/explore/enumerate.ts");
+    const { gotoResilient } = await import("@qa/runner/resilient.ts");
+    const browser = await chromium.launch();
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 850 } });
+      await ctx.route("**/*", (r) => { try { assertInScope(r.request().url(), scope); return r.continue(); } catch { return r.abort("blockedbyclient"); } });
+      const page = await ctx.newPage();
+      const g = await gotoResilient(page, url);
+      if (g.error) throw new Error(`the page did not open: ${g.error}`);
+      const o = await observePage(page);
+      for (const d of o.dismissed) console.log(`dismissed ${d.kind} "${d.label}" (${d.how})`);
+      const e = await enumerate(page, { expand: !f["no-expand"] });
+      console.log(`${e.elements.length} interactable(s) on ${e.url} in ${e.ms} ms (${e.frames} frame(s), ${e.expanded.length} menu(s)/panel(s) opened)`);
+      for (const x of e.elements) console.log(`  ${x.id}  ${x.role.padEnd(10)} ${JSON.stringify(x.name.slice(0, 40)).padEnd(44)} ${x.href ? new URL(x.href).pathname : ""}${x.frame ? "  [in a frame]" : ""}${x.revealedBy ? `  [revealed by ${x.revealedBy.how}]` : ""}`);
+      for (const n of e.notes) console.log(`note: ${n}`);
+      if (f.out) { fs.writeFileSync(String(f.out), JSON.stringify(e, null, 2)); console.log(`written: ${f.out}`); }
+    } finally { await browser.close(); }
   } else if (cmd === "browsers") {
     // Every browser target, and whether it can be used from here; --check <url> opens the page on each one.
     const T = await import("@qa/runner/browsers/targets.ts");
@@ -231,7 +258,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }
