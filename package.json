@@ -23,7 +23,8 @@
     "web:dev": "npm run dev -w apps/web",
     "web:build": "npm run build -w apps/web",
     "worker": "tsx apps/worker/src/main.ts",
-    "ai:check": "tsx apps/cli/scripts/check-ai.ts"
+    "ai:check": "tsx apps/cli/scripts/check-ai.ts",
+    "ai:smoke": "tsx apps/cli/scripts/ai-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
