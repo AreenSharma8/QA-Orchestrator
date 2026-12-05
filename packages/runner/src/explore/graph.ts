@@ -1,0 +1,140 @@
+/**
+ * The state graph of an exploration: nodes are page states (by fingerprint), edges are actions taken on elements.
+ * Plain data, so it can be written as graph.json, rendered as Mermaid, and stored in the knowledge store later.
+ */
+
+/** What happened to one element of a state. */
+export type ElementStatus =
+  | "untried"        // not acted on yet
+  | "acted"          // acted on here
+  | "covered"        // the same control (site-wide navigation, same link) was acted on in another state
+  | "blocked"        // a guardrail refused it (logout, irreversible, leaves the site, payment field)
+  | "needs_data"     // a text field: filled when form data exists (a later step), not clicked
+  | "skipped";       // could not be tried: budget, depth, the state could not be reached again, element gone
+
+export interface ElementRecord {
+  id: string; role: string; name: string; href?: string; landmark?: string; region?: string; revealedBy?: string;
+  status: ElementStatus; reason?: string;
+  /** The key used to decide whether this control was already tried somewhere (site-wide controls share one). */
+  key: string;
+}
+
+export interface StateNode {
+  id: string;                    // fingerprint id
+  url: string;                   // the URL it was seen at (actual, not normalised)
+  normUrl: string;
+  title: string;
+  depth: number;                 // actions from the start state
+  /** How the state was first reached: from which state, by acting on which element. Absent for the start state. */
+  parent?: { state: string; element: string };
+  elements: ElementRecord[];
+  firstSeenStep: number;
+  visits: number;
+}
+
+export interface Outcome {
+  urlBefore: string; urlAfter: string;
+  navigated: boolean;            // the document URL changed
+  newState: boolean;             // the resulting state had not been seen before
+  sameState: boolean;            // nothing structural changed
+  newTab?: string;               // a new tab/window opened at this URL (closed again)
+  dialog?: string;               // an alert/confirm/prompt appeared (dismissed)
+  download?: string;             // a download started (cancelled)
+  httpErrors: { url: string; status: number }[];
+  consoleErrors: string[];
+  how?: string;                  // which click fallback worked
+  ms: number;
+}
+
+export interface Edge {
+  step: number;
+  from: string; to: string;
+  element: string; elementName: string; role: string;
+  action: "click" | "select";
+  intent?: string;               // filled in by classification (a later step)
+  status: "ok" | "failed";
+  error?: string;
+  outcome?: Outcome;
+}
+
+export interface Budget { maxSteps: number; maxDepth: number; maxMs: number }
+
+export interface ExploreGraph {
+  start: string; startUrl: string;
+  states: StateNode[];
+  edges: Edge[];
+  stoppedBecause: "done" | "steps" | "time" | "stopped";
+  budget: Budget;
+  steps: number; ms: number;
+  log: string[];
+}
+
+export interface Coverage { controls: number; acted: number; blocked: number; needsData: number; skipped: number; untried: number; percent: number }
+
+/**
+ * Coverage over distinct controls (a site-wide link counts once, however many states show it): acted divided by the
+ * controls that could be acted on (all of them minus those a guardrail blocked). Text fields waiting for form data
+ * count as not acted.
+ */
+export function coverage(g: Pick<ExploreGraph, "states">): Coverage {
+  const best = new Map<string, ElementStatus>();
+  const rank: Record<ElementStatus, number> = { acted: 5, covered: 5, blocked: 4, needs_data: 3, skipped: 2, untried: 1 };
+  for (const s of g.states) for (const e of s.elements) { const b = best.get(e.key); if (!b || rank[e.status] > rank[b]) best.set(e.key, e.status); }
+  const v = [...best.values()], n = (st: ElementStatus[]) => v.filter((x) => st.includes(x)).length;
+  const acted = n(["acted", "covered"]), blocked = n(["blocked"]);
+  return { controls: v.length, acted, blocked, needsData: n(["needs_data"]), skipped: n(["skipped"]), untried: n(["untried"]), percent: v.length - blocked ? Math.round((acted / (v.length - blocked)) * 1000) / 10 : 100 };
+}
+
+/** A state's label: its path and title; a state of the same page as the one it came from is named by what opened it. */
+const label = (s: StateNode, g?: Pick<ExploreGraph, "states">) => {
+  let p = s.url; try { const u = new URL(s.url); p = `${u.pathname}${u.search}`; } catch { /* keep */ }
+  const parent = s.parent && g?.states.find((x) => x.id === s.parent!.state);
+  if (parent && parent.normUrl === s.normUrl) { const el = parent.elements.find((e) => e.id === s.parent!.element); return `${p} after "${(el?.name ?? s.parent!.element).slice(0, 30)}"`; }
+  return `${p}${s.title ? ` · ${s.title}` : ""}`.slice(0, 60);
+};
+const esc = (t: string) => t.replace(/["`<>{}|[\]]/g, " ").replace(/\s+/g, " ").trim();
+/** Mermaid label text: quotes as entities, characters that break the syntax removed. */
+const mm = (t: string) => t.replace(/"/g, "#quot;").replace(/[`<>{}|[\]]/g, " ").replace(/\s+/g, " ").trim();
+
+/** A Mermaid flowchart: one node per state (green: everything tried, amber: some, grey: none), one arrow per distinct transition. */
+export function toMermaid(g: ExploreGraph): string {
+  const ids = new Map(g.states.map((s, i) => [s.id, `S${i}`]));
+  const lines = ["flowchart LR"];
+  for (const s of g.states) {
+    const open = s.elements.filter((e) => e.status === "untried" || e.status === "skipped").length, done = s.elements.filter((e) => e.status === "acted" || e.status === "covered").length;
+    const cls = open === 0 ? "full" : done > 0 ? "partial" : "none";
+    lines.push(`  ${ids.get(s.id)}["${mm(label(s, g))}"]:::${cls}`);
+  }
+  const seen = new Set<string>();
+  for (const e of g.edges) {
+    if (e.status !== "ok" || e.from === e.to) continue;
+    const k = `${e.from}>${e.to}>${e.elementName}`; if (seen.has(k)) continue; seen.add(k);
+    lines.push(`  ${ids.get(e.from)} -->|"${mm(e.elementName || e.role).slice(0, 30) || "?"}"| ${ids.get(e.to)}`);
+  }
+  lines.push("  classDef full fill:#d9f2e3,stroke:#2f8f5b", "  classDef partial fill:#fff1cc,stroke:#b7860b", "  classDef none fill:#eeeeee,stroke:#888888");
+  return lines.join("\n");
+}
+
+/** A readable summary (Markdown) with the Mermaid graph, coverage and what was not tried and why. */
+export function toMarkdown(g: ExploreGraph): string {
+  const c = coverage(g);
+  const out = [
+    `# Exploration of ${g.startUrl}`, "",
+    `${g.states.length} state(s), ${g.edges.length} action(s) in ${Math.round(g.ms / 1000)} s; stopped: ${g.stoppedBecause}.`, "",
+    `**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails, ${c.needsData} waiting for form data, ${c.skipped} skipped, ${c.untried} not reached).`, "",
+    "```mermaid", toMermaid(g), "```", "", "## States", "",
+  ];
+  for (const s of g.states) {
+    out.push(`### ${label(s, g)} \`${s.id}\``, "", `Depth ${s.depth}${s.parent ? `, reached from \`${s.parent.state}\` via \`${s.parent.element}\`` : " (start)"}.`, "");
+    out.push("| Element | Role | Name | Status |", "|---|---|---|---|");
+    for (const e of s.elements) out.push(`| \`${e.id}\` | ${e.role} | ${esc(e.name).slice(0, 50) || "—"} | ${e.status}${e.reason ? `: ${esc(e.reason)}` : ""} |`);
+    out.push("");
+  }
+  const bad = g.edges.filter((e) => e.status === "failed" || e.outcome?.httpErrors.length || e.outcome?.consoleErrors.length);
+  if (bad.length) {
+    out.push("## Problems seen while acting", "");
+    for (const e of bad) out.push(`- step ${e.step}, \`${e.element}\` "${esc(e.elementName)}": ${e.error ?? ""}${e.outcome?.httpErrors.map((h) => ` HTTP ${h.status} ${h.url}`).join(";") ?? ""}${e.outcome?.consoleErrors.map((m) => ` console: ${esc(m).slice(0, 120)}`).join(";") ?? ""}`);
+    out.push("");
+  }
+  return out.join("\n");
+}

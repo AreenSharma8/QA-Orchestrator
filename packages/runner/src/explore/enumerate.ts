@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Frame, Page } from "playwright";
+import type { Frame, Locator, Page } from "playwright";
 
 /**
  * enumerate: list every interactable on the current page, deterministically, with no model involved.
@@ -24,6 +24,7 @@ export interface Interactable {
   snippet: string;               // short outerHTML
   visible: boolean; inViewport: boolean; disabled: boolean;
   landmark?: string;             // header, nav, main, footer, aside, form, menu, dialog, tablist ...
+  region?: string;               // the page region it sits in: header, nav, main, footer, aside (a menu inside the header is "header")
   attrs: { id?: string; name?: string; placeholder?: string; ariaLabel?: string; testId?: string };
   revealedBy?: { id: string; how: "click" | "hover" };
   source: ("dom" | "ax" | "pointer")[];
@@ -37,7 +38,7 @@ export interface Enumeration {
 export interface EnumerateOptions { expand?: boolean; maxExpand?: number; scroll?: boolean; ax?: boolean }
 
 interface Raw { mark: string; tag: string; role: string; name: string; type: string; href: string; rect: { x: number; y: number; width: number; height: number };
-  snippet: string; visible: boolean; inViewport: boolean; disabled: boolean; landmark: string; attrs: Interactable["attrs"]; toggler: string; source: ("dom" | "ax" | "pointer")[]; expanded: string }
+  snippet: string; visible: boolean; inViewport: boolean; disabled: boolean; landmark: string; region: string; attrs: Interactable["attrs"]; toggler: string; source: ("dom" | "ax" | "pointer")[]; expanded: string }
 
 const INTERACTIVE_ROLES = ["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "checkbox", "radio", "switch", "combobox", "textbox", "searchbox", "slider", "spinbutton", "option", "treeitem", "listbox"];
 
@@ -82,6 +83,11 @@ function collectInFrame(arg: { roles: string[]; prefix: string }): Raw[] {
     if (!lm) return "";
     return lm.getAttribute("role") || lm.tagName.toLowerCase();
   };
+  const REGION: Record<string, string> = { banner: "header", navigation: "nav", contentinfo: "footer", main: "main", complementary: "aside" };
+  const regionOf = (el: Element) => {
+    const r = el.closest("header,nav,footer,aside,main,[role=banner],[role=navigation],[role=contentinfo],[role=main],[role=complementary]");
+    if (!r) return ""; const role = r.getAttribute("role"); return (role && REGION[role]) || r.tagName.toLowerCase();
+  };
   const sel = "a[href],button,input:not([type=hidden]),select,textarea,summary,[onclick],[tabindex]:not([tabindex='-1']),[contenteditable=''],[contenteditable=true],[data-qa-ax]," + arg.roles.map((r) => `[role=${r}]`).join(",");
   // Query the document and every open shadow root inside it (web components hide their controls there).
   const deepAll = (q: string): HTMLElement[] => {
@@ -124,7 +130,7 @@ function collectInFrame(arg: { roles: string[]; prefix: string }): Raw[] {
       mark, tag, role, name, type: (el.getAttribute("type") ?? "").toLowerCase(), href: tag === "a" ? (el as HTMLAnchorElement).href : "",
       rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), width: Math.round(r.width), height: Math.round(r.height) },
       snippet: html.length > 220 ? `${html.slice(0, 200)}…` : html, visible, inViewport: r.bottom > 0 && r.top < innerHeight,
-      disabled: (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true", landmark: landmarkOf(el),
+      disabled: (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true", landmark: landmarkOf(el), region: regionOf(el),
       attrs: { id: el.getAttribute("id") ?? undefined, name: el.getAttribute("name") ?? undefined, placeholder: el.getAttribute("placeholder") ?? undefined, ariaLabel: el.getAttribute("aria-label") ?? undefined, testId: el.getAttribute("data-testid") ?? undefined },
       toggler, source: [el.hasAttribute("data-qa-ax") && !el.matches(sel.replace(",[data-qa-ax]", "")) ? "ax" : src], expanded,
     });
@@ -186,9 +192,37 @@ function toElements(items: { frame: Frame; raw: Raw }[], page: Page, counts = ne
     const n = counts.get(signature) ?? 0; counts.set(signature, n + 1);
     const id = `e${crypto.createHash("sha1").update(`${signature}#${n}`).digest("hex").slice(0, 10)}`;
     return { id, frame: fk, tag: raw.tag, role: raw.role, name: raw.name, type: raw.type || undefined, href: raw.href || undefined, position: raw.rect, snippet: raw.snippet,
-      visible: raw.visible, inViewport: raw.inViewport, disabled: raw.disabled, landmark: raw.landmark || undefined, attrs: raw.attrs, source: raw.source, signature: `${signature}#${n}`,
+      visible: raw.visible, inViewport: raw.inViewport, disabled: raw.disabled, landmark: raw.landmark || undefined, region: raw.region || undefined, attrs: raw.attrs, source: raw.source, signature: `${signature}#${n}`,
       _mark: raw.mark, _frame: frame, _toggler: raw.toggler, _expanded: raw.expanded };
   });
+}
+
+/** Where each element of the page's latest enumeration is (its frame and DOM marker), so it can be acted on by id. */
+let enumSeq = 0; // makes DOM markers unique per enumeration, so a marker from an earlier page load never matches a new element
+const handles = new WeakMap<Page, Map<string, { frame: Frame; mark: string; revealedBy: Interactable["revealedBy"] }>>();
+
+/**
+ * Finds an element of the latest enumeration of this page by its stable id. If it sits in a menu or panel, the
+ * control that reveals it is opened first (hover or click, as recorded). If the marker is gone (the page re-rendered),
+ * the page is listed again (quickly, without opening menus) and the id looked up afresh. Returns null when the element
+ * is no longer on the page.
+ */
+export async function locate(page: Page, id: string): Promise<Locator | null> {
+  const find = async () => {
+    const h = handles.get(page)?.get(id); if (!h || h.frame.isDetached()) return null;
+    const loc = h.frame.locator(`[data-qa-e="${h.mark}"]`).first();
+    return (await loc.count().catch(() => 0)) ? { loc, h } : null;
+  };
+  let got = await find();
+  // Not found: list the page again, quickly first, then opening its menus and panels (for an element inside one).
+  if (!got) { await enumerate(page, { expand: false, scroll: false }); got = await find(); }
+  if (!got) { await enumerate(page, { scroll: false }); got = await find(); }
+  if (!got) return null;
+  if (got.h.revealedBy) {
+    const opener = await locate(page, got.h.revealedBy.id);
+    if (opener) { if (got.h.revealedBy.how === "hover") await opener.hover({ timeout: 3000 }).catch(() => {}); else if (!(await got.loc.isVisible().catch(() => false))) await opener.click({ timeout: 3000 }).catch(() => {}); await page.waitForTimeout(250); }
+  }
+  return got.loc;
 }
 
 /** Lists every interactable of the page (see the module comment). Leaves the page as it found it. */
@@ -197,7 +231,8 @@ export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<E
   const scrolledTo = o.scroll === false ? 0 : await scrollFull(page);
   if (o.ax !== false) await markAxNodes(page);
   const counts = new Map<string, number>();
-  const first = toElements(await collectAll(page, "a"), page, counts);
+  const seq = ++enumSeq;
+  const first = toElements(await collectAll(page, `a${seq}_`), page, counts);
   const all = new Map(first.map((e) => [e.id, e]));
   const expanded: Enumeration["expanded"] = [];
   const startUrl = page.url();
@@ -210,7 +245,7 @@ export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<E
       if (!(await loc.count().catch(() => 0))) continue;
       const originallySelectedTab = t._toggler === "tab" ? await t._frame.locator("[role=tab][aria-selected=true]").first().getAttribute("data-qa-e").catch(() => null) : null;
       let how: "hover" | "click" | undefined, fresh: ReturnType<typeof toElements> = [];
-      const newOnes = async () => toElements(await collectAll(page, `x${expanded.length}`), page, new Map(counts)).filter((e) => !before.has(e.signature.replace(/#\d+$/, "")));
+      const newOnes = async () => toElements(await collectAll(page, `x${seq}_${expanded.length}_`), page, new Map(counts)).filter((e) => !before.has(e.signature.replace(/#\d+$/, "")));
       // Hover first (menus that open on mouse-over), then click.
       if (t._toggler === "popup") { await loc.hover({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(250); fresh = await newOnes(); if (fresh.length) how = "hover"; }
       if (!fresh.length) {
@@ -220,7 +255,7 @@ export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<E
       }
       // Register what it revealed (ids computed with the shared counts, so a revealed duplicate gets its own ordinal).
       if (how) {
-        const registered = toElements(fresh.map((e) => ({ frame: e._frame, raw: { mark: e._mark, tag: e.tag, role: e.role, name: e.name, type: e.type ?? "", href: e.href ?? "", rect: e.position, snippet: e.snippet, visible: e.visible, inViewport: e.inViewport, disabled: e.disabled, landmark: e.landmark ?? "", attrs: e.attrs, toggler: e._toggler, source: e.source, expanded: e._expanded } })), page, counts);
+        const registered = toElements(fresh.map((e) => ({ frame: e._frame, raw: { mark: e._mark, tag: e.tag, role: e.role, name: e.name, type: e.type ?? "", href: e.href ?? "", rect: e.position, snippet: e.snippet, visible: e.visible, inViewport: e.inViewport, disabled: e.disabled, landmark: e.landmark ?? "", region: e.region ?? "", attrs: e.attrs, toggler: e._toggler, source: e.source, expanded: e._expanded } })), page, counts);
         for (const e of registered) if (!all.has(e.id)) all.set(e.id, { ...e, revealedBy: { id: t.id, how } });
         expanded.push({ id: t.id, name: t.name, how, revealed: registered.length });
       }
@@ -233,6 +268,11 @@ export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<E
       await page.waitForTimeout(150);
     }
   }
+  // Earlier entries stay (an element inside a menu that is closed now is still reachable through its opener); a stale
+  // one simply no longer matches anything, since markers are never reused.
+  const prev = handles.get(page), next = new Map([...all.values()].map((e) => [e.id, { frame: e._frame, mark: e._mark, revealedBy: e.revealedBy }]));
+  for (const [k, v] of prev ?? []) if (!next.has(k)) next.set(k, v);
+  handles.set(page, next);
   const elements = [...all.values()].map(({ _mark: _m, _frame: _f, _toggler: _t, _expanded: _x, ...e }) => e);
   return { url: page.url(), title: await page.title().catch(() => ""), elements, frames: page.frames().length, expanded, scrolledTo, axOnly: elements.filter((e) => e.source.includes("ax")).length, ms: Date.now() - t0, notes };
 }

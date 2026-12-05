@@ -5,7 +5,8 @@ import http from "node:http";
  * a 3-dot overflow menu, a menu that opens on hover only, tabs, an accordion, a lazily loaded section, a same-origin
  * iframe, clickable <div>/<span> without links, a text link inside a paragraph, a cookie banner and a promo modal.
  * Pages: home, login (forgot-password and signup links), a login variant WITHOUT a signup link, signup, forgot,
- * a small shop with a cart count, terms, help, settings, report, account.
+ * a small shop with a cart count, terms, report, account (with Log out), settings (a confirm dialog, Delete account),
+ * help (an external link, a mailto link, a new-tab link, a page answering 500, a button that throws).
  */
 const shell = (title: string, body: string, opts: { banner?: boolean; modal?: boolean } = {}) => `<!doctype html><html><head><title>${title}</title>
 <style>
@@ -31,7 +32,8 @@ export const HOME_BODY = `<h1>Welcome</h1>
 <p>New here? Read our <a href="/terms">terms of service</a> before you start.</p>
 <div onclick="location.href='/shop'" style="cursor:pointer;padding:8px;border:1px solid #aaa">Browse the shop</div>
 <span role="button" tabindex="0" onclick="document.title='promo'">Show promo</span>
-<div role="tablist"><button role="tab" aria-selected="true" aria-controls="p1" id="t1">Overview</button><button role="tab" aria-selected="false" aria-controls="p2" id="t2"
+<div role="tablist"><button role="tab" aria-selected="true" aria-controls="p1" id="t1"
+  onclick="p2.hidden=true;p1.hidden=false;t2.setAttribute('aria-selected','false');this.setAttribute('aria-selected','true')">Overview</button><button role="tab" aria-selected="false" aria-controls="p2" id="t2"
   onclick="p1.hidden=true;p2.hidden=false;t1.setAttribute('aria-selected','false');this.setAttribute('aria-selected','true')">Details</button></div>
 <div role="tabpanel" id="p1">Overview text</div><div role="tabpanel" id="p2" hidden><a href="/specs">Full specifications</a></div>
 <details><summary>Shipping questions</summary><a href="/shipping">Shipping policy</a></details>
@@ -64,7 +66,14 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
         <li>Blue shirt ₹500 <button onclick="count.textContent=+count.textContent+1">Add to cart</button></li>
         <li>Red shirt ₹700 <button onclick="count.textContent=+count.textContent+1">Add to cart</button></li></ul>
         <select aria-label="Sort by"><option>Featured</option><option>Price</option></select> <input type="search" placeholder="Search products">`));
-      case "/account": return html(shell("Account", "<h1>My account</h1>"));
+      case "/account": return html(shell("Account", `<h1>My account</h1><p><a href="/logout">Log out</a></p>`));
+      case "/logout": hits.set("LOGGED OUT", 1); return html(shell("Logged out", "<p>You are logged out.</p>"));
+      case "/settings": return html(shell("Settings", `<h1>Settings</h1><button onclick="if (confirm('Clear all history?')) document.title='cleared'">Clear history</button>
+        <button onclick="location.href='/deleted'">Delete account</button>`));
+      case "/deleted": hits.set("DELETED", 1); return html(shell("Deleted", "<p>Account deleted.</p>"));
+      case "/help": return html(shell("Help", `<h1>Help</h1><p><a href="https://example.org/partner">Partner site</a> · <a href="mailto:help@example.test">Email us</a>
+        · <a href="/terms" target="_blank">Terms in a new tab</a> · <a href="/broken">Status page</a></p><button onclick="null.boom()">Run diagnostics</button>`));
+      case "/broken": return html(shell("Error", "<h1>Something went wrong</h1>"), 500);
       default: return html(shell(u.pathname.slice(1) || "Page", `<h1>${u.pathname.slice(1)}</h1>`));
     }
   });
