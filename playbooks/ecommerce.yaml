@@ -31,6 +31,11 @@ checks:
     when: add_to_cart
     expect:
       - counter_increases: "cart|basket|bag|item"
+  - id: order_placed
+    description: Placing an order (Cash on Delivery or a test-mode payment) confirms it
+    when: place_order
+    expect:
+      - text_appears: "order (has been |was )?(placed|confirmed|received|successful)|thank(s| you) for (your )?(order|purchase)|order (no[.]?|number|id|#)"
   - id: cart_opens
     description: The cart link opens the cart
     when: cart_link

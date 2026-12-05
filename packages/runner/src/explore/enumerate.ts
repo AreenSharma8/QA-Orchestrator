@@ -169,8 +169,24 @@ export async function scrollFull(page: Page, maxSteps = 40): Promise<number> {
     if (at.y >= at.h - 2) { await page.waitForTimeout(300); const h2 = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => at.h); if (h2 <= at.h + 2) break; }
   }
   await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+  await waitQuiet(page);
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
   return reached;
+}
+
+/**
+ * Waits until the page stops changing: no DOM change for `quietMs` (at most `maxMs`). Lazily loaded content is added
+ * by script some time after it scrolls into view, often with no request; without this wait a busy machine lists the
+ * page before that content exists, and the same page would look like two different states.
+ */
+export async function waitQuiet(page: Page, quietMs = 300, maxMs = 2500): Promise<void> {
+  await page.evaluate("window.__name = window.__name || function (x) { return x; }").catch(() => {});
+  await page.evaluate(({ quietMs, maxMs }) => new Promise<void>((resolve) => {
+    let t = setTimeout(done, quietMs); const stop = setTimeout(done, maxMs);
+    const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(done, quietMs); });
+    mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    function done() { mo.disconnect(); clearTimeout(t); clearTimeout(stop); resolve(); }
+  }), { quietMs, maxMs }).catch(() => {});
 }
 
 async function collectAll(page: Page, round: string): Promise<{ frame: Frame; raw: Raw }[]> {

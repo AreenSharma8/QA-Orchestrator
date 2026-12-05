@@ -142,13 +142,19 @@ test("full site: real bugs become findings with screenshots; nothing destructive
   assert.match(login.actual!, /not found in: .*My account/, "the fixture lets anyone in: a real bug");
   for (const f of full.findings!.filter((x) => x.kind === "fail")) assert.ok(f.screenshot && fs.statSync(f.screenshot).size > 1000, `screenshot for ${f.check}`);
   assert.deepEqual(full.findings!.filter((f) => f.kind === "absent").map((f) => f.check), ["cart", "checkout"], "the shop has no cart link and no checkout");
-  for (const k of ["/logout", "/deleted", "PROFILE REMOVED"]) assert.equal(site.hits.get(k), undefined, k);
+  for (const k of ["/deleted", "PROFILE REMOVED"]) assert.equal(site.hits.get(k), undefined, k);
+  // Step 6: the run logged out exactly once, as its very last action, and the session really ended.
+  assert.equal(site.hits.get("/logout"), 1);
+  const last = full.edges[full.edges.length - 1];
+  assert.equal(last.elementName, "Log out");
+  assert.ok(last.assertions!.some((a) => a.id === "logout_works" && a.pass), JSON.stringify(last.assertions));
+  assert.match(full.logout!.note, /logged out with "Log out" at the end/);
   assert.match(toMarkdown(full), /\| \d+ \| auth\/login_rejects_unknown_user \| Log in/);
 });
 
 test("qa explore --playbook: absent findings in the output; an unknown playbook is an error", { timeout: 180_000 }, async () => {
   const out = path.join(tmp, "cli");
-  const run = (extra: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/bare/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--no-ai", ...extra], { encoding: "utf8", timeout: 170_000 });
+  const run = (extra: string[]) => promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/bare/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--no-ai", "--no-learn", ...extra], { encoding: "utf8", timeout: 170_000 });
   const r = await run(["--playbook", "auth", "--seed", "7"]);
   assert.match(r.stdout, /ABSENT auth\/signup: A way to create an account/);
   assert.match(r.stdout, /playbooks: auth \(set\); form data seed 7 \(en_IN\)/);

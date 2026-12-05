@@ -19,6 +19,8 @@ export interface ElementRecord {
   tag?: string; type?: string; form?: string;
   /** A field that takes typed text (filled with generated data, step 4). */
   field?: boolean;
+  /** Places an order (step 6): acted on only when the run allows orders, with a test-mode payment or Cash on Delivery. */
+  order?: boolean;
   status: ElementStatus; reason?: string;
   /** Step 3: what using it does, from the fixed vocabulary (classify.ts), with confidence and where the label came from. */
   intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none" | "verified" | "human"; intentReason?: string;
@@ -57,7 +59,9 @@ export interface Edge {
   step: number;
   from: string; to: string;
   element: string; elementName: string; role: string;
-  action: "click" | "select" | "fill";
+  action: "click" | "select" | "fill" | "order";
+  /** How an order was paid (step 6): Cash on Delivery, or a gateway in test mode with its published test card. */
+  payment?: "cod" | "stripe-test" | "razorpay-test";
   intent?: string;               // from classification (step 3)
   /** Fields filled for this action (a submit fills its form first). Passwords are not written out: the run's seed recreates them. */
   fills?: { element: string; name: string; kind: string; value: string }[];
@@ -88,6 +92,12 @@ export interface ExploreGraph {
   findings?: Finding[];
   /** The seed and locale of the generated form data: the same seed fills the same values again. */
   data?: { seed: number; locale: string };
+  /** Step 6: model calls and their cost (QA_LLM_PRICE_IN / QA_LLM_PRICE_OUT, USD per million tokens; free tiers cost 0). */
+  ai?: { calls: number; failed: number; tokensIn: number; tokensOut: number; usd: number; budgetUsd?: number; budgetSpent?: boolean };
+  /** Step 6: the run logged out once at the end (the step), or why it did not. */
+  logout?: { step?: number; note: string };
+  /** Step 6: when this run replayed an earlier one, step by step what matched. */
+  replay?: { of: string; steps: { recorded: number; step?: number; result: "same" | "other-state" | "other-checks" | "diverged"; note?: string }[] };
 }
 
 /** A problem the run found: a check that failed after an action, or a capability the playbook expects that is absent. */

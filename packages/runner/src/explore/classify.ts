@@ -1,5 +1,5 @@
 import { aiTiers, chatJson, type AiCall } from "@qa/ai/client.ts";
-import { LOGOUT } from "@qa/core/policy.ts";
+import { LOGOUT, PLACE_ORDER } from "@qa/core/policy.ts";
 import type { Interactable } from "./enumerate.ts";
 
 /**
@@ -72,6 +72,8 @@ export function ruleLabel(e: Interactable, onSite?: (u: string) => boolean): Lab
   if (/^(log ?in|sign ?in)$/.test(name)) return e.href ? rule("login_link", "a link named log in / sign in") : isButton ? rule("login_submit", "a button named log in / sign in") : undefined;
   if (/^(sign ?up|register|create (an )?account)$/.test(name)) return e.href ? rule("signup_link", "a link named sign up / register") : isButton ? rule("signup_submit", "a button named sign up / register") : undefined;
   if (isButton && /^(send|email|get) (me )?(a |the )?(reset|recovery) (link|email|code)$|^reset (my )?password$/.test(name)) return rule("reset_password_submit", "a button that sends a password reset");
+  if (isButton && PLACE_ORDER.test(e.name)) return rule("place_order", "a button that places the order");
+  if (/^(proceed to |go to )?checkout$/.test(name) || (e.href && /\/checkout(\/|$|\?)/.test(p))) return rule("checkout", "named or linked as checkout");
   return undefined;
 }
 
@@ -80,6 +82,8 @@ export interface ClassifyContext { url: string; title: string; onSite?: (u: stri
 /** Classifies elements with rules, a run cache and batched model calls. One instance per run. */
 export class Classifier {
   readonly calls: { ids: number; ok: boolean; ms: number; error?: string }[] = [];
+  /** Every model call this classifier made, with tokens (for the run's AI cost). */
+  aiLog: AiCall[] = [];
   private cache = new Map<string, Label>();
   private failures = 0;
   /** How many labels came from the knowledge store, by source, and how many stored labels were too old or for another state. */
@@ -106,12 +110,16 @@ export class Classifier {
     return all.map((x) => ({ x, score: [...words(x.name)].filter((w) => want.has(w)).length })).sort((a, b) => b.score - a.score).slice(0, 8).map((s) => s.x);
   }
 
+  private gateFn?: () => string | undefined;
+  /** A check before each model call: a reason not to call (an AI budget spent), or undefined to go ahead. */
+  gate(fn: () => string | undefined) { this.gateFn = fn; }
   /** A model is configured (QA_LLM_BASE_URL + QA_LLM_MODEL) and not turned off for this run. */
   get modelConfigured() { return this.o.model ?? !!aiTiers().vision; }
   /** The model is asked until it has failed maxFailures times in a row (then the run goes on with rules only). */
-  get modelOn() { return this.modelConfigured && this.failures < (this.o.maxFailures ?? 3); }
+  get modelOn() { return this.modelConfigured && this.failures < (this.o.maxFailures ?? 3) && !this.gateFn?.(); }
   private whyNone(asked: boolean, ok: boolean) {
     if (!this.modelConfigured) return "no model configured";
+    const gated = this.gateFn?.(); if (gated) return gated;
     if (!asked) return `the model is off for the rest of the run after ${this.failures} failed calls`;
     return ok ? "the model gave no label" : "the model call failed";
   }
@@ -164,7 +172,7 @@ export class Classifier {
       } } } },
     };
     try {
-      const r = await chatJson<{ labels?: { id?: unknown; intent?: unknown; confidence?: unknown; reason?: unknown }[] }>(system, user, schema, undefined, undefined, { kind: "classify elements", tier: "fast", maxTokens: 120 + 60 * chunk.length, signal: ctx.signal, log: ctx.log });
+      const r = await chatJson<{ labels?: { id?: unknown; intent?: unknown; confidence?: unknown; reason?: unknown }[] }>(system, user, schema, undefined, undefined, { kind: "classify elements", tier: "fast", maxTokens: 120 + 60 * chunk.length, signal: ctx.signal, log: ctx.log ?? this.aiLog });
       const out = new Map<string, Label>(), allowed = new Set<string>(INTENTS);
       // Checked again here: whatever the provider did with the schema, only listed ids and allowed intents count.
       for (const l of Array.isArray(r?.labels) ? r.labels : []) {

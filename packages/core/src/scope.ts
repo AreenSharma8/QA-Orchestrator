@@ -14,6 +14,23 @@ export function isPrivateHost(host: string): boolean {
   return false;
 }
 
+/**
+ * Production sites that runs must never test (QA_PRODUCTION_HOSTS: comma-separated hosts; "*.example.com" covers its
+ * subdomains). Empty by default. Runs are for staging and test environments; a host on this list is refused by every
+ * run, scan and exploration, on the command line and in the web app, whatever else allows it.
+ */
+export function productionHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.QA_PRODUCTION_HOSTS ?? "").split(",").map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter(Boolean);
+}
+/** Why this URL or host may not be tested (it is on the production list), or undefined. */
+export function productionReason(urlOrHost: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  let host = urlOrHost.toLowerCase();
+  try { if (/^[a-z]+:\/\//.test(host)) host = new URL(urlOrHost).hostname.toLowerCase(); } catch { /* a bare host */ }
+  host = host.replace(/:\d+$/, "").replace(/^www\./, "");
+  const hit = productionHosts(env).find((p) => { const x = p.replace(/^www\./, ""); return x.startsWith("*.") ? host === x.slice(2) || host.endsWith(x.slice(1)) : host === x; });
+  return hit ? `${host} is a production site (on QA_PRODUCTION_HOSTS: ${hit}); runs only test staging and test environments` : undefined;
+}
+
 /** Throws ScopeError unless url is http(s), host is in allowedHosts, and private hosts are explicitly allowed. */
 export function assertInScope(rawUrl: string, scope: Scope): URL {
   let u: URL;
@@ -24,6 +41,7 @@ export function assertInScope(rawUrl: string, scope: Scope): URL {
   const allowed = scope.allowedHosts.map((x) => x.toLowerCase()).some((a) => (a.startsWith("*.") ? host === a.slice(2) || host.endsWith(a.slice(1)) : host === a));
   if (!allowed) throw new ScopeError(`host not in scope: ${host}`);
   if (isPrivateHost(host) && !scope.allowPrivate) throw new ScopeError(`private/internal host blocked by default: ${host}`);
+  const prod = productionReason(host); if (prod) throw new ScopeError(prod);
   return u;
 }
 

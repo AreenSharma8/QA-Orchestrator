@@ -21,7 +21,7 @@ before(async () => {
   site = await startExploreSite();
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  g = await exploreGraph(page, `${site.url}/`, { classifier: false, data: false }); // no model, no form data: this file is about the graph
+  g = await exploreGraph(page, `${site.url}/`, { classifier: false, data: false, logoutAtEnd: false }); // no model, no form data, no logout at the end: this file is about the graph
   await page.close();
 });
 after(async () => { await browser?.close(); site?.close(); });
@@ -100,7 +100,7 @@ test("explore: outcomes on the edges - dialogs, new tabs, HTTP errors, script er
 
 test("explore: budgets stop the run; what is left is reported as skipped with the reason", async () => {
   const p = await browser.newPage();
-  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3, classifier: false, data: false });
+  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3, classifier: false, data: false, logoutAtEnd: false });
   await p.close();
   assert.equal(small.stoppedBecause, "steps");
   assert.equal(small.edges.length, 3);
@@ -124,7 +124,7 @@ test("report: Mermaid graph coloured by coverage, and a readable summary", () =>
 
 test("qa explore: writes graph.json and graph.md; localhost needs --allow-private", { timeout: 180_000 }, async () => {
   const out = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "qa-explore-"));
-  const r = await promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--max-steps", "4", "--no-ai"], { encoding: "utf8", timeout: 170_000 });
+  const r = await promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--max-steps", "4", "--no-ai", "--no-logout", "--no-learn"], { encoding: "utf8", timeout: 170_000 });
   assert.match(r.stdout, /state\(s\), 4 action\(s\), coverage/);
   const j = JSON.parse(fs.readFileSync(path.join(out, "graph.json"), "utf8")) as ExploreGraph;
   assert.equal(j.edges.length, 4); assert.equal(j.stoppedBecause, "steps");

@@ -16,7 +16,8 @@ export { closeQuota, usage as quotaUsage } from "./quota.ts";
  */
 export type Tier = "fast" | "vision";
 /** One model call: what it was for, how long it took, how many images went with it, which model answered. */
-export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean; model?: string; tier?: Tier; cached?: boolean; fallback?: boolean }
+export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean; model?: string; tier?: Tier; cached?: boolean; fallback?: boolean;
+  /** Tokens sent and received (the provider's count when it gives one, else an estimate of what was sent), for cost. */ tokensIn?: number; tokensOut?: number }
 /** Live status of a model call ("AI is thinking about step 3"), for the panel. */
 export type AiEvent = { state: "start"; label: string; at: string } | { state: "end"; label: string; at: string; ms: number; ok: boolean };
 export interface ImageIn { data: string; type: string }
@@ -148,18 +149,20 @@ async function callJson<T>(c: TierCfg, system: string, user: string, schema: obj
   };
   const label = opts.kind ?? "model call", t0 = Date.now();
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
-  let ok = false;
+  let ok = false, usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
   try {
     const r = await send(c, body, opts.signal);
     if (!r.ok) { await r.arrayBuffer().catch(() => {}); throw new AgentUnavailable(`model returned HTTP ${r.status}`); }
-    let j: { choices?: { message?: { content?: string } }[] };
+    let j: { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     try { j = (await r.json()) as typeof j; } catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw e; }
+    usage = j.usage;
     const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
     const out = JSON.parse(txt) as T; ok = true;
     return out;
   } finally {
     const ms = Date.now() - t0;
-    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(fallback ? { fallback: true } : {}), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(fallback ? { fallback: true } : {}), ...(opts.signal?.aborted ? { interrupted: true } : {}),
+      tokensIn: usage?.prompt_tokens ?? estimateTokens(body.messages), tokensOut: usage?.completion_tokens ?? 0 });
     opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
   }
 }

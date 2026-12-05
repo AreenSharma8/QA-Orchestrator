@@ -5,7 +5,7 @@ import { db, audit } from "@qa/data/db.ts";
 import { checkAttachments, startReply, supersedeReplies } from "./assist.ts";
 import { agentModel } from "@qa/ai/client.ts";
 import { atLeast, type AuthUser } from "./auth.ts";
-import { isPrivateHost } from "@qa/core/scope.ts";
+import { isPrivateHost, productionReason } from "@qa/core/scope.ts";
 import { putSecret, secretExists } from "@qa/data/vault.ts";
 import { newId } from "@qa/core/security.ts";
 import { enqueueRun } from "@qa/data/runs.ts";
@@ -127,6 +127,7 @@ function probeSummary(p: Probe): string {
 
 export async function createSession(u: AuthUser, rawUrl: string) {
   const target = normalizeTarget(rawUrl);
+  const prod = productionReason(target.hostname); if (prod) throw err(403, prod);
   const p = await probe(target);
   const intake: Intake = { probe: p, questions: buildQuestions(p), answers: {} };
   const sid = newId("ts");

@@ -1,6 +1,7 @@
 import { db, audit } from "./db.ts";
 import { projectOf } from "@qa/core/runstate.ts";
 import { atLeast, type AuthUser } from "@qa/core/roles.ts";
+import { productionReason } from "@qa/core/scope.ts";
 
 /**
  * Scope allowlist: hosts a workspace may test. An owner or admin confirms a site (in the intake chat by confirming the
@@ -23,11 +24,13 @@ export async function isAllowed(workspaceId: string, urlOrHost: string): Promise
 }
 /** Throws 403 unless the site is on the workspace's allowlist. */
 export async function assertAllowed(workspaceId: string, urlOrHost: string) {
+  const prod = productionReason(urlOrHost); if (prod) throw err(403, prod);
   if (!(await isAllowed(workspaceId, urlOrHost))) throw err(403, `${normalizeHost(urlOrHost)} is not on this workspace's list of allowed sites. An owner or admin must confirm it first (Settings → Allowed sites).`);
 }
 /** Adds a site, confirmed by `u` (owner or admin only). Returns false if it was already there. */
 export async function confirmDomain(u: AuthUser, urlOrHost: string, source: "intake" | "settings", note?: string): Promise<boolean> {
   if (!atLeast(u.role, "admin")) throw err(403, "only an owner or admin can add a site to the allowed list");
+  const prod = productionReason(urlOrHost); if (prod) throw err(403, prod);
   const host = normalizeHost(urlOrHost);
   const r = await db().query("INSERT INTO app_scope_domains(workspace_id, host, confirmed_by, source, note) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", [u.workspaceId, host, u.id, source, note ?? null]);
   if (r.rowCount) await audit(u.workspaceId, u.id, "scope.confirm", { host, source });

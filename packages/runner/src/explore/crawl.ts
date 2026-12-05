@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
-import { decide } from "@qa/core/policy.ts";
+import { COD, decide, PLACE_ORDER } from "@qa/core/policy.ts";
+import type { AiCall } from "@qa/ai/client.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { gotoResilient, clickResilient, fillResilient } from "../resilient.ts";
@@ -53,6 +54,27 @@ export interface ExploreOptions {
   data?: TestData | false;
   /** Where screenshots of failed checks are saved (none when unset). */
   evidenceDir?: string;
+  /** Step 6. Log out once at the very end of the run (default true); before that, log-out controls are held back. */
+  logoutAtEnd?: boolean;
+  /**
+   * Step 6. Placing orders (default "off"): "cod" with Cash on Delivery, "test" with a payment gateway in test mode only
+   * (Stripe pk_test_ / Razorpay rzp_test_ on the page, their published test cards), "auto" a test-mode gateway if the
+   * page has one, else Cash on Delivery. A page with live payment keys never gets a card. An order is a real order on
+   * the site even with Cash on Delivery: turn this on only where that is wanted.
+   */
+  orders?: "off" | "cod" | "test" | "auto";
+  /** Step 6. Stop asking the model once the run's AI cost reaches this (USD; prices from QA_LLM_PRICE_IN / _OUT per million tokens). */
+  maxAiUsd?: number;
+  /** Step 6. Replay an earlier run: the same actions on the same elements, in order (use the same data seed). */
+  replay?: ExploreGraph;
+}
+
+const LOGOUT_LATER = "logout: kept for the end of the run (logging out ends the test account's session)";
+/** What a run's model calls cost, from tokens and the configured prices (USD per million tokens; free tiers: 0). */
+export function aiCost(log: AiCall[], env: NodeJS.ProcessEnv = process.env) {
+  const pin = Number(env.QA_LLM_PRICE_IN) || 0, pout = Number(env.QA_LLM_PRICE_OUT) || 0;
+  const tokensIn = log.reduce((a, c) => a + (c.tokensIn ?? 0), 0), tokensOut = log.reduce((a, c) => a + (c.tokensOut ?? 0), 0);
+  return { calls: log.length, failed: log.filter((c) => !c.ok).length, tokensIn, tokensOut, usd: Math.round(((tokensIn * pin + tokensOut * pout) / 1e6) * 1e6) / 1e6 };
 }
 
 const TEXT_ROLES = new Set(["textbox", "searchbox", "spinbutton", "slider"]);
@@ -114,6 +136,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
 
   // Step 4: test data, playbooks, findings.
   const data = o.data === false ? undefined : o.data ?? new TestData();
+  const logoutAtEnd = o.logoutAtEnd ?? !o.replay, orders = o.orders ?? "off";
   const allPlaybooks = listPlaybooks(o.playbookDir);
   const chosen = o.playbooks?.length ? loadPlaybooks(o.playbooks, o.playbookDir) : undefined;
   // Checks run from the chosen playbooks; with none chosen, from all of them (a check only fires on its own intent).
@@ -121,7 +144,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const findings: Finding[] = [];
   if (o.evidenceDir) fs.mkdirSync(o.evidenceDir, { recursive: true });
 
-  const statusFor = (e: Interactable, depth: number): Pick<ElementRecord, "status" | "reason"> => {
+  const statusFor = (e: Interactable, depth: number): Pick<ElementRecord, "status" | "reason" | "order"> => {
     if (e.disabled) return { status: "skipped", reason: "disabled" };
     if (e.href && /^(mailto|tel|sms):/i.test(e.href)) return { status: "blocked", reason: "opens an app outside the browser" };
     const desc = [e.name, e.attrs.ariaLabel, e.attrs.name, e.attrs.placeholder, e.attrs.id].filter(Boolean).join(" ");
@@ -132,12 +155,26 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       return depth >= budget.maxDepth ? { status: "skipped", reason: `deeper than the depth limit (${budget.maxDepth})` } : { status: "untried" };
     }
     const d = decide({ type: "click", desc, href: e.href }, { onSite, approvals: [] });
+    if (!d.allowed && d.rule === "logout" && logoutAtEnd) return { status: "blocked", reason: LOGOUT_LATER };
+    // An order button: allowed only when this run allows orders (and then only with a test-mode payment or Cash on Delivery).
+    // Only a button or link, by what it says (not its form field name: a payment-method radio is often named "pay").
+    const said = [e.name, e.attrs.ariaLabel].filter(Boolean).join(" "), pressable = !["radio", "checkbox", "option", "switch", "tab"].includes(e.role);
+    const orderish = pressable && (PLACE_ORDER.test(said) || /\b(pay(\s*now)?|buy\s*now|complete\s*(purchase|payment)|confirm\s*payment)\b/i.test(said)) && !/delete|deactivate|close\s*account/i.test(said);
+    if (!d.allowed && orderish && (d.rule.startsWith("order") || d.rule === "irreversible")) {
+      if (orders === "off") return { status: "blocked", reason: "places an order: orders are off for this run (allow them with --orders cod|test|auto)" };
+      return depth >= budget.maxDepth ? { status: "skipped", reason: `deeper than the depth limit (${budget.maxDepth})` } : { status: "untried", order: true };
+    }
     if (!d.allowed) return { status: "blocked", reason: d.reason };
     if (depth >= budget.maxDepth) return { status: "skipped", reason: `deeper than the depth limit (${budget.maxDepth})` };
     return { status: "untried" };
   };
 
   const classifier = o.classifier === false ? undefined : o.classifier ?? new Classifier();
+  // Step 6: every model call of the run, for its cost; past the AI budget the model is not asked again (rules and stored labels still apply).
+  const aiLog: AiCall[] = [];
+  let budgetSpent = false;
+  const overBudget = () => { if (o.maxAiUsd === undefined) return undefined; const c = aiCost([...aiLog, ...(classifier?.aiLog ?? [])]); if (c.usd >= o.maxAiUsd) { budgetSpent = true; return `the AI budget of $${o.maxAiUsd} is spent ($${c.usd})`; } return undefined; };
+  classifier?.gate(overBudget);
   const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"]): Promise<{ node: StateNode; isNew: boolean }> => {
     const known = states.get(fp.id);
     if (known) {
@@ -162,7 +199,10 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       for (const rec of elements) {
         const l = labels.get(rec.id); if (!l) continue;
         Object.assign(rec, { intent: l.intent, confidence: l.confidence, intentSource: l.source, intentReason: l.reason });
-        if (BLOCKED_INTENTS.has(l.intent) && rec.status !== "blocked" && rec.status !== "covered") { rec.status = "blocked"; rec.reason = `classified as ${l.intent} (${l.source}: ${l.reason})`; }
+        if (!BLOCKED_INTENTS.has(l.intent) || rec.status === "blocked" || rec.status === "covered" || rec.order) continue;
+        if (l.intent === "logout" && logoutAtEnd) { rec.status = "blocked"; rec.reason = LOGOUT_LATER; continue; }
+        if ((l.intent === "place_order" || l.intent === "payment") && orders !== "off") { rec.order = true; continue; }
+        rec.status = "blocked"; rec.reason = `classified as ${l.intent} (${l.source}: ${l.reason})`;
       }
     }
     // Order: controls that usually stay on the page first (a submit fills its own form), then fields left over, links last.
@@ -199,7 +239,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const first = await capture(true);
   const start = (await register(first.e, first.fp, 0)).node;
   here = start.id;
-  const suggestion = chosen ? undefined : await suggestPlaybooks(allPlaybooks, { url: start.url, title: start.title, elements: start.elements }, { signal: o.signal });
+  const suggestion = chosen || o.replay || overBudget() ? undefined : await suggestPlaybooks(allPlaybooks, { url: start.url, title: start.title, elements: start.elements }, { signal: o.signal, log: aiLog });
   if (suggestion) say(`site type suggested by the model: ${suggestion.names.join(", ")} (${suggestion.reason})`);
 
   /** Fills the fields that belong with a submit control (its form; or, outside a form, the formless fields of its page region). */
@@ -226,26 +266,55 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const counters = async (): Promise<Counter[]> => { await page.evaluate("window.__name = window.__name || function (x) { return x; }").catch(() => {}); return page.evaluate(readCounters).catch(() => []); };
   const shoot = async (n: number) => { if (!o.evidenceDir) return undefined; const f = path.join(o.evidenceDir, `step-${n}.png`); return (await page.screenshot({ path: f }).then(() => f, () => undefined)); };
 
-  let stoppedBecause: ExploreGraph["stoppedBecause"] = "done";
-  for (;;) {
-    if (o.isStopped?.()) { stoppedBecause = "stopped"; break; }
-    if (step >= budget.maxSteps) { stoppedBecause = "steps"; break; }
-    if (Date.now() - t0 > budget.maxMs) { stoppedBecause = "time"; break; }
-    const next = pick(); if (!next) break;
-    const { node, rec } = next;
-    if (!(await reach(node.id))) {
-      for (const r of node.elements) if (r.status === "untried") { r.status = "skipped"; r.reason = "this state could not be reached again"; }
-      say(`state ${node.id} could not be reached again; its remaining elements are skipped`);
-      continue;
+  // ---- step 6: orders (test-mode payments or Cash on Delivery) ----
+  /** How this page lets the run place an order, or why it may not. Card payment only when the page proves test mode. */
+  const orderPlan = async (node: StateNode): Promise<{ pay: NonNullable<Edge["payment"]>; option?: ElementRecord } | { refused: string }> => {
+    const html = await page.content().catch(() => "");
+    const keys = [...new Set(html.match(/\b(?:pk|rzp)_(?:test|live)_[A-Za-z0-9]{6,}/g) ?? [])];
+    const live = keys.some((k) => k.includes("_live_")), stripe = keys.some((k) => k.startsWith("pk_test_")), rzp = keys.some((k) => k.startsWith("rzp_test_"));
+    const cod = node.elements.find((r) => !r.href && COD.test(r.name) && ["radio", "option", "checkbox", "button", "generic"].includes(r.role));
+    const card = node.elements.find((r) => r.role === "radio" && /card|stripe|razorpay|online|credit|debit|upi|net ?banking|pay now/i.test(r.name) && !COD.test(r.name));
+    if ((orders === "test" || orders === "auto") && (stripe || rzp) && !live) return { pay: stripe ? "stripe-test" : "razorpay-test", option: card };
+    if ((orders === "cod" || orders === "auto") && cod) return { pay: "cod", option: cod };
+    if (live && orders !== "cod") return { refused: `the page uses live payment keys (${keys.filter((k) => k.includes("_live_")).map((k) => `${k.slice(0, 8)}…`).join(", ")}): a card is never entered on a live gateway${orders === "auto" ? ", and there is no Cash on Delivery option" : ""}` };
+    return { refused: orders === "cod" ? "no Cash on Delivery option on this page" : orders === "test" ? "no test-mode payment (Stripe pk_test_ / Razorpay rzp_test_) on this page" : "no test-mode payment and no Cash on Delivery option on this page" };
+  };
+  /** Types a gateway's published test card into its card fields (in their frames). Only called when the page proved test mode. */
+  const fillTestCard = async (gateway: "stripe" | "razorpay"): Promise<number> => {
+    const card = gateway === "stripe" ? { number: "4242 4242 4242 4242", exp: "12 / 34", cvc: "123", postal: "10001" } : { number: process.env.QA_RAZORPAY_TEST_CARD ?? "4111 1111 1111 1111", exp: "12 / 34", cvc: "123", postal: "" };
+    let n = 0;
+    for (const f of page.frames()) {
+      for (const [sel, v] of [['input[name="cardnumber"], input[name="number"], input[name="card.number"], input[autocomplete="cc-number"]', card.number], ['input[name="exp-date"], input[name="expiry"], input[name="card.expiry"], input[autocomplete="cc-exp"]', card.exp],
+        ['input[name="cvc"], input[name="cvv"], input[name="card.cvv"], input[autocomplete="cc-csc"]', card.cvc], ['input[name="postal"], input[name="postalCode"], input[autocomplete="postal-code"]', card.postal]] as const) {
+        if (!v) continue;
+        const loc = f.locator(sel).first();
+        if (!(await loc.count().catch(() => 0))) continue;
+        if ((await loc.fill(v, { timeout: 4000 }).then(() => true, () => false)) || (await loc.pressSequentially(v.replace(/\D/g, ""), { delay: 20, timeout: 8000 }).then(() => true, () => false))) n++;
+      }
     }
-    const loc = await locate(page, rec.id);
-    if (!loc) { rec.status = "skipped"; rec.reason = "no longer on the page"; continue; }
+    return n;
+  };
+  /** Razorpay opens its own window: fills the test card there, pays, and answers the bank simulator with "Success". */
+  const finishRazorpay = async () => {
+    await page.waitForTimeout(800);
+    if (!page.frames().some((f) => /razorpay/.test(f.url()))) return;
+    await fillTestCard("razorpay");
+    const pay = page.frames().filter((f) => /razorpay/.test(f.url())).map((f) => f.getByRole("button", { name: /^pay\b/i }).first());
+    for (const b of pay) if (await b.count().catch(() => 0)) { await b.click({ timeout: 5000 }).catch(() => {}); break; }
+    const popup = await page.context().waitForEvent("page", { timeout: 8000 }).catch(() => undefined);
+    if (popup) { await popup.getByRole("button", { name: /success/i }).first().click({ timeout: 8000 }).catch(() => {}); await popup.close().catch(() => {}); }
+  };
 
+  // ---- acting on one element: the same for exploring, logging out at the end, and replaying ----
+  type Planned = { pay: NonNullable<Edge["payment"]>; option?: ElementRecord };
+  const actOn = async (node: StateNode, rec: ElementRecord, x: { plan?: Planned; logout?: boolean; reason?: string } = {}): Promise<Edge | undefined> => {
+    const loc = await locate(page, rec.id);
+    if (!loc) { rec.status = "skipped"; rec.reason = "no longer on the page"; return undefined; }
     step++; resetEv();
     const ts = Date.now(), urlBefore = page.url();
     const checks = checksFor(checkPlaybooks, rec);
     const countersBefore = checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [];
-    let action: Edge["action"] = "click", ok = false, how: string | undefined, error: string | undefined, fills: Edge["fills"];
+    let action: Edge["action"] = "click", ok = false, how: string | undefined, error: string | undefined, fills: Edge["fills"], payment: Edge["payment"];
     const tag = await loc.evaluate((el) => el.tagName.toLowerCase()).catch(() => "");
     if (rec.field && data) {
       action = "fill";
@@ -259,12 +328,20 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if (r.n > 1) ok = await loc.selectOption({ index: r.i === r.n - 1 ? 0 : r.i + 1 }, { timeout: 5000 }).then(() => true, () => false);
       if (!ok) error = r.n > 1 ? "the option could not be chosen" : "only one option";
     } else {
-      if (isSubmit(rec)) { fills = await fillFor(node, rec); if (fills.length) say(`step ${step}: filled ${fills.length} field(s) for "${rec.name.slice(0, 40)}"`); }
+      if (isSubmit(rec) || x.plan) { fills = await fillFor(node, rec); if (fills.length) say(`step ${step}: filled ${fills.length} field(s) for "${rec.name.slice(0, 40)}"`); }
+      if (x.plan) {
+        action = "order"; payment = x.plan.pay;
+        if (x.plan.option) { const o2 = await locate(page, x.plan.option.id); if (o2) await o2.check({ timeout: 4000 }).catch(() => o2.click({ timeout: 4000 }).catch(() => {})); x.plan.option.status = "acted"; x.plan.option.reason = `chosen to pay for "${rec.name}"`; acted.set(x.plan.option.key, node.id); }
+        if (x.plan.pay === "stripe-test") { const n = await fillTestCard("stripe"); (fills ??= []).push({ element: "(gateway)", name: "Stripe test card", kind: "test_card", value: n ? "4242 4242 4242 4242 (Stripe's published test card)" : "no card fields found" }); }
+        if (x.plan.pay === "razorpay-test") (fills ??= []).push({ element: "(gateway)", name: "Razorpay test card", kind: "test_card", value: "Razorpay's test card, in its own window" });
+        say(`step ${step}: placing an order with ${x.plan.pay === "cod" ? "Cash on Delivery" : `${x.plan.pay.replace("-test", "")} in test mode`}`);
+      }
       const c = await clickResilient(loc, 6000); ok = c.ok; how = c.how;
       if (!ok) error = "the click did not go through";
+      if (ok && payment === "razorpay-test") await finishRazorpay();
     }
     await settle();
-    rec.status = "acted"; if (error) rec.reason = error;
+    rec.status = "acted"; if (error) rec.reason = error; else if (x.reason) rec.reason = x.reason;
     acted.set(rec.key, node.id);
 
     let to = node.id, isNew = false;
@@ -290,8 +367,15 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     assertions.push({ id: "no_http_error", playbook: "core", description: "No server error and no broken page or request", expected: "no HTTP 5xx, and no 4xx for a page or a data request", actual: broken.length ? broken.map((h) => `HTTP ${h.status} ${h.url}`).slice(0, 3).join("; ") : "none", pass: !broken.length });
     const uncaught = ev.console.filter((m) => m.startsWith("uncaught:"));
     assertions.push({ id: "no_uncaught_error", playbook: "core", description: "No uncaught script error", expected: "no uncaught error", actual: uncaught.length ? uncaught.slice(0, 2).join("; ") : "none", pass: !uncaught.length });
+    const after = states.get(to)?.elements ?? [];
+    if (x.logout) {
+      // Logged out for real: a way to sign in is offered again, or at least the log-out control is gone.
+      const signIn = after.find((e) => ["login_link", "login_submit", "signup_link"].includes(e.intent ?? "") || /^(log ?in|sign ?in)$/i.test(e.name));
+      const still = after.some((e) => e.key === rec.key);
+      assertions.push({ id: "logout_works", playbook: "core", description: "Logging out ends the session", expected: "a way to sign in again, or the log-out control gone", actual: signIn ? `"${signIn.name}" offered` : still ? `"${rec.name}" is still there and nothing offers to sign in` : "the log-out control is gone", pass: !!signIn || !still });
+    }
     if (checks.length && onSite(page.url())) {
-      const ctx = { urlBefore, urlAfter: page.url(), textAfter: await pageText(), intentsAfter: (states.get(to)?.elements ?? []).map((e) => e.intent ?? "").filter(Boolean), countersBefore, countersAfter: checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [] };
+      const ctx = { urlBefore, urlAfter: page.url(), textAfter: await pageText(), intentsAfter: after.map((e) => e.intent ?? "").filter(Boolean), countersBefore, countersAfter: checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [] };
       for (const c of checks) assertions.push(...evaluate(c.playbook, c.check, ctx));
     }
     const failed = assertions.filter((a) => !a.pass);
@@ -300,9 +384,63 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       for (const a of failed) findings.push({ kind: "fail", playbook: a.playbook, check: a.id, description: a.description, step, state: node.id, element: rec.id, elementName: rec.name, expected: a.expected, actual: a.actual, url: page.url(), screenshot: shot });
       say(`step ${step}: ${failed.length} check(s) failed: ${failed.map((a) => `${a.playbook}/${a.id}`).join(", ")}`);
     }
-    edges.push({ step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, intent: rec.intent, status: ok ? "ok" : "failed", error, outcome, ...(fills?.length ? { fills } : {}), assertions });
+    const edge: Edge = { step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, intent: rec.intent, status: ok ? "ok" : "failed", error, outcome, ...(fills?.length ? { fills } : {}), ...(payment ? { payment } : {}), assertions };
+    edges.push(edge);
     say(`step ${step}: ${action} "${rec.name.slice(0, 40)}" (${rec.id}${rec.intent ? `, ${rec.intent}` : ""}) in ${node.id} -> ${to}${isNew ? " (new)" : to === node.id ? " (same state)" : ""}${error ? ` [${error}]` : ""}`);
+    return edge;
+  };
+
+  let stoppedBecause: ExploreGraph["stoppedBecause"] = "done";
+  const replaySteps: NonNullable<ExploreGraph["replay"]>["steps"] = [];
+  const recorded = o.replay ? [...o.replay.edges] : undefined;
+  for (;;) {
+    if (o.isStopped?.()) { stoppedBecause = "stopped"; break; }
+    if (step >= budget.maxSteps) { stoppedBecause = "steps"; break; }
+    if (Date.now() - t0 > budget.maxMs) { stoppedBecause = "time"; break; }
+    // Replay: the recorded actions, in order, on the same elements; otherwise the next control nobody has tried.
+    let next: { node: StateNode; rec: ElementRecord; plan?: Planned; logout?: boolean } | undefined;
+    if (recorded) {
+      const e = recorded.shift(); if (!e) break;
+      let node = states.get(e.from);
+      if (!node) { const was = o.replay!.states.find((s) => s.id === e.from); if (was && (await open(was.url))) { const q = await capture(true); const r = await register(q.e, q.fp, was.depth); here = r.node.id; node = states.get(e.from); } }
+      if (!node || !(await reach(node.id))) { replaySteps.push({ recorded: e.step, result: "diverged", note: `the page state of recorded step ${e.step} was not reached` }); continue; }
+      const rec = node.elements.find((r) => r.id === e.element);
+      if (!rec) { replaySteps.push({ recorded: e.step, result: "diverged", note: `"${e.elementName}" is no longer on that page` }); continue; }
+      next = { node, rec, logout: e.assertions?.some((a) => a.id === "logout_works") };
+      if (e.action === "order") { const p = await orderPlan(node); if ("refused" in p) { replaySteps.push({ recorded: e.step, result: "diverged", note: p.refused }); continue; } next.plan = p; }
+    } else {
+      const n = pick(); if (!n) break;
+      if (!(await reach(n.node.id))) {
+        for (const r of n.node.elements) if (r.status === "untried") { r.status = "skipped"; r.reason = "this state could not be reached again"; }
+        say(`state ${n.node.id} could not be reached again; its remaining elements are skipped`);
+        continue;
+      }
+      next = n;
+      if (n.rec.order) { const p = await orderPlan(n.node); if ("refused" in p) { n.rec.status = "blocked"; n.rec.reason = `order not placed: ${p.refused}`; say(`order not placed on "${n.rec.name}": ${p.refused}`); continue; } next.plan = p; }
+    }
+    const edge = await actOn(next.node, next.rec, { plan: next.plan, logout: next.logout });
+    if (recorded && edge) {
+      const was = o.replay!.edges.find((x) => x.element === edge.element && x.from === edge.from && !replaySteps.some((r) => r.recorded === x.step))!;
+      const failsWas = (was.assertions ?? []).filter((a) => !a.pass).map((a) => `${a.playbook}/${a.id}`).sort().join(","), failsNow = (edge.assertions ?? []).filter((a) => !a.pass).map((a) => `${a.playbook}/${a.id}`).sort().join(",");
+      replaySteps.push({ recorded: was.step, step: edge.step, result: edge.to !== was.to ? "other-state" : failsWas !== failsNow ? "other-checks" : "same",
+        note: edge.to !== was.to ? `led to ${edge.to}, not ${was.to}` : failsWas !== failsNow ? `failed checks: ${failsNow || "none"} (recorded: ${failsWas || "none"})` : failsNow ? `reproduced: ${failsNow}` : undefined });
+    }
   }
+
+  // ---- step 6: log out once, at the very end (logging out earlier would end the test account's session) ----
+  let logout: ExploreGraph["logout"];
+  const later = [...states.values()].flatMap((s) => s.elements.filter((r) => r.status === "blocked" && r.reason === LOGOUT_LATER).map((r) => ({ node: s, rec: r })));
+  if (!recorded && later.length && stoppedBecause !== "stopped") {
+    let done: Edge | undefined;
+    for (const c of later.sort((a, b) => a.node.depth - b.node.depth)) {
+      if (!(await reach(c.node.id))) continue;
+      done = await actOn(c.node, c.rec, { logout: true, reason: "logged out at the end of the run" });
+      if (done) break;
+    }
+    for (const c of later) if (c.rec.status === "blocked") { c.rec.status = done ? "covered" : "skipped"; c.rec.reason = done ? `the run logged out once, at the end (step ${done.step})` : "logout: its page could not be reached at the end of the run"; }
+    logout = done ? { step: done.step, note: `logged out with "${done.elementName}" at the end (step ${done.step})${done.assertions?.find((a) => a.id === "logout_works")?.pass ? "" : "; the session did not seem to end"}` } : { note: "no log-out control could be reached at the end" };
+  } else if (!recorded) logout = { note: later.length ? "the run was stopped before the end" : "no log-out control was found" };
+  for (const s of states.values()) for (const r of s.elements) if (r.status === "blocked" && r.reason === LOGOUT_LATER) { r.status = "skipped"; r.reason = "logout: the run ended before logging out"; }
 
   // Whatever is still untried when the loop ends was cut off by the budget.
   for (const s of states.values()) for (const r of s.elements) if (r.status === "untried" || (r.status === "skipped" && r.reason?.startsWith("deeper than") && acted.has(r.key))) {
@@ -320,5 +458,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const caps = capabilities(applied, reached);
   for (const c of caps.filter((x) => x.status === "absent")) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached` });
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
-    playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}) };
+    playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
+    ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
+    ...(logout ? { logout } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
 }

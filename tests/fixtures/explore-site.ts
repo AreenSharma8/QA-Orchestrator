@@ -48,8 +48,9 @@ const LOGIN = (signup: boolean) => `<h1>Log in</h1><form action="/account" metho
 <label>Password <input type="password" name="password"></label><button type="submit">Log in</button></form>
 <p><a href="/forgot">Forgot password?</a></p>${signup ? `<p>No account? <a href="/signup">Create one</a></p>` : ""}`;
 
-export function startExploreSite(): Promise<{ url: string; close: () => void; hits: Map<string, number> }> {
-  const hits = new Map<string, number>();
+/** `settings.checkoutLive`: the checkout switches to a live key with no Cash on Delivery (a site that changed, for replay). */
+export function startExploreSite(): Promise<{ url: string; close: () => void; hits: Map<string, number>; settings: { checkoutLive: boolean } }> {
+  const hits = new Map<string, number>(), settings = { checkoutLive: false };
   const server = http.createServer((req, res) => {
     const u = new URL(req.url!, "http://x");
     hits.set(u.pathname, (hits.get(u.pathname) ?? 0) + 1);
@@ -75,6 +76,31 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
       case "/help": return html(shell("Help", `<h1>Help</h1><p><a href="https://example.org/partner">Partner site</a> · <a href="mailto:help@example.test">Email us</a>
         · <a href="/terms" target="_blank">Terms in a new tab</a> · <a href="/broken">Status page</a></p><button onclick="null.boom()">Run diagnostics</button>`));
       case "/broken": return html(shell("Error", "<h1>Something went wrong</h1>"), 500);
+      // A small store with a checkout (no header): Cash on Delivery and a card payment whose fields sit in a frame, like a
+      // gateway's. ?gw=test puts a test-mode publishable key on the page, ?gw=live a live one, ?cod=0 removes Cash on Delivery.
+      case "/store": return html(`<!doctype html><title>Store</title><h1>Store</h1><p>Cart: <span id="count">0</span> item(s)</p>
+        <button onclick="count.textContent=+count.textContent+1">Add to cart</button> <a href="/store/checkout${u.search}">Checkout</a>`);
+      case "/store/checkout": {
+        const gw = settings.checkoutLive ? "live" : u.searchParams.get("gw") ?? "test", cod = !settings.checkoutLive && u.searchParams.get("cod") !== "0";
+        const key = gw === "live" ? "pk_live_51FixtureLiveKey0000" : gw === "test" ? "pk_test_51FixtureTestKey0000" : "";
+        return html(`<!doctype html><title>Checkout</title><h1>Checkout</h1>${key ? `<script>window.STRIPE_KEY = "${key}";</script>` : ""}
+          <form id="co" onsubmit="return false"><input name="name" placeholder="Full name"> <input type="tel" name="phone" placeholder="Phone">
+          <input name="address" placeholder="Address"> <input name="pincode" placeholder="Pincode">
+          <fieldset><legend>Payment</legend>${cod ? `<label><input type="radio" name="pay" value="cod"> Cash on Delivery</label>` : ""}
+          <label><input type="radio" name="pay" value="card"> Card (Stripe)</label></fieldset>
+          <iframe id="cardframe" src="/store/card-frame" style="width:320px;height:90px;border:1px solid #ccc"></iframe>
+          <p id="msg"></p><button type="button" onclick="
+            const pay = (document.querySelector('input[name=pay]:checked') || {}).value;
+            const num = cardframe.contentDocument.querySelector('input[name=cardnumber]').value.replace(/\\D/g, '');
+            if (!pay) msg.textContent = 'Choose a payment method';
+            else if (!co.name.value || !co.address.value) msg.textContent = 'Address required';
+            else if (pay === 'card' && num !== '4242424242424242') msg.textContent = 'Card declined';
+            else location.href = '/store/placed?pay=' + pay;">Place order</button></form>`);
+      }
+      case "/store/card-frame": return html(`<!doctype html><body style="font:13px Arial"><input name="cardnumber" autocomplete="cc-number" placeholder="Card number">
+        <input name="exp-date" autocomplete="cc-exp" placeholder="MM / YY"> <input name="cvc" autocomplete="cc-csc" placeholder="CVC"> <input name="postal" autocomplete="postal-code" placeholder="ZIP"></body>`);
+      case "/store/placed": hits.set(`ORDER ${u.searchParams.get("pay")}`, (hits.get(`ORDER ${u.searchParams.get("pay")}`) ?? 0) + 1);
+        return html(`<!doctype html><title>Thank you</title><h1>Thank you!</h1><p>Your order has been placed. Order #1001 (${u.searchParams.get("pay") === "card" ? "paid by card" : "cash on delivery"}).</p>`);
       // A site with nothing but a sign-in (no header, no sign-up link anywhere): for "absent" findings.
       case "/bare/login": return html(`<!doctype html><title>Sign in</title><h1>Sign in</h1><form action="/bare/account" method="get"><input type="email" name="email" placeholder="Email">
         <input type="password" name="password" placeholder="Password"><button>Log in</button></form><p><a href="/bare/forgot">Forgot password?</a></p>`);
@@ -84,5 +110,5 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
       default: return html(shell(u.pathname.slice(1) || "Page", `<h1>${u.pathname.slice(1)}</h1>`));
     }
   });
-  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close(), hits })));
+  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close(), hits, settings })));
 }
