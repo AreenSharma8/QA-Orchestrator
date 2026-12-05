@@ -5,8 +5,8 @@ import type { Scope } from "@qa/core/types.ts";
 import { assertInScope } from "@qa/core/scope.ts";
 import { redact } from "@qa/core/redact.ts";
 import { inspect } from "./inspect.ts";
-import { classifyForm, fieldRole, normPath, pathPattern, purposeOf, slugOf, structureHash } from "@qa/core/catalog/inventory.ts";
-import type { ApiCall, AuthInfo, ClickableInfo, FieldInfo, FormInfo, Inventory, Observation, PageInfo, ShopFlow } from "@qa/core/catalog/types.ts";
+import { classifyForm, fieldRole, normPath, pathPattern, purposeOf, slugOf, stateFingerprint, structureHash } from "@qa/core/catalog/inventory.ts";
+import type { ApiCall, AuthInfo, ClickableInfo, FieldInfo, FlowEdge, FormInfo, Inventory, Observation, PageInfo, ShopFlow } from "@qa/core/catalog/types.ts";
 
 /** Buttons the explorer must never press: orders, payments, purchases, account deletion. */
 /** The action policy (packages/core/src/policy.ts) is the one place that decides what is irreversible. */
@@ -20,9 +20,16 @@ interface RawPage { title: string; h1: string; forms: { selector: string; fields
 export interface DiscoverOptions {
   site: string; baseUrl: string; seeds: string[]; scope: Scope; outDir: string;
   maxPages: number; maxDepth: number; account?: string; explore: boolean; headed: boolean; allowHosts: string[];
+  /** Exploration budget besides pages and depth: wall-clock seconds and browser actions (page loads, clicks, fills). */
+  maxSeconds?: number; maxActions?: number;
+  /** Login values resolved by the caller (e.g. from the vault). Used instead of the QA_SECRET_<ACCOUNT>_* test data. */
+  credentials?: { email: string; password: string; source: string };
   ignore?: string[];   // path patterns not to visit (from clarifications.json)
   log?: (m: string) => void;
 }
+
+/** Thrown when the exploration budget runs out; the crawl stops and the inventory says which limit was hit. */
+class BudgetSpent extends Error {}
 
 export async function discover(o: DiscoverOptions): Promise<Inventory> {
   const log = o.log ?? (() => {});
@@ -30,6 +37,17 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
   const origin = new URL(o.baseUrl).origin;
   const questions: string[] = [];
   const states: Inventory["states"] = [];
+  // ---- exploration budget ----
+  const t0 = Date.now(), maxSeconds = o.maxSeconds ?? 600, maxActions = o.maxActions ?? 1000;
+  let actions = 0, exhausted: string | undefined, skippedSameState = 0;
+  const spend = (n = 1) => {
+    if (!exhausted && actions + n > maxActions) exhausted = `action budget (${maxActions} page loads, clicks and fills)`;
+    else if (!exhausted && (Date.now() - t0) / 1000 > maxSeconds) exhausted = `time budget (${maxSeconds} s)`;
+    if (exhausted) throw new BudgetSpent(exhausted);
+    actions += n; // counted only when the action goes ahead
+  };
+  const flows: FlowEdge[] = [];
+  const edge = (e: FlowEdge) => { if (e.from && e.to && e.from !== e.to && !flows.some((x) => x.state === e.state && pathPattern(x.from) === pathPattern(e.from) && pathPattern(x.to) === pathPattern(e.to) && x.via === e.via)) flows.push(e); };
   const ignored = new Set<string>();
   const shotState = async (name: string) => { const f = path.join(o.outDir, `state-${name}.png`); await page.screenshot({ path: f, fullPage: true, mask: [page.locator("input[type=password]")] }).catch(() => {}); return path.basename(f); };
   const blocked = new Set<string>();
@@ -60,6 +78,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
   const safeClick = async (selector: string, text = "") => {
     const label = text || (await page.locator(selector).first().innerText({ timeout: 3000 }).catch(() => ""));
     if (isIrreversible(label)) throw new Error(`refused to click "${label}" (irreversible action)`);
+    spend();
     await page.locator(selector).first().click({ timeout: 6000 });
   };
   /** Click and wait for any non-GET API call it triggers (slow backends included), then read validation/alerts. */
@@ -88,6 +107,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     const tag = `${state}-${slugOf(p)}`;
     const base: PageInfo = { state, path: p, pattern: pathPattern(p), landedPath: p, status: 0, title: "", h1: "", purpose: "", requiresAuth: false, forms: [], buttons: [], links: [], navLinks: [], selects: [], checkboxes: [], productLinks: [], dynamic: { detected: false, notes: [] }, apiCalls: [], linkedFrom: from ? [from] : [], depth, evidence: { screenshot: "", dom: "" } };
     let status = 0;
+    spend(2); // the load and the reload that detects dynamic content
     try { status = (await page.goto(new URL(p, origin).toString(), { waitUntil: "load", timeout: 30000 }))?.status() ?? 0; }
     catch (e) { base.error = redact(String(e).split("\n")[0]); questions.push(`Page ${p} could not be opened (${base.error}). Is it reachable from this machine, or does it need extra access?`); return { info: base }; }
     await settle();
@@ -105,6 +125,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
       dynamic: { detected: dyn, notes: dyn ? ["headings, buttons or links differed between two loads of the same page"] : [] },
       apiCalls: calls.slice(0, 40), evidence: { screenshot: path.basename(shot), dom: path.basename(dom) } };
     info.purpose = purposeOf(info);
+    info.fingerprint = stateFingerprint(info);
     if (status >= 400) questions.push(`Page ${p} returned HTTP ${status}. Is this page expected to exist?`);
     return { info, raw: r2 };
   };
@@ -120,8 +141,13 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
       seen.add(pathPattern(p));
       log(`  [${state}] ${p}`);
       const { info } = await visit(p, state, depth, from);
+      if (info.landedPath !== p) edge({ state, from: p, to: info.landedPath, via: "redirect" });
+      const twin = info.fingerprint ? pages.find((x) => x.state === state && x.fingerprint === info.fingerprint && !x.error) : undefined;
       pages.push(info);
       if (info.requiresAuth) { if (!seen.has(pathPattern(info.landedPath))) queue.push({ p: info.landedPath, depth, from: p }); continue; }
+      if (twin) { info.sameAs = twin.path; skippedSameState++; log(`    same page state as ${twin.path}: its links are not explored again`); continue; }
+      // every in-site link is a flow step, also to pages already queued or seen (seeds, pages linked from several places)
+      for (const l of [...info.navLinks, ...info.links]) if (l.href?.startsWith("/")) edge({ state, from: p, to: l.href, via: "link", label: l.text });
       if (depth >= o.maxDepth) continue;
       const next = [...info.navLinks, ...info.links].map((l) => l.href).filter((h): h is string => !!h && h.startsWith("/"));
       for (const n of next) if (!seen.has(pathPattern(n))) queue.push({ p: n, depth: depth + 1, from: p });
@@ -129,6 +155,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
   };
 
   const auth: AuthInfo = {};
+  let credentialSource: string | undefined;
   let shop: ShopFlow | undefined;
   try {
     log("discovery: logged-out crawl");
@@ -140,7 +167,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
       auth.loginPath = loginPage.path;
       auth.login = loginPage.forms.find((f) => f.kind === "login");
       const lp = new URL(loginPage.path, origin).toString();
-      const fresh = async () => { await page.goto(lp, { waitUntil: "load", timeout: 30000 }); await settle(); };
+      const fresh = async () => { spend(); await page.goto(lp, { waitUntil: "load", timeout: 30000 }); await settle(); };
       if (auth.login?.submit) {
         log("discovery: login form validation states");
         await fresh(); auth.emptyLogin = await submitAndObserve(auth.login.submit.selector, "login-empty-submit");
@@ -167,12 +194,14 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     if (regPage) { auth.signup = regPage.forms.find((f) => f.kind === "signup"); }
 
     // ---- logged-in state (only with an account from the user's test data) ----
-    if (o.account && auth.login?.submit && auth.loginPath) {
-      const A = o.account.toUpperCase();
-      const em = process.env[`QA_SECRET_${A}_EMAIL`], pw = process.env[`QA_SECRET_${A}_PASSWORD`];
+    if ((o.account || o.credentials) && auth.login?.submit && auth.loginPath) {
+      const A = (o.account ?? "").toUpperCase();
+      const em = o.credentials?.email ?? process.env[`QA_SECRET_${A}_EMAIL`], pw = o.credentials?.password ?? process.env[`QA_SECRET_${A}_PASSWORD`];
+      credentialSource = o.credentials ? o.credentials.source : `test data (${o.account})`;
       if (!em || !pw) questions.push(`Account "${o.account}" has no QA_SECRET_${A}_EMAIL / _PASSWORD in the test data; logged-in pages were not discovered.`);
       else {
-        log(`discovery: logging in as test account "${o.account}"`);
+        log(`discovery: logging in with ${credentialSource}`);
+        spend(3);
         await page.goto(new URL(auth.loginPath, origin).toString(), { waitUntil: "load", timeout: 30000 }); await settle();
         const ef = auth.login.fields.find((f) => fieldRole(f) === "email"), pf = auth.login.fields.find((f) => fieldRole(f) === "password");
         if (ef && pf) {
@@ -180,19 +209,24 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
           const ob = await submitAndObserve(auth.login.submit.selector, "logged-in-landing");
           if (ob.posts[0]) auth.loginApi = ob.posts[0].url;
           const ok = ob.landedPath !== auth.loginPath;
+          if (ok) edge({ state: "logged-out", from: auth.loginPath, to: ob.landedPath, via: "form", label: auth.login.submit.text || "log in" });
           auth.loggedIn = { ok, landedPath: ob.landedPath, note: ok ? `login succeeded, landed on ${ob.landedPath}` : `login did not leave ${auth.loginPath}; API: ${ob.posts.map((x) => `${x.method} ${x.url} HTTP ${x.status} in ${x.ms} ms`).join("; ") || "no call"}; page said: ${[...ob.validation.alerts].join(" | ") || "nothing"}` };
           states.push({ page: ob.landedPath, state: ok ? "logged-in" : "login-failed", note: auth.loggedIn.note, evidence: ob.evidence });
           if (ok) {
             log("discovery: logged-in crawl");
             const targets = pages.filter((p) => p.state === "logged-out" && p.path !== auth.loginPath).map((p) => p.path);
             await crawl("logged-in", [ob.landedPath, "/", ...targets]);
-          } else questions.push(`Login with the "${o.account}" test account failed (${auth.loggedIn.note}). Are the credentials valid, and is the backend up?`);
+          } else questions.push(`Login with ${credentialSource} failed (${auth.loggedIn.note}). Are the credentials valid, and is the backend up?`);
         }
       }
-    } else if (pages.some((p) => p.requiresAuth)) questions.push("Some pages need login. Re-run discovery with --account <name> (values from testdata.local.json) to inventory them.");
+    } else if (pages.some((p) => p.requiresAuth)) questions.push("Some pages need login. Re-run discovery with --account <name> (values from testdata.local.json), or with --vault-email / --vault-password (names of vault secrets), to inventory them.");
 
     // ---- shop exploration: product -> variant -> cart -> checkout (never pays or orders) ----
     if (o.explore) shop = await exploreShop();
+  } catch (e) {
+    if (!(e instanceof BudgetSpent)) throw e;
+    log(`discovery: stopped, the ${e.message} was used up`);
+    questions.push(`Exploration stopped early: the ${e.message} ran out. Raise --max-seconds / --max-actions, or narrow the seeds, to discover the rest.`);
   } finally { await context.close(); await browser.close(); }
 
   async function exploreShop(): Promise<ShopFlow | undefined> {
@@ -208,6 +242,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     s.productName = raw.h1;
     const v = await ev<{ label: string; options: ClickableInfo[] } | null>("variants");
     if (v && v.options.length) s.variants = v; else s.notes.push("no size/colour selector found on the product page");
+    edge({ state, from: listing.path, to: s.productPath, via: "link", label: "a product" });
     s.addToCart = raw.buttons.find((b) => /add\s+to\s+(cart|bag|basket)/i.test(b.text));
     const cc = await ev<{ selector: string; value: number; cartHref?: string } | null>("cartcount");
     if (cc) { s.cartPath = internal(cc.cartHref); if (cc.selector) s.cartCount = { selector: cc.selector, before: cc.value }; }
@@ -237,6 +272,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     if (!s.cartPath) { questions.push("No cart link was found in the header. Where is the cart page?"); return s; }
     await page.goto(new URL(s.cartPath, origin).toString(), { waitUntil: "load", timeout: 30000 }); await settle();
     const cartRaw = await ev<RawPage>("page");
+    edge({ state, from: s.productPath!, to: s.cartPath, via: "button", label: s.addToCart.text });
     s.cartHasProduct = !!s.productName && (await page.locator("body").innerText()).includes(s.productName);
     states.push({ page: s.cartPath, state: "populated", note: `cart after adding one item (count ${s.cartCount?.after ?? "?"})${s.cartHasProduct ? `, shows "${s.productName}"` : ""}`, evidence: await shotState("cart-after") });
     s.totals = await ev<ShopFlow["totals"]>("totals");
@@ -246,6 +282,7 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     if (s.checkout) {
       await safeClick(s.checkout.selector, s.checkout.text); await settle();
       s.checkoutPath = normPath(new URL(page.url()).pathname);
+      edge({ state, from: s.cartPath, to: s.checkoutPath, via: "button", label: s.checkout.text });
       const co = await ev<RawPage>("page");
       const addr = toForms(co).find((f) => f.kind === "address") ?? toForms(co)[0];
       s.addressFields = addr?.fields ?? [];
@@ -265,7 +302,10 @@ export async function discover(o: DiscoverOptions): Promise<Inventory> {
     site: o.site, baseUrl: o.baseUrl, discoveredAt: new Date().toISOString(), tool: "discovery-1", account: o.account,
     limits: { maxPages: o.maxPages, maxDepth: o.maxDepth }, allowHosts: [...o.allowHosts].sort(),
     pages: pages.sort((a, b) => `${a.state}${a.path}`.localeCompare(`${b.state}${b.path}`)),
-    auth, shop, blockedHosts: [...blocked].sort(), states, ignored: [...ignored].sort(), questions: [...new Set(questions)], structureHash: "", evidenceDir: path.relative(process.cwd(), o.outDir).split(path.sep).join("/"), // relative: no local user paths in committed files
+    auth, shop, blockedHosts: [...blocked].sort(), states, ignored: [...ignored].sort(), questions: [...new Set(questions)],
+    flows, credentialSource,
+    budget: { limits: { maxPages: o.maxPages, maxDepth: o.maxDepth, maxSeconds, maxActions }, used: { pages: pages.length, actions, seconds: Math.round((Date.now() - t0) / 1000) }, exhausted, skippedSameState },
+    structureHash: "", evidenceDir: path.relative(process.cwd(), o.outDir).split(path.sep).join("/"), // relative: no local user paths in committed files
   };
   if (inv.blockedHosts.length) inv.questions.push(`Requests to ${inv.blockedHosts.join(", ")} were blocked by scope. If the site needs them, add them with --allow-hosts.`);
   inv.structureHash = structureHash(inv);

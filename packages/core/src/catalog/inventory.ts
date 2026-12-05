@@ -87,3 +87,21 @@ export function structureOf(inv: Pick<Inventory, "pages" | "auth" | "shop">) {
   return { pages, auth, shop };
 }
 export const structureHash = (inv: Pick<Inventory, "pages" | "auth" | "shop">) => sha(canonical(structureOf(inv)));
+
+/**
+ * A page-state fingerprint: the state, its forms, buttons, selects and checkboxes, and the path patterns of EVERY link
+ * on it (not just the navigation). Two pages with the same fingerprint offer exactly the same ways out, so exploring
+ * the second one's links finds nothing new. Titles, headings and text are left out on purpose: /product/a and
+ * /product/b, or two filters of one listing, are the same page state.
+ */
+export function stateFingerprint(p: Pick<PageInfo, "state" | "forms" | "buttons" | "links" | "navLinks" | "selects" | "checkboxes" | "requiresAuth" | "productLinks">): string {
+  const field = (f: FieldInfo) => ({ role: fieldRole(f), type: f.type, name: f.name });
+  return sha(canonical({
+    state: p.state, auth: p.requiresAuth,
+    forms: p.forms.map((f) => ({ kind: f.kind, fields: f.fields.map(field), submit: f.submit?.text ?? "" })).sort((a, b) => canonical(a).localeCompare(canonical(b))),
+    buttons: [...new Set(p.buttons.map((b) => b.text).filter((t) => t && t.length <= 40))].sort(),
+    links: [...new Set([...p.navLinks, ...p.links].map((l) => pathPattern(l.href ?? "")))].sort(),
+    selects: p.selects.map((s) => s.name || s.label).sort(), checkboxes: p.checkboxes.map((c) => c.name || c.label).sort(),
+    products: p.productLinks.length > 0,
+  })).slice(0, 16);
+}

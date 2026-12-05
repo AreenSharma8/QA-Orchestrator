@@ -83,16 +83,29 @@ async function main() {
     const outDir = path.resolve(String(f.out ?? "runs"), `discovery-${stamp}`);
     let app: import("node:child_process").ChildProcess | undefined;
     if (f.start) { const { spawn } = await import("node:child_process"); app = spawn(cfg.startCommand!, { cwd: path.resolve(String(f.repo ?? siteDir)), shell: true, env: { ...process.env, PORT: new URL(cfg.baseUrl).port || "80" }, stdio: "ignore", windowsHide: true }); await new Promise((r) => setTimeout(r, 2500)); }
+    // Login through the vault: --vault-email / --vault-password name secrets of --workspace (DATABASE_URL and QA_VAULT_KEY needed).
+    let credentials: { email: string; password: string; source: string } | undefined;
+    if (f["vault-email"] || f["vault-password"]) {
+      if (!f["vault-email"] || !f["vault-password"] || !f.workspace) throw new Error("--vault-email, --vault-password and --workspace go together");
+      if (!process.env.DATABASE_URL) throw new Error("the vault needs DATABASE_URL");
+      const { revealByName } = await import("@qa/data/vault.ts"), { closeDb } = await import("@qa/data/db.ts");
+      const names = [String(f["vault-email"]), String(f["vault-password"])];
+      try { const v = await revealByName(String(f.workspace), names, "cli discover"); credentials = { email: v[names[0]], password: v[names[1]], source: `vault (${names.join(", ")})` }; }
+      finally { await closeDb(); }
+      console.log(`login: from the vault (${names.join(", ")}; values not shown)`);
+    }
     try {
       const cl = loadClarifications(siteDir);
       if (cl.extraSeeds?.length || cl.ignorePaths?.length) console.log(`clarifications: +${cl.extraSeeds?.length ?? 0} page(s), ignoring ${cl.ignorePaths?.length ?? 0}`);
-      const inv = await discover({ ignore: cl.ignorePaths, site: String(f.project ?? cfg.name), baseUrl: cfg.baseUrl, seeds: [...cfg.routes, ...(cl.extraSeeds ?? [])], scope, outDir, maxPages: Number(f["max-pages"] ?? 50), maxDepth: Number(f["max-depth"] ?? 4), account: f.account ? String(f.account) : undefined, explore: !f["no-explore"], headed: !!f.watch, allowHosts: extra, log: (m) => console.log(m) });
+      const inv = await discover({ ignore: cl.ignorePaths, site: String(f.project ?? cfg.name), baseUrl: cfg.baseUrl, seeds: [...cfg.routes, ...(cl.extraSeeds ?? [])], scope, outDir, maxPages: Number(f["max-pages"] ?? 50), maxDepth: Number(f["max-depth"] ?? 4), maxSeconds: Number(f["max-seconds"] ?? 600), maxActions: Number(f["max-actions"] ?? 1000), credentials, account: f.account ? String(f.account) : undefined, explore: !f["no-explore"], headed: !!f.watch, allowHosts: extra, log: (m) => console.log(m) });
       const file = saveInventory(siteDir, inv);
       const by = (st: string) => inv.pages.filter((p) => p.state === st);
       console.log(`\ninventory: ${path.relative(process.cwd(), file)}  (evidence: ${path.relative(process.cwd(), outDir)})`);
       for (const st of ["logged-out", "logged-in"]) if (by(st).length) { console.log(`  ${st}: ${by(st).length} page(s)`); for (const p of by(st)) console.log(`    ${p.path.padEnd(28)} ${String(p.status).padEnd(4)} ${p.purpose}${p.forms.length ? `  forms: ${p.forms.map((x) => x.kind).join(",")}` : ""}${p.dynamic.detected ? "  [dynamic]" : ""}`); }
       if (inv.shop) console.log(`  shop: product ${inv.shop.productPath ?? "-"}, variants ${inv.shop.variants?.options.map((o) => o.text).join("/") ?? "-"}, cart ${inv.shop.cartPath ?? "-"}, checkout ${inv.shop.checkoutPath ?? "-"}, payment ${(inv.shop.paymentOptions ?? []).map((p) => p.text).join(", ") || "-"}`);
       console.log(`  structure hash: ${inv.structureHash.slice(0, 16)}`);
+      if (inv.budget) console.log(`  budget: ${inv.budget.used.pages} page(s), ${inv.budget.used.actions}/${inv.budget.limits.maxActions} actions, ${inv.budget.used.seconds}/${inv.budget.limits.maxSeconds} s${inv.budget.exhausted ? `  STOPPED: the ${inv.budget.exhausted} ran out` : ""}${inv.budget.skippedSameState ? `; ${inv.budget.skippedSameState} page(s) had the same state as an earlier one (links not explored again)` : ""}`);
+      if (inv.flows?.length) console.log(`  flows: ${inv.flows.length} page-to-page step(s); review them with: qa catalog review --site ${path.relative(process.cwd(), siteDir) || "."}`);
       const ap = loadApproved(siteDir);
       if (ap) console.log(ap.inventoryHash === inv.structureHash ? `  no structural change since approved catalog v${ap.version}: run \`catalog generate\`; if the generated catalog is identical, v${ap.version} is reused` : `  STRUCTURE CHANGED since approved catalog v${ap.version}: run \`catalog generate\` to see the proposed test-case changes`);
       if (inv.states.length) { console.log("  states seen:"); for (const s of inv.states) console.log(`    ${s.state.padEnd(16)} ${s.page}  ${s.note.slice(0, 90)}`); }
@@ -117,11 +130,21 @@ async function main() {
       const c = approve(siteDir, String(f["approved-by"]));
       if (process.env.DATABASE_URL) { const st = await openStore(path.resolve("data")); await st.saveCatalog?.(c.site, c, c); await st.close(); }
       console.log(`approved catalog v${c.version} (${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)})`);
+    } else if (sub === "review") {
+      // One page to review before approving: how to reach each discovered page (the flow catalog) and every proposed case.
+      const { flowCatalog, reviewHtml } = await import("@qa/core/catalog/flows.ts");
+      const inv = loadLatestInventory(siteDir); if (!inv) throw new Error(`no inventory in ${siteDir}/catalog (run discover first)`);
+      const cat = loadProposed(siteDir) ?? loadApproved(siteDir);
+      const out = path.join(siteDir, "catalog", "review.html");
+      fs.writeFileSync(out, reviewHtml(inv, cat ?? undefined, loadProposedDiff(siteDir) ?? undefined));
+      const fc = flowCatalog(inv);
+      console.log(`review page: ${path.relative(process.cwd(), out)}`);
+      console.log(`  ${fc.journeys.length} page(s) reachable from ${fc.entry}, ${fc.unreachable.length} not reachable by clicking${cat ? `; ${cat.cases.length} ${cat.status} case(s)` : ""}`);
     } else if (sub === "show") {
       const a = loadApproved(siteDir), p = loadProposed(siteDir);
       for (const [label, c] of [["approved", a], ["proposed", p]] as const) if (c) { console.log(`${label}: v${c.version} ${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)}, inventory ${c.inventoryHash.slice(0, 12)}`); for (const x of c.cases) console.log(`  ${x.id.padEnd(30)} ${x.mode.padEnd(12)} ${x.severity.padEnd(8)} ${x.feature}`); }
       if (!a && !p) console.log("no catalog yet");
-    } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
+    } else throw new Error("usage: qa catalog generate|diff|review|approve|show --site <targets/site>");
   } else if (cmd === "visual" && rest[0] === "approve") {
     // Copies a run's visual captures into the repository's baselines (all of them, or one browser / width / route).
     const { slug } = await import("@qa/runner/runners/common.ts");
@@ -145,7 +168,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }

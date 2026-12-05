@@ -3,6 +3,7 @@ import type pg from "pg";
 import { db } from "./db.ts";
 import { canTransition, InvalidTransition, projectOf, sessionStateFor, ACTIVE_STATES, DEAD_STATES, type ErrorKind, type RunKind, type RunOutcome, type RunState } from "@qa/core/runstate.ts";
 import type { Defect } from "@qa/core/events.ts";
+import type { TimelineEvent } from "@qa/core/timeline.ts";
 
 export interface RunRow {
   id: string; session_id: string; workspace_id: string; project: string; kind: RunKind; state: RunState; outcome: RunOutcome | null;
@@ -110,4 +111,29 @@ export async function saveDefects(run: Pick<RunRow, "id" | "session_id" | "works
       [run.id, d.id, run.session_id, run.workspace_id, run.project, d.kind, d.title.slice(0, 500), d.url ?? null, d.source ?? null, d.at,
         JSON.stringify({ screenshot: d.screenshot, consoleShot: d.consoleShot, networkShot: d.networkShot, step: d.step })]);
   }
+}
+
+/**
+ * A run's timeline from app_run_events (state changes, attempts, errors, notes) and app_run_steps (what the test did).
+ * Each state lasts until the next state change, so "running" carries how long the execution took.
+ */
+export async function runTimeline(runId: string): Promise<TimelineEvent[]> {
+  const evs = await eventsOf(runId);
+  const steps = (await db().query("SELECT text, status, at FROM app_run_steps WHERE run_id=$1 ORDER BY step_id", [runId])).rows as { text: string; status: TimelineEvent["status"]; at: Date }[];
+  const iso = (d: Date | string) => new Date(d).toISOString();
+  const states = evs.filter((e) => e.type === "transition");
+  const out: TimelineEvent[] = evs.map((e) => {
+    if (e.type === "transition") {
+      const next = states[states.indexOf(e) + 1];
+      const to = e.to_state ?? "?";
+      const d = e.data ?? {};
+      const why = [d.attempt ? `attempt ${d.attempt}` : "", d.recovered ? "picked up again after a stall" : "", d.retryInMs ? `retry in ${Math.round(Number(d.retryInMs) / 1000)} s` : "", d.error ? String(d.error).slice(0, 140) : "", d.reason ? String(d.reason).slice(0, 140) : ""].filter(Boolean).join("; ");
+      return { at: iso(e.at), kind: "state", label: `${e.from_state ?? "new"} → ${to}${why ? ` (${why})` : ""}`, status: to === "passed" ? "pass" : to === "failed" || to === "interrupted" ? "fail" : to === "retrying" ? "warn" : "info", ms: next ? Date.parse(iso(next.at)) - Date.parse(iso(e.at)) : undefined };
+    }
+    const kind = (["attempt", "error", "note"] as const).find((k) => k === e.type) ?? "note";
+    const text = `${e.type === kind ? "" : `${e.type}: `}${String(e.data?.message ?? e.data?.error ?? e.data?.reason ?? e.data?.text ?? (Object.keys(e.data ?? {}).length ? JSON.stringify(e.data).slice(0, 160) : ""))}`;
+    return { at: iso(e.at), kind, label: kind === "attempt" ? `attempt ${e.data?.attempt ?? ""}`.trim() : text, status: kind === "error" ? "fail" : "info" };
+  });
+  for (const s of steps) out.push({ at: iso(s.at), kind: "step", label: s.text.slice(0, 200), status: s.status ?? "info" });
+  return out.sort((a, b) => a.at.localeCompare(b.at));
 }

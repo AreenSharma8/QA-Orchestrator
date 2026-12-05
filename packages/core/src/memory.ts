@@ -52,3 +52,28 @@ export function computeDefects(runs: RunRecord[]): Defect[] {
 }
 
 export interface Similar { fingerprint: string; test_name: string; summary: string; score: number; match: "exact-fingerprint" | "semantic"; status: DefectStatus | "unknown"; fix_commit?: string; note: string; }
+
+export interface FlakeRate {
+  test_name: string; executions: number; flaky: number; flips: number; rate: number;
+  last: ExecutedCheck["status"]; runs: string[]; // the runs counted, oldest first
+}
+/**
+ * How often a check gives a different answer for the same code. Over the last `window` runs that executed the check:
+ * - flaky: runs where it failed on one attempt and passed on the retry (status "flaky");
+ * - flips: consecutive runs at the SAME commit where it went from passed to failed or back.
+ * rate = (flaky + flips) / executions. A change between commits is not a flake (the code changed), so it is not counted.
+ */
+export function flakeRates(runs: RunRecord[], window = 20): FlakeRate[] {
+  const by = new Map<string, { run: string; commit: string; status: ExecutedCheck["status"] }[]>();
+  for (const run of [...runs].sort((a, b) => a.started.localeCompare(b.started)))
+    for (const c of run.executed) if (c.status !== "skipped" && c.status !== "error") by.set(c.test_name, [...(by.get(c.test_name) ?? []), { run: run.run_id, commit: run.commit, status: c.status }]);
+  const out: FlakeRate[] = [];
+  for (const [test_name, all] of by) {
+    const xs = all.slice(-window);
+    const flaky = xs.filter((x) => x.status === "flaky").length;
+    let flips = 0;
+    for (let i = 1; i < xs.length; i++) { const a = xs[i - 1], b = xs[i]; if (a.commit === b.commit && a.status !== "flaky" && b.status !== "flaky" && a.status !== b.status) flips++; }
+    out.push({ test_name, executions: xs.length, flaky, flips, rate: Number(((flaky + flips) / xs.length).toFixed(3)), last: xs[xs.length - 1].status, runs: xs.map((x) => x.run) });
+  }
+  return out.sort((a, b) => b.rate - a.rate || b.executions - a.executions || a.test_name.localeCompare(b.test_name));
+}

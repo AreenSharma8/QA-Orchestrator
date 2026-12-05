@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
 import type { ExecutedCheck, Finding, Plan } from "@qa/core/types.ts";
-import type { Defect, Similar } from "@qa/core/memory.ts";
+import type { Defect, FlakeRate, Similar } from "@qa/core/memory.ts";
+import { timelineHtml, type TimelineEvent } from "@qa/core/timeline.ts";
+import { thumbnail, type Cell } from "@qa/runner/runners/visual.ts";
 import type { Score } from "@qa/core/score.ts";
 import { embedAssets } from "./embed.ts";
 import type { TcOutcome } from "@qa/core/testcases.ts";
@@ -16,6 +18,7 @@ export interface ReportInput {
   run_id: string; project: string; target: string; commit: string; environment: string; isolation: string; started: string; finished: string;
   scopeText: string; plan: Plan; executed: ExecutedCheck[]; findings: Finding[]; score: Score; summary: Summary;
   history: Record<string, Similar[]>; videos: string[]; testCases: TcOutcome[]; catalogRun?: CatalogRunResult; network: Record<string, { method: string; url: string; status: number; ms: number }[]>; captures: { tc: string; tab: string; title: string; file: string }[]; observations: { tc: string; unit: string; text: string }[]; comparison: Comparison; limitations: string[]; defects: Defect[];
+  timeline?: TimelineEvent[]; flakes?: FlakeRate[]; runCount?: number; visual?: { os: string; versions: string[]; cells: Cell[] };
 }
 
 const sevOrder = ["critical", "high", "medium", "low", "info"];
@@ -41,7 +44,45 @@ ${c.pending ? `<h3>Pending catalog proposal (not used until approved)</h3><p>Cha
 <table><tr><th>ID (version)</th><th>Page</th><th>Feature</th><th>Severity (weight)</th><th>Expected</th><th>Actual</th><th>Status</th><th>Evidence</th></tr>${rows}</table>`;
 }
 
-export function renderHtml(r: ReportInput): string {
+const V_BADGE: Record<Cell["status"], [string, string]> = { same: ["#065f46", "same"], changed: ["#92400e", "changed"], "size-changed": ["#92400e", "size changed"], new: ["#1e40af", "new"], error: ["#991b1b", "error"] };
+/** The cross-browser grid from evidence/visual/raw.json: one small capture per route × width × browser, with its baseline status. */
+function visualSection(v: NonNullable<ReportInput["visual"]>, runDir: string): string {
+  const browsers = [...new Set(v.cells.map((c) => c.browser))], rows = [...new Set(v.cells.map((c) => `${c.viewport}\u0001${c.route}`))];
+  const count = (st: Cell["status"]) => v.cells.filter((c) => c.status === st).length;
+  const cell = (c?: Cell) => {
+    if (!c) return "<td>-</td>";
+    const [color, label] = V_BADGE[c.status], notes = [c.layout && c.layout.overflow.scrollWidth > c.layout.overflow.viewport ? "overflow" : "", c.layout?.brokenImages?.length ? "broken image" : "", c.consoleErrors.length ? `${c.consoleErrors.length} console error(s)` : ""].filter(Boolean);
+    const img = c.current ? thumbnail(path.join(runDir, c.current), 120, 160) : "";
+    return `<td><span class="badge" style="background:${color};color:#fff;white-space:nowrap">${label}${c.status === "changed" ? ` ${(100 * (c.diffRatio ?? 0)).toFixed(2)} %` : ""}</span>${notes.length ? `<div><small class="warnc">${esc(notes.join(", "))}</small></div>` : ""}${img ? `<div><img src="${img}" alt="${esc(c.browser)} capture" style="border:1px solid #d0d7de;margin-top:4px"/></div>` : ""}</td>`;
+  };
+  return `<h2>Cross-browser visual grid</h2><p>${esc(v.versions.join(" · "))} on ${esc(v.os)}: <b>${v.cells.length}</b> captures, ${count("same")} same as the baseline, ${count("changed") + count("size-changed")} changed, ${count("new")} without a baseline, ${count("error")} errors. Full-size images, baselines and diffs: <a href="evidence/visual/index.html">evidence/visual/index.html</a> (open it from the run folder).</p>
+<table><tr><th>Width</th><th>Route</th>${browsers.map((b) => `<th>${esc(b)}</th>`).join("")}</tr>${rows.map((k) => { const [vp, route] = k.split("\u0001"); return `<tr><td>${esc(vp)}</td><td><code>${esc(route)}</code></td>${browsers.map((b) => cell(v.cells.find((c) => c.viewport === vp && c.route === route && c.browser === b))).join("")}</tr>`; }).join("")}</table>`;
+}
+/** Checks whose result changes without a code change, over this project's recent runs. */
+function flakeSection(fl: FlakeRate[], runCount: number): string {
+  const shaky = fl.filter((x) => x.rate > 0);
+  return `<h2>Flake rates</h2><p>Over the last ${Math.min(20, runCount)} run(s) of this project: <b>${shaky.length}</b> of ${fl.length} checks gave different results for the same code. A check counts as flaky when it failed and then passed on the retry in one run, or when it changed between passed and failed across two runs of the same commit.</p>${shaky.length ? `<table><tr><th>Check</th><th>Flake rate</th><th>Runs</th><th>Flaky in a run</th><th>Changed at the same commit</th><th>Last result</th></tr>${shaky.slice(0, 40).map((x) => `<tr><td>${esc(x.test_name)}</td><td class="${x.rate >= 0.2 ? "bad" : "warnc"}"><b>${(x.rate * 100).toFixed(0)} %</b></td><td>${x.executions}</td><td>${x.flaky}</td><td>${x.flips}</td><td>${esc(x.last)}</td></tr>`).join("")}</table>` : "<p class=\"ok\">No flaky checks so far.</p>"}`;
+}
+/** Every defect fingerprint this project has seen, with when it appeared, how often, and whether it came back after a fix. */
+function defectSection(ds: Defect[], runId: string): string {
+  if (!ds.length) return "";
+  const ord = { regressed: 0, open: 1, resolved: 2 } as const;
+  const xs = [...ds].sort((a, b) => ord[a.status] - ord[b.status] || b.occurrences - a.occurrences);
+  const n = (st: Defect["status"]) => ds.filter((d) => d.status === st).length;
+  return `<h2>Defect history (fingerprints)</h2><p>${ds.length} distinct defect(s) across this project's runs: <b class="bad">${n("regressed")} regressed</b>, ${n("open")} open, <span class="ok">${n("resolved")} resolved</span>. A fingerprint ignores run ids, times and line numbers, so the same defect keeps its fingerprint between runs. A defect is resolved only when a later run executed the same check and it passed; it is regressed when it appears again after that.</p>
+<table><tr><th>Status</th><th>Defect</th><th>Fingerprint</th><th>First seen</th><th>Last seen</th><th>Runs</th></tr>${xs.slice(0, 60).map((d) => `<tr><td class="${d.status === "regressed" ? "bad" : d.status === "resolved" ? "ok" : ""}"><b>${d.status}</b>${d.status === "resolved" && d.fix_commit ? `<br/><small>fixed at ${esc(d.fix_commit.slice(0, 12))}</small>` : ""}</td><td>${esc(d.summary)}<br/><small>${esc(d.test_name)}</small></td><td><code>${esc(d.fingerprint.slice(0, 12))}</code></td><td><small>${esc(d.first_seen_run)}${d.first_seen_run === runId ? " (this run)" : ""}<br/>${esc(d.first_seen_commit.slice(0, 12))}</small></td><td><small>${esc(d.last_seen_run)}${d.last_seen_run === runId ? " (this run)" : ""}</small></td><td>${d.occurrences}</td></tr>`).join("")}</table>`;
+}
+/** The score's version and every input it was computed from. */
+function scoreInputs(sc: Score): string {
+  const i = sc.inputs;
+  return `<details><summary>Score inputs (formula <code>${esc(sc.version)}</code>, inputs hash <code>${esc(sc.inputsHash.slice(0, 16))}</code>)</summary>
+<p><small>The same version and inputs hash always give the same score. Scores from different formula versions are not comparable.</small></p>
+<table><tr><th>Category</th><th>Weight</th><th>Checks run</th><th>Failed</th><th>Penalty</th></tr>${sc.categories.map((c) => `<tr><td>${esc(c.label)}</td><td>${i.weights[c.category]}</td><td>${i.checks[c.category].ran}</td><td>${i.checks[c.category].failed}</td><td>${c.penalty}</td></tr>`).join("")}</table>
+${i.defects.length ? `<table><tr><th>Defect (fingerprint)</th><th>Category</th><th>Severity</th><th>Classification</th><th>Penalty</th></tr>${i.defects.map((d) => `<tr><td><code>${esc(d.fingerprint.slice(0, 12))}</code></td><td>${esc(d.category)}</td><td>${esc(d.severity)}</td><td>${esc(d.classification)}</td><td>${d.penalty}</td></tr>`).join("")}</table>` : "<p>No product defects: no penalties.</p>"}
+<p><small>Runner/environment failures: ${i.envFailures} (they lower confidence, not the score).</small></p></details>`;
+}
+
+export function renderHtml(r: ReportInput, runDir = "."): string {
   const sc = r.score;
   const cats = sc.categories.map((c) => `<tr><td>${esc(c.label)}</td><td>${(c.weight * 100).toFixed(0)}%</td><td>${c.assessed ? `<b>${c.score}</b>/100` : '<span class="na">Not assessed</span>'}</td><td>${c.checks}</td><td>${c.failed}</td></tr>`).join("");
   const overall = sc.overall === null ? "Not assessed" : `${sc.overall}${sc.provisional ? " (provisional)" : ""}`;
@@ -84,7 +125,8 @@ ${r.isolation !== "docker" ? '<p class="warn"><b>Not isolated:</b> checks ran as
 ${r.catalogRun ? catalogSection(r.catalogRun) : ""}
 <h2>${r.catalogRun ? "Findings index (legacy, not used for the QA score)" : "Quality score"}</h2><div class="score">${esc(overall)}</div><p>${rangeTxt} Confidence: <b>${sc.confidence.level}</b> (${esc(sc.confidence.reasons.join("; "))}). Coverage: ${sc.coverage.assessed}/${sc.coverage.total} categories, ${sc.coverage.checksExecuted} checks executed${sc.coverage.checksSkipped ? `, ${sc.coverage.checksSkipped} skipped` : ""}.</p>
 <table><tr><th>Category</th><th>Weight</th><th>Score</th><th>Checks run</th><th>Failed</th></tr>${cats}</table>
-<p><small>Formula: 0.35×Functionality + 0.30×Bugs/Reliability + 0.25×Security + 0.10×UI/UX, renormalised over assessed categories. Penalties per product-defect finding: critical 40, high 20, medium 10, low 4, scaled ×1 Confirmed / ×0.5 Potential / ×0.25 Needs Review. Missing tests are not passes. ${esc(sc.disclaimer)}</small></p>
+${scoreInputs(sc)}
+<p><small>Formula ${esc(sc.version)}: 0.35×Functionality + 0.30×Bugs/Reliability + 0.25×Security + 0.10×UI/UX, renormalised over assessed categories. Penalties per product-defect finding: critical 40, high 20, medium 10, low 4, scaled ×1 Confirmed / ×0.5 Potential / ×0.25 Needs Review. Missing tests are not passes. ${esc(sc.disclaimer)}</small></p>
 ${sc.criticalSecurity.length ? `<p class="warn"><b>High/critical security findings (shown regardless of score):</b><ul>${sc.criticalSecurity.map((f) => `<li>${esc(f.summary)}</li>`).join("")}</ul></p>` : ""}
 <h2>Summary</h2><p>${esc(r.summary.executive_summary)}</p>${r.summary.dropped.length ? `<p class="warn">Validation discarded model output: ${esc(r.summary.dropped.join("; "))}</p>` : ""}
 ${r.testCases.length ? `<h2>Test cases (${r.testCases.length})</h2><p>${["Passed", "Failed", "Inconclusive", "Not run"].map((k) => `${k}: <b>${r.testCases.filter((t) => t.result === k).length}</b>`).join(" &middot; ")}</p><table><tr><th>ID</th><th>Priority</th><th>Mode</th><th>Title / expected</th><th>Result</th><th>Why</th></tr>${r.testCases.map((t) => `<tr><td>${esc(t.id)}</td><td>${esc(t.priority)}</td><td>${esc(t.mode)}</td><td><b>${esc(t.title)}</b><br/><small>${esc(t.expected)}</small></td><td><b class="${t.result === "Passed" ? "ok" : t.result === "Failed" ? "bad" : "na"}">${esc(t.result)}</b></td><td><small>${esc(t.why)}${t.findings ? ` &middot; ${t.findings} finding(s)` : ""}</small></td></tr>`).join("")}</table><p><small>"Not run" is never counted as a pass. Credentialed cases run only in the credentialed run.</small></p>` : ""}
@@ -92,7 +134,11 @@ ${r.observations.length ? `<h2>Observations (what was seen on the pages)</h2><ta
 ${r.captures.length ? `<h2>Network and Console evidence (screenshots)</h2><p><small>Taken automatically when a flow saw a failed call, HTTP error or console error: the Network view first, then the Console view with the error text.</small></p>${r.captures.map((c) => `<figure style="margin:10px 0"><figcaption><b>${esc(c.tab.toUpperCase())}</b> &middot; ${esc(c.tc || "")} ${esc(c.title)}</figcaption><img class="shot" style="max-width:100%" src="${esc(c.file)}" alt="${esc(c.tab)} view"/></figure>`).join("")}` : ""}
 ${Object.keys(r.network).length ? `<h2>Network calls recorded</h2><p><small>Failed and error calls are listed first (HTTP status 0 = request failed). Query strings are not recorded.</small></p>${Object.entries(r.network).map(([name, rows]) => { const bad = rows.filter((x) => x.status === 0 || x.status >= 400).length; return `<details ${bad ? "open" : ""}><summary><b>${esc(name)}</b> &middot; ${rows.length} call(s) &middot; <span class="${bad ? "bad" : "ok"}">${bad} failed/error</span></summary><table><tr><th>Status</th><th>Method</th><th>URL</th><th>ms</th></tr>${rows.map((x) => `<tr><td class="${x.status === 0 || x.status >= 400 ? "bad" : "ok"}"><b>${x.status === 0 ? "FAILED" : x.status === -1 ? "BLOCKED (out of scope)" : x.status === -2 ? "ABORTED (test moved on)" : x.status}</b></td><td>${esc(x.method)}</td><td><code>${esc(x.url)}</code></td><td>${x.ms}${(x as { n?: number }).n && (x as { n?: number }).n! > 1 ? ` &times;${(x as { n?: number }).n}` : ""}</td></tr>`).join("")}</table></details>`; }).join("")}` : ""}
 <h2>Findings (${r.findings.length})</h2>${groups || "<p>No findings.</p>"}
+${r.visual?.cells.length ? visualSection(r.visual, runDir) : ""}
 <h2>Run comparison</h2>${cmpHtml}${notRetested.length ? `<p>Open defects <b>not re-tested</b> in this run (remain open): ${notRetested.map((d) => esc(d.summary)).join("; ")}</p>` : ""}
+${defectSection(r.defects, r.run_id)}
+${r.flakes ? flakeSection(r.flakes, r.runCount ?? 1) : ""}
+${r.timeline?.length ? timelineHtml(r.timeline) : ""}
 <h2>Session recordings</h2>${r.videos.length ? r.videos.map((v) => `<p><b>${esc(v)}</b><br/><video controls preload="metadata" style="max-width:100%;border:1px solid #d0d7de" src="${esc(v)}"></video></p>`).join("") : "<p>No recordings in this run.</p>"}<p><small>Recordings show exactly what the automated browser did. Password fields appear as dots; other typed values (e.g. email) are visible.</small></p>
 <h2>Plan</h2><table><tr><th>#</th><th>Tool</th><th>Why</th></tr>${r.plan.steps.map((s) => `<tr><td>${esc(s.id)}</td><td>${esc(s.tool)} <small>${esc(JSON.stringify(s.args))}</small></td><td>${esc(s.rationale)}</td></tr>`).join("")}</table>
 <p>Detected stack: ${esc(r.plan.stack.languages.join(", ") || "none")} / ${esc(r.plan.stack.frameworks.join(", ") || "no framework")} (confidence ${r.plan.stack.confidence}).${r.plan.unsupported.length ? ` Not tested: ${esc(r.plan.unsupported.join("; "))}.` : ""}</p>
@@ -105,9 +151,10 @@ export async function writeReport(runDir: string, input0: Omit<ReportInput, "vid
   const vdir = path.join(runDir, "evidence", "playwright");
   const readJson = (f: string) => { try { return JSON.parse(fs.readFileSync(path.join(vdir, f), "utf8")); } catch { return undefined; } };
   const caps = readJson("captures.json") ?? { captures: [], observations: [] };
-  const input: ReportInput = { ...input0, network: readJson("network-log.json") ?? {}, captures: caps.captures, observations: caps.observations, videos: fs.existsSync(vdir) ? fs.readdirSync(vdir).filter((f) => f.endsWith(".webm")).map((f) => `evidence/playwright/${f}`) : [] };
+  const visual = (() => { try { return JSON.parse(fs.readFileSync(path.join(runDir, "evidence", "visual", "raw.json"), "utf8")) as ReportInput["visual"]; } catch { return undefined; } })();
+  const input: ReportInput = { ...input0, visual, network: readJson("network-log.json") ?? {}, captures: caps.captures, observations: caps.observations, videos: fs.existsSync(vdir) ? fs.readdirSync(vdir).filter((f) => f.endsWith(".webm")).map((f) => `evidence/playwright/${f}`) : [] };
   const htmlPath = path.join(runDir, "report.html");
-  const emb = embedAssets(renderHtml(input), runDir); // single self-contained file
+  const emb = embedAssets(renderHtml(input, runDir), runDir); // single self-contained file
   const note = emb.skipped.length ? `<p class="warn">Not embedded (too large, see folder): ${emb.skipped.join(", ")}</p>` : "";
   fs.writeFileSync(htmlPath, emb.html.replace("</body>", note + "</body>"));
   let pdf: string | undefined;

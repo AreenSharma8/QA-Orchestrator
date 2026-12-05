@@ -85,6 +85,20 @@ Not yet: the web app's live runs do not run the grid (they use the profile's one
 1. Crawler with an exploration budget, page-state fingerprints, login through the vault, a reviewable flow catalog.
 2. Reports: run timeline from `run_events`, the visual grid, flake rates, defect fingerprints and regressions, a versioned quality score with its inputs.
 
+**Phase 7 status: done.**
+- Discovery (`packages/runner/src/discovery/discover.ts`):
+  - An exploration budget of pages, depth, seconds (`--max-seconds`, default 600) and actions (`--max-actions`, default 1000; page loads, clicks and fills). When a limit runs out, the crawl stops and the inventory records which one in `budget`.
+  - Page-state fingerprints (`stateFingerprint` in `packages/core/src/catalog/inventory.ts`) cover the state, forms, buttons, controls and the pattern of every link. A page with the same fingerprint as an earlier one is recorded with `sameAs`, and its links are not explored again. Nothing is lost: same fingerprint means the same ways out.
+  - Every link, redirect, login submit and shop button is recorded as a flow step (`flows`).
+  - Login through the vault: `--vault-email` / `--vault-password` / `--workspace` name the secrets, which `revealByName` decrypts. Each use is audited, by name only. The inventory records only where the credentials came from.
+  - `qa catalog review` writes `catalog/review.html`, the reviewable flow catalog (`packages/core/src/catalog/flows.ts`). It shows the shortest click path to every page, pages no click reaches, open questions, and the proposed cases with their diff. It is reviewed before `catalog approve`.
+- Reports:
+  - Web runs: the run PDF has a run timeline built from `app_run_events` and `app_run_steps` (`runTimeline`). Each state shows how long it lasted.
+  - CLI runs: they record their own timeline (`events.json`: plan, app start, each tool step with its duration, scoring). `report.html` adds that timeline, the visual grid with embedded thumbnails, flake rates over the last 20 runs (`flakeRates`), the defect history by fingerprint (open, resolved, regressed), and the score inputs.
+  - Flake rates count retries that passed (`flaky`) and pass/fail changes at the same commit. A change after a new commit counts as a regression, not a flake.
+  - The findings score is versioned (`SCORE_VERSION` = `findings-2`) and records every input (weights, penalties, checks per category, each defect's penalty, environment failures) with an inputs hash.
+- Tests: `tests/discovery-reports.test.ts`.
+
 ### Phase 8: PR-scoped runs and monitoring
 1. Changed files → routes and flows; only affected tests against a per-PR preview.
 2. Scheduled read-only checks (BullMQ repeatable jobs); alerts on confirmed failures (two of three runs), not single flakes.

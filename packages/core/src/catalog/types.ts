@@ -26,6 +26,20 @@ export interface PageInfo {
   depth: number;
   evidence: { screenshot: string; dom: string };
   error?: string;
+  /** Page-state fingerprint: state + forms, buttons, controls and the patterns of every link. Equal fingerprints mean the
+   *  same page state (and the same ways out), so its links are not explored twice. */
+  fingerprint?: string;
+  sameAs?: string;             // an earlier page with the same fingerprint: this one's links were not explored again
+}
+
+/** One way from a page to another: the raw material of the flow catalog. */
+export interface FlowEdge { state: PageInfo["state"]; from: string; to: string; via: "link" | "redirect" | "form" | "button"; label?: string }
+/** How much exploration was allowed, how much was used, and what stopped it. */
+export interface ExplorationBudget {
+  limits: { maxPages: number; maxDepth: number; maxSeconds: number; maxActions: number };
+  used: { pages: number; actions: number; seconds: number };
+  exhausted?: string;          // which limit ran out (exploration stopped early)
+  skippedSameState: number;    // pages whose links were not explored because an earlier page had the same fingerprint
 }
 
 export interface AuthInfo {
@@ -69,6 +83,11 @@ export interface Inventory {
   questions: string[];
   structureHash: string;
   evidenceDir: string;
+  /** Page-to-page edges seen while exploring (links, redirects, form submits, shop buttons). Not part of the structure hash. */
+  flows?: FlowEdge[];
+  budget?: ExplorationBudget;
+  /** Where the login credentials came from: "test data (<account>)" or "vault (<names>)". Never the values. */
+  credentialSource?: string;
 }
 
 // ---------------- test-case catalog ----------------

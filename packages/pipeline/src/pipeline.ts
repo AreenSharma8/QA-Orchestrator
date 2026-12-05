@@ -11,7 +11,8 @@ import { deterministicScore, envFingerprint, evaluateCatalog, type Capture, type
 import { executeStep, type Isolation } from "@qa/runner/executor.ts";
 import { fingerprintOf } from "@qa/core/fingerprint.ts";
 import { redact } from "@qa/core/redact.ts";
-import { computeDefects, type Similar } from "@qa/core/memory.ts";
+import { computeDefects, flakeRates, type Similar } from "@qa/core/memory.ts";
+import type { TimelineEvent } from "@qa/core/timeline.ts";
 import { computeScore } from "@qa/core/score.ts";
 import { summarize } from "./summarize.ts";
 import { writeReport, type Comparison } from "./report.ts";
@@ -57,6 +58,11 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
   const started = new Date().toISOString();
   const runDir = path.resolve(o.outDir, run_id);
   fs.mkdirSync(runDir, { recursive: true });
+  // The run's timeline (events.json): each phase and tool step with its start and duration.
+  const timeline: TimelineEvent[] = [];
+  const mark = (kind: TimelineEvent["kind"], label: string, status: TimelineEvent["status"] = "info", t0?: number) =>
+    timeline.push({ at: new Date(t0 ?? Date.now()).toISOString(), kind, label, status, ms: t0 === undefined ? undefined : Date.now() - t0 });
+  mark("phase", "run started");
 
   // 1. validate permission + scope + revision
   if (!o.scope.authorizedBy.trim()) throw new Error("authorization attestation required (scope.authorizedBy)");
@@ -72,6 +78,7 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
   for (const s of plan.steps) { const err = validateStep(s, o.config, stack); if (err) throw new Error(`invalid plan step ${s.id}: ${err}`); }
   fs.writeFileSync(path.join(runDir, "plan.json"), JSON.stringify(plan, null, 2));
   log(`plan (${plan.planner}): ${plan.steps.map((s) => s.tool).join(" -> ")}`);
+  mark("phase", `plan (${plan.planner}): ${plan.steps.map((s) => s.tool).join(", ")}`);
 
   // optional: operator-started target app (demo/local only)
   let app: ChildProcess | undefined;
@@ -82,6 +89,7 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
       app = spawn(o.config.startCommand, { cwd: o.repoDir, shell: true, env: { ...process.env, PORT: port, ...(o.startApp.env ?? {}) }, stdio: "ignore", windowsHide: true });
       await waitFor(new URL("/api/health", o.config.baseUrl).toString(), 15000);
       log("target app started");
+      mark("phase", "target app started");
     }
 
     // 4. execute approved steps
@@ -92,7 +100,9 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     for (const step of plan.steps) {
       log(`running ${step.id} ${step.tool}…`);
       const run = step.tool === "playwright_browser" && locatorMemory ? { ...step, args: { ...step.args, locatorMemory } } : step;
+      const t0 = Date.now();
       const res = await executeStep({ step: run, cfg: o.config, scope: o.scope, runDir, repoDir: o.repoDir, isolation: o.isolation });
+      mark("step", `${step.id} ${step.tool}: ${res.error ? `error: ${res.error.split("\n")[0].slice(0, 120)}` : `${res.checks.length} checks, ${res.findings.length} findings`}`, res.error ? "fail" : res.findings.length ? "warn" : "pass", t0);
       if (res.locatorMemory && Object.keys(res.locatorMemory).length) {
         fs.mkdirSync(path.dirname(memFile), { recursive: true });
         fs.writeFileSync(memFile, JSON.stringify({ ...locatorMemory, ...res.locatorMemory }, null, 2));
@@ -164,6 +174,7 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
     await o.store.saveRun({ run_id, project: o.project, target: o.config.baseUrl, commit, started, finished, environment, executed, findings,
       extra: catalogRun ? { catalog_version: catalogRun.catalog.version, catalog_hash: catalogRun.catalog.catalogHash, catalog_approved: catalogRun.catalog.approved, env_fingerprint: catalogRun.env.hash, case_mode: catalogRun.catalog.caseMode, case_outcomes: Object.fromEntries(catalogRun.outcomes.map((x) => [x.id, x.status])), det_score: catalogRun.score.overall, inputs_hash: catalogRun.score.inputsHash } : undefined });
     const defects = computeDefects(await o.store.runs(o.project));
+    mark("phase", `scored and compared with ${prevRun ? `run ${prevRun.run_id}` : "no earlier run"}`);
     const comparison: Comparison = {
       previousRun: prevRun?.run_id,
       newFps: findings.filter((f) => !prevRun?.findings.some((p) => p.fingerprint === f.fingerprint)).map((f) => f.fingerprint),
@@ -171,12 +182,17 @@ export async function runPipeline(o: RunOptions): Promise<RunOutcome> {
       resolved: defects.filter((d) => d.resolved_by_run === run_id),
       regressed: defects.filter((d) => d.status === "regressed" && d.last_seen_run === run_id),
     };
+    const runsNow = await o.store.runs(o.project);
+    const flakes = flakeRates(runsNow);
     const testCases = evaluateTestCases(loadTestCases(o.testCasesFile), executed, findings);
     fs.writeFileSync(path.join(runDir, "testcases.results.json"), JSON.stringify(testCases, null, 2));
     const score = computeScore(executed, findings, envFailures);
     fs.writeFileSync(path.join(runDir, "findings.json"), JSON.stringify(findings, null, 2));
     fs.writeFileSync(path.join(runDir, "score.json"), JSON.stringify(score, null, 2));
-    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, catalogRun, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects });
+    fs.writeFileSync(path.join(runDir, "flakes.json"), JSON.stringify(flakes, null, 2));
+    mark("phase", "writing the report");
+    fs.writeFileSync(path.join(runDir, "events.json"), JSON.stringify(timeline, null, 2));
+    const rep = await writeReport(runDir, { run_id, project: o.project, target: o.config.baseUrl, commit, environment, isolation: o.isolation, started, finished, scopeText: `hosts ${o.scope.allowedHosts.join(", ")}${o.scope.allowPrivate ? " (private/local explicitly allowed)" : ""}; authorized by: ${o.scope.authorizedBy}`, plan, executed, findings, score, summary, history, testCases, catalogRun, comparison, limitations: [...limitations, "Findings are limited to configured routes, workflows and API checks."], defects, timeline, flakes, runCount: runsNow.length });
     log(`report: ${rep.html}`);
     return { run_id, runDir, findings, score, reportHtml: rep.html, reportPdf: rep.pdf, commit, catalogRun };
   } finally { if (app?.pid) { if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(app.pid), "/T", "/F"]); else app.kill("SIGKILL"); } }

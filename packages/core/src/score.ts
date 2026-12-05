@@ -1,4 +1,8 @@
+import { createHash } from "node:crypto";
 import type { Category, ExecutedCheck, Finding } from "./types.ts";
+
+/** Bump when the formula, weights or penalties change: scores are only comparable within one version. */
+export const SCORE_VERSION = "findings-2";
 
 export const WEIGHTS: Record<Category, number> = { functionality: 0.35, reliability: 0.30, security: 0.25, uiux: 0.10 };
 export const LABELS: Record<Category, string> = { functionality: "Functionality", reliability: "Bugs/Reliability", security: "Security", uiux: "UI/UX" };
@@ -11,6 +15,14 @@ export interface Score {
   categories: CategoryScore[]; coverage: { assessed: number; total: number; pct: number; checksExecuted: number; checksSkipped: number };
   confidence: { level: "low" | "medium" | "high"; reasons: string[] };
   criticalSecurity: Finding[]; disclaimer: string;
+  /** The formula version and every value the score was computed from: the same inputs hash always gives the same score. */
+  version: string; inputs: ScoreInputs; inputsHash: string;
+}
+export interface ScoreInputs {
+  weights: Record<Category, number>; penalties: typeof PENALTY_TABLE;
+  checks: Record<Category, { ran: number; failed: number }>;
+  defects: { fingerprint: string; category: Category; severity: Finding["severity"]; classification: Finding["classification"]; penalty: number }[];
+  envFailures: number;
 }
 export const PENALTY_TABLE = { severity: SEV_PENALTY, classification: CLASS_MULT };
 
@@ -37,7 +49,14 @@ export function computeScore(executed: ExecutedCheck[], findings: Finding[], env
   const potential = findings.filter((f) => f.classification !== "Confirmed").length;
   if (potential) reasons.push(`${potential} finding(s) not Confirmed`);
   if (!reasons.length) reasons.push("all four categories assessed with no runner failures");
+  const inputs: ScoreInputs = {
+    weights: { ...WEIGHTS }, penalties: PENALTY_TABLE, envFailures,
+    checks: Object.fromEntries(cats.map((c) => [c.category, { ran: c.checks, failed: c.failed }])) as ScoreInputs["checks"],
+    defects: findings.filter((f) => f.kind === "product_defect").map((f) => ({ fingerprint: f.fingerprint, category: f.category, severity: f.severity, classification: f.classification, penalty: SEV_PENALTY[f.severity] * CLASS_MULT[f.classification] }))
+      .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint)),
+  };
   return {
+    version: SCORE_VERSION, inputs, inputsHash: createHash("sha256").update(SCORE_VERSION + JSON.stringify(inputs)).digest("hex"),
     overall, provisional: assessed.length < 4, range: assessed.length < 4 ? range : null, categories: cats,
     coverage: { assessed: assessed.length, total: 4, pct: Math.round((assessed.length / 4) * 100), checksExecuted: ran.length, checksSkipped: executed.length - ran.length },
     confidence: { level, reasons },

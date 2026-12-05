@@ -44,3 +44,14 @@ export async function revealForRun(ws: string, ids: string[]): Promise<Record<st
 export async function secretExists(ws: string, id: string) {
   return (await db().query("SELECT id, name, kind, hint FROM app_vault WHERE workspace_id=$1 AND id=$2", [ws, id])).rows[0] as Pick<VaultItem, "id" | "name" | "kind" | "hint"> | undefined;
 }
+/**
+ * Server-side only, for discovery and other tools that log in: decrypts secrets by name in one workspace. Every use is
+ * audited (names only). Missing names are an error, so a typo never means "log in with nothing".
+ */
+export async function revealByName(ws: string, names: string[], actor = "cli"): Promise<Record<string, string>> {
+  const rows = (await db().query("SELECT id, name, iv, ciphertext, tag FROM app_vault WHERE workspace_id=$1 AND name = ANY($2)", [ws, names])).rows;
+  const missing = names.filter((n) => !rows.some((r) => r.name === n));
+  if (missing.length) throw Object.assign(new Error(`not in the vault of workspace ${ws}: ${missing.join(", ")}`), { status: 404 });
+  await audit(ws, null, "vault.reveal", { names, by: actor });
+  return Object.fromEntries(rows.map((r) => [r.name, decryptSecret(r, aad(ws, r.name))]));
+}

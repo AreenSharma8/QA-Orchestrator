@@ -1,3 +1,4 @@
+import { timelineHtml, type TimelineEvent } from "@qa/core/timeline.ts";
 /**
  * A presentable HTML view of a QA Issue Report (Atlassian Document Format + attachments): numbered sections,
  * boxed evidence, screenshots inline, the console log as coloured lines and the HAR as a request table.
@@ -5,6 +6,7 @@
  */
 export interface ReportAttachment { id: string; filename: string; mimeType: string; size: number; data?: Buffer; url: string }
 export interface ReportIssue { key: string; summary: string; priority?: string; type: string; labels: string[]; created: string; project: string; description: unknown; attachments: ReportAttachment[] }
+
 
 const esc = (s: string) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 interface Node { type: string; text?: string; attrs?: { level?: number }; content?: Node[] }
@@ -201,7 +203,7 @@ table.uic{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}tabl
  * One document for the whole run: cover with every defect and security finding, the QA Issue Report for each
  * functional defect, then Security findings and the UI & UX review. Images must be data: URLs.
  */
-export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[] } = {}): string {
+export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[] } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
   const secRows = (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");
   const allHigh = reports.filter((r) => /high/i.test(r.priority ?? "")).length + secRows.filter((f) => f.risk === "High").length;
@@ -222,5 +224,5 @@ export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: {
   const body = parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
     <div class="meta"><span>Type <b>${esc(p.i.type)}</b></span><span>Priority <b>${esc(p.i.priority ?? "-")}</b></span><span>Labels <b>${esc(p.i.labels.join(", ") || "-")}</b></span><span>Reported <b>${esc(p.i.created.replace("T", " ").slice(0, 19))} UTC</b></span></div>
     ${p.card}${p.extra}</div>`).join("");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}</div></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}${extra.timeline?.length ? `<div class="report">${timelineHtml(extra.timeline)}</div>` : ""}</div></html>`;
 }
