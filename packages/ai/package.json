@@ -8,6 +8,7 @@
     "./*": "./src/*"
   },
   "dependencies": {
-    "@qa/core": "*"
+    "@qa/core": "*",
+    "ioredis": "5.11.1"
   }
 }

@@ -176,7 +176,7 @@ test("stream: first connect replays the run's steps; a reconnect with Last-Event
 });
 
 const S3 = process.env.QA_TEST_S3_ENDPOINT ?? "http://127.0.0.1:8333";
-const s3up = await fetch(S3, { signal: AbortSignal.timeout(3000) }).then(() => true, () => false);
+const s3up = await fetch(S3, { signal: AbortSignal.timeout(10_000) }).then(() => true, () => false);
 test("evidence: uploaded with redaction and size limits, restored when the local folder is gone, removed after retention", { skip: skip || (s3up ? false : `no S3 endpoint at ${S3} (docker compose up -d s3)`), timeout: 120_000 }, async () => {
   Object.assign(process.env, { QA_S3_ENDPOINT: S3, QA_S3_BUCKET: `qa-test-${Date.now()}`, QA_S3_ACCESS_KEY: "test", QA_S3_SECRET_KEY: "test", QA_EVIDENCE_MAX_FILE_MB: String(5000 / (1024 * 1024)) });
   mods.evidence.resetEvidenceClient();

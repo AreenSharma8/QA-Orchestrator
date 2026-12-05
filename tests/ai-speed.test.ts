@@ -81,6 +81,107 @@ test("tiers: a fast-model failure is asked again once on the vision model", asyn
   } finally { delete process.env.QA_LLM_FAST_MODEL; delete process.env.QA_LLM_FAST_BASE_URL; broken.server.close(); }
 });
 
+test("a short 429 (Retry-After of a second) is waited out and sent once more; without limits set, calls are not held back", async () => {
+  let first429 = true, inFlight = 0, maxInFlight = 0;
+  const busy = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (first429) { first429 = false; res.writeHead(429, { "retry-after": "1" }); res.end("slow down"); return; }
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 150));
+    inFlight--;
+    res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ok: true }) } }] }));
+  });
+  await new Promise<void>((r) => busy.listen(0, "127.0.0.1", () => r()));
+  Object.assign(process.env, { QA_LLM_FAST_MODEL: "mock-fast", QA_LLM_FAST_BASE_URL: `http://127.0.0.1:${(busy.address() as { port: number }).port}/v1` });
+  ai.resetFastTierPause();
+  try {
+    const log: import("@qa/ai/client.ts").AiCall[] = [], t0 = Date.now();
+    assert.deepEqual(await ai.chatJson("s", '"ok-json"', { type: "object" }, undefined, undefined, { log }), { ok: true });
+    assert.ok(Date.now() - t0 >= 900, "waited the Retry-After second");
+    assert.equal(log.at(-1)!.tier, "fast", "answered by the fast model after the retry");
+    assert.equal(ai.fastTierPause(), undefined, "a short 429 does not pause the fast tier");
+    await Promise.all([1, 2, 3].map(() => ai.chatJson("s", '"ok-json"', { type: "object" })));
+    assert.equal(maxInFlight, 3, "calls are sent at once: no concurrency limit");
+  } finally { delete process.env.QA_LLM_FAST_MODEL; delete process.env.QA_LLM_FAST_BASE_URL; busy.close(); }
+});
+
+test("lasting refusals (no balance, used-up free allowance) are not retried and pause the fast tier", async () => {
+  let hits = 0;
+  const refusing = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    hits++;
+    res.writeHead(429, { "content-type": "application/json" });
+    res.end(JSON.stringify({ type: "error", error: { type: "FreeUsageLimitError", message: "Free usage limit reached. Free models work in the provider's own app." } }));
+  });
+  await new Promise<void>((r) => refusing.listen(0, "127.0.0.1", () => r()));
+  Object.assign(process.env, { QA_LLM_FAST_MODEL: "mock-free", QA_LLM_FAST_BASE_URL: `http://127.0.0.1:${(refusing.address() as { port: number }).port}/v1` });
+  ai.resetFastTierPause();
+  try {
+    reset(); const log: import("@qa/ai/client.ts").AiCall[] = [];
+    const t0 = Date.now();
+    assert.deepEqual(await ai.chatJson("s", '"ok-json"', { type: "object" }, undefined, undefined, { log }), { ok: true });
+    assert.ok(Date.now() - t0 < 3000, "no Retry-After wait for a lasting refusal");
+    assert.equal(hits, 1, "asked once, not retried");
+    assert.deepEqual(log.map((l) => [l.tier, l.ok]), [["fast", false], ["vision", true]]);
+    assert.match(ai.fastTierPause()!.reason, /HTTP 429.*Free usage limit/);
+    await ai.chatJson("s", '"ok-json"', { type: "object" }, undefined, undefined, { log });
+    assert.equal(hits, 1, "while paused, text calls go straight to the vision model");
+    assert.equal(log.at(-1)!.tier, "vision");
+  } finally { ai.resetFastTierPause(); delete process.env.QA_LLM_FAST_MODEL; delete process.env.QA_LLM_FAST_BASE_URL; refusing.close(); }
+});
+
+// ---------- free-tier quota ----------
+for (const store of ["memory", "redis"] as const) {
+  const redisUrl = process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6379";
+  const redisUp = store === "memory" ? true : await (async () => { try { const { Redis } = await import("ioredis"); const r = new Redis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 2000 }); await r.connect(); await r.ping(); r.disconnect(); return true; } catch { return false; } })();
+  test(`free-tier quota (${store}): waits for room in the minute, then refuses for the rest of the day`, { skip: redisUp ? false : `no Redis at ${redisUrl}` }, async () => {
+    const quota = await import("@qa/ai/quota.ts");
+    const model = `mock-quota-${store}-${Date.now()}`; // a fresh counter
+    Object.assign(process.env, { QA_LLM_MODEL: model, QA_LLM_RPM: "2", QA_LLM_RPD: "3", QA_LLM_QUOTA_WINDOW_S: "1", ...(store === "redis" ? { REDIS_URL: redisUrl } : {}) });
+    if (store === "memory") delete process.env.REDIS_URL;
+    await quota.closeQuota();
+    try {
+      reset(); const t0 = Date.now();
+      for (let i = 0; i < 3; i++) await ai.chatJson("s", '"ok-json"', { type: "object" });
+      assert.equal(vision.calls.length, 3);
+      assert.ok(Date.now() - t0 >= 900, "the third call waited for room (2 per 1-second window)");
+      const key = ai.quotaKey({ base: vision.url, model });
+      assert.equal((await ai.quotaUsage(key)).today, 3);
+      // The 4th of a 3-a-day limit is refused without reaching the provider, until midnight Pacific.
+      await assert.rejects(ai.chatJson("s", '"ok-json"', { type: "object" }), (e: Error) => e instanceof ai.AgentUnavailable && /daily limit of 3 requests .* is used up.*midnight Pacific/.test(e.message));
+      assert.equal(vision.calls.length, 3, "the provider was not called");
+      const { resetAt } = quota.pacificDay();
+      assert.ok(resetAt.getTime() > Date.now() && resetAt.getTime() - Date.now() <= 86_400_000);
+    } finally {
+      for (const k of ["QA_LLM_RPM", "QA_LLM_RPD", "QA_LLM_QUOTA_WINDOW_S", "REDIS_URL"]) delete process.env[k];
+      process.env.QA_LLM_MODEL = "mock-vision";
+      await quota.closeQuota();
+    }
+  });
+}
+
+test("free-tier quota: a fast tier past its daily limit is skipped until the reset and its calls go to the vision model", async () => {
+  const quota = await import("@qa/ai/quota.ts");
+  Object.assign(process.env, { QA_LLM_FAST_MODEL: `mock-fast-q-${Date.now()}`, QA_LLM_FAST_BASE_URL: fast.url, QA_LLM_FAST_RPD: "1" });
+  ai.resetFastTierPause(); await quota.closeQuota();
+  try {
+    reset();
+    await ai.chatJson("s", '"ok-json"', { type: "object" });
+    const log: import("@qa/ai/client.ts").AiCall[] = [];
+    await ai.chatJson("s", '"ok-json"', { type: "object" }, undefined, undefined, { log });
+    assert.deepEqual([fast.calls.length, vision.calls.length], [1, 1], "the second call went to the vision model");
+    assert.match(ai.fastTierPause()!.reason, /daily limit of 1 requests/);
+    assert.ok(Date.parse(ai.fastTierPause()!.until) > Date.now() + 60_000, "paused until the Pacific reset, not just a few minutes");
+  } finally { ai.resetFastTierPause(); for (const k of ["QA_LLM_FAST_MODEL", "QA_LLM_FAST_BASE_URL", "QA_LLM_FAST_RPD"]) delete process.env[k]; await quota.closeQuota(); }
+});
+
+test("free-tier quota: Pacific day and token estimate", async () => {
+  const quota = await import("@qa/ai/quota.ts");
+  const d = quota.pacificDay(new Date("2026-12-05T07:30:00Z")); // 23:30 on Dec 4 in Los Angeles (UTC-8)
+  assert.equal(d.day, "2026-12-04"); assert.equal(d.resetAt.toISOString(), "2026-12-05T08:00:00.000Z");
+  assert.equal(quota.estimateTokens([{ content: "x".repeat(400) }, { content: [{ type: "text", text: "y".repeat(40) }, { type: "image_url" }] }]), 100 + 10 + 1100);
+});
+
 // ---------- decision cache and budget ----------
 async function shop() {
   await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/catalogue")

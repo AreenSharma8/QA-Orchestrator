@@ -1,5 +1,7 @@
 import { llmProvider, llmTimeoutMs } from "./llm.ts";
 import { redactText } from "@qa/core/redaction.ts";
+import { estimateTokens, reserve, type QuotaLimits } from "./quota.ts";
+export { closeQuota, usage as quotaUsage } from "./quota.ts";
 
 /**
  * Provider-neutral model client: any OpenAI-compatible Chat Completions API (Ollama, Gemini, OpenCode, OpenRouter...),
@@ -21,30 +23,51 @@ export interface ImageIn { data: string; type: string }
 export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier }
 
 // ---------------- configuration ----------------
-interface TierCfg { tier: Tier; base: string; model: string; key?: string; effort?: string }
+interface TierCfg { tier: Tier; base: string; model: string; key?: string; effort?: string; limits: QuotaLimits }
+/** Free-tier limits of a tier (see quota.ts): QA_LLM[_VISION|_FAST]_RPM / _TPM / _RPD; unset = no limit. */
+const limitsOf = (...prefixes: string[]): QuotaLimits => {
+  const n = (k: string) => Number(prefixes.map((p) => env(`${p}_${k}`)).find((v) => v !== undefined) ?? 0) || 0;
+  return { rpm: n("RPM"), tpm: n("TPM"), rpd: n("RPD") };
+};
+/** The counter a tier's calls share: one per provider address and model (the provider counts per project and model). */
+export const quotaKey = (c: { base: string; model: string }) => `${c.base.replace(/^https?:\/\//, "").split("/")[0]}|${c.model}`;
 const env = (k: string) => process.env[k]?.trim() || undefined;
 function visionCfg(): TierCfg | undefined {
   const base = env("QA_LLM_VISION_BASE_URL") ?? env("QA_LLM_BASE_URL"), model = env("QA_LLM_VISION_MODEL") ?? env("QA_LLM_MODEL");
   if (!base || !model) return undefined;
-  return { tier: "vision", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_VISION_API_KEY") ?? env("QA_LLM_API_KEY"), effort: env("QA_LLM_VISION_REASONING_EFFORT") ?? env("QA_LLM_REASONING_EFFORT") };
+  return { tier: "vision", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_VISION_API_KEY") ?? env("QA_LLM_API_KEY"), effort: env("QA_LLM_VISION_REASONING_EFFORT") ?? env("QA_LLM_REASONING_EFFORT"), limits: limitsOf("QA_LLM_VISION", "QA_LLM") };
 }
 function fastCfg(): TierCfg | undefined {
   const v = visionCfg(), model = env("QA_LLM_FAST_MODEL");
   if (!model) return undefined;
   const base = env("QA_LLM_FAST_BASE_URL") ?? v?.base;
   if (!base) return undefined;
-  return { tier: "fast", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_FAST_API_KEY") ?? (env("QA_LLM_FAST_BASE_URL") ? undefined : v?.key), effort: env("QA_LLM_FAST_REASONING_EFFORT") };
+  return { tier: "fast", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_FAST_API_KEY") ?? (env("QA_LLM_FAST_BASE_URL") ? undefined : v?.key), effort: env("QA_LLM_FAST_REASONING_EFFORT"), limits: limitsOf("QA_LLM_FAST") };
 }
 /** The models in use, for reports and the UI. */
 export function aiTiers(): { vision?: string; fast?: string } { return { vision: visionCfg()?.model, fast: fastCfg()?.model }; }
+/** Each tier's model, counter key and free-tier limits, for `npm run ai:check`. */
+export function aiLimits() { return [visionCfg(), fastCfg()].filter((c): c is TierCfg => !!c).map((c) => ({ tier: c.tier, model: c.model, key: quotaKey(c), limits: c.limits })); }
 function pick(images: number, forced?: Tier): TierCfg {
   const v = visionCfg()!, f = fastCfg();
   if (forced === "vision" || images > 0 || !f) return v;
+  if (!forced && Date.now() < fastPausedUntil) return v; // the fast provider refused for a lasting reason: skip it for a while
   return f;
+}
+/**
+ * A fast provider that refuses for a reason that will not pass in seconds (no balance, bad key, a used-up free or daily
+ * allowance) is skipped for QA_LLM_FAST_PAUSE_S (default 300) so a run does not pay for the refusal on every step.
+ */
+let fastPausedUntil = 0, fastPauseReason = "";
+export const fastTierPause = () => (Date.now() < fastPausedUntil ? { until: new Date(fastPausedUntil).toISOString(), reason: fastPauseReason } : undefined);
+export function resetFastTierPause() { fastPausedUntil = 0; fastPauseReason = ""; }
+export class AgentUnavailable extends Error {}
+/** The provider refused with an HTTP status; lasting refusals carry lasting=true. */
+export class ProviderRefused extends AgentUnavailable {
+  constructor(public status: number, public lasting: boolean, detail: string, public retryAfterMs?: number) { super(`model returned HTTP ${status}${detail ? `: ${detail}` : ""}`); }
 }
 
 // ---------------- model call (OpenAI-compatible: Ollama, OpenCode, Gemini ...) ----------------
-export class AgentUnavailable extends Error {}
 /** The vision (main) model when AI is on; undefined when it is off. */
 export function agentModel(): string | undefined {
   if (process.env.QA_WEB_AGENT === "0" || llmProvider() !== "openai-compatible") return undefined;
@@ -60,6 +83,45 @@ export const userContent = (text: string, images: ImageIn[]) => (images.length ?
 function callSignal(signal?: AbortSignal) { const t = AbortSignal.timeout(llmTimeoutMs()); return signal ? AbortSignal.any([t, signal]) : t; }
 const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(u);
 
+// ---------------- provider answers: busy and refused ----------------
+/**
+ * No limits of our own on how often or how many calls are sent. When the provider answers 429 (too many requests) or
+ * 503 (busy) for a short while, the call waits as long as it asks (Retry-After, at most 30 s) and is sent once more.
+ * A lasting refusal (no balance, refused key, a used-up allowance) is not retried; see the fast-tier pause above.
+ */
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(new Interrupted("interrupted"));
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); reject(new Interrupted("interrupted")); }, { once: true });
+});
+/** Retry-After in ms (seconds or an HTTP date), capped at 30 s; 5 s when the provider gives none. */
+function retryAfter(r: Response): number {
+  const h = r.headers.get("retry-after");
+  const ms = !h ? 5000 : /^\d+(\.\d+)?$/.test(h) ? Number(h) * 1000 : Math.max(0, Date.parse(h) - Date.now());
+  return Math.min(30_000, Math.max(500, Number.isFinite(ms) ? ms : 5000));
+}
+/** Sends one model request; a short 429/503 answer is waited out and sent once more, a lasting refusal is thrown. */
+async function send(c: TierCfg, body: { messages: { content: unknown }[] }, signal?: AbortSignal): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    // Free-tier limits: wait for room in the minute; refuse (until midnight Pacific) once the day is used up.
+    const q = await reserve(quotaKey(c), c.limits, estimateTokens(body.messages), (ms) => sleep(ms, signal));
+    if (!q.ok) throw new ProviderRefused(429, true, `the daily limit of ${q.limit} requests for ${c.model} is used up (free tier); it resets at ${q.resetAt.toLocaleString()} (midnight Pacific time)`, q.resetAt.getTime() - Date.now());
+    let r: Response;
+    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(signal) }); }
+    catch (e) { if (signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
+    if (r.status === 429 || r.status === 503 || r.status === 401 || r.status === 402 || r.status === 403) {
+      const detail = (await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
+      // Lasting: no balance, refused key, or a used-up allowance (quota / free / daily limit) rather than "slow down".
+      // A Retry-After of more than a minute (e.g. hours until a free allowance resets) is a lasting refusal too.
+      const ra = r.headers.get("retry-after"), raS = ra && /^\d+(\.\d+)?$/.test(ra) ? Number(ra) : ra ? (Date.parse(ra) - Date.now()) / 1000 : undefined;
+      const lasting = [401, 402, 403].includes(r.status) || (r.status === 429 && ((raS ?? 0) > 60 || /quota|usage limit|limit reached|free usage|exceeded|billing|balance|per day|daily/i.test(detail)));
+      if (!lasting && attempt === 0) { await sleep(retryAfter(r), signal); continue; }
+      throw new ProviderRefused(r.status, lasting, detail.replace(/"(?:api[_-]?key|token)"\s*:\s*"[^"]*"/gi, ""), raS && raS > 0 ? raS * 1000 : undefined);
+    }
+    return r;
+  }
+}
+
 /** A structured (JSON schema) answer. Images go to the vision tier; text-only calls to the fast tier when one is set. */
 export async function chatJson<T>(system: string, user: string, schema: object, image?: string | ImageIn[], imageType = "image/jpeg", opts: ChatOpts = {}): Promise<T> {
   const images: ImageIn[] = typeof image === "string" ? [{ data: image, type: imageType }] : image ?? [];
@@ -67,7 +129,13 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
   try { return await callJson<T>(first, system, user, schema, images, opts, false); }
   catch (e) {
     if (e instanceof Interrupted || first.tier === "vision") throw e;
-    // The fast model failed (unreachable, HTTP error, unusable JSON): ask the vision model once instead.
+    if (e instanceof ProviderRefused && e.lasting) {
+      // As long as the provider asks (its Retry-After, at most 6 hours), else QA_LLM_FAST_PAUSE_S (default 300 s).
+      const ms = Math.min(6 * 3600_000, e.retryAfterMs ?? Number(env("QA_LLM_FAST_PAUSE_S") ?? 300) * 1000);
+      fastPausedUntil = Date.now() + ms; fastPauseReason = e.message;
+      console.warn(`[ai] fast model paused for ${Math.round(ms / 60_000)} min: ${e.message}`);
+    }
+    // The fast model failed (unreachable, refused, unusable JSON): ask the vision model once instead.
     return callJson<T>(pick(images.length, "vision"), system, user, schema, images, opts, true);
   }
 }
@@ -82,10 +150,8 @@ async function callJson<T>(c: TierCfg, system: string, user: string, schema: obj
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   let ok = false;
   try {
-    let r: Response;
-    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
-    catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
-    if (!r.ok) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
+    const r = await send(c, body, opts.signal);
+    if (!r.ok) { await r.arrayBuffer().catch(() => {}); throw new AgentUnavailable(`model returned HTTP ${r.status}`); }
     let j: { choices?: { message?: { content?: string } }[] };
     try { j = (await r.json()) as typeof j; } catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw e; }
     const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
@@ -109,10 +175,8 @@ export async function chatStream(system: string, history: { role: "user" | "assi
   const label = opts.kind ?? "chat reply", t0 = Date.now(); let ok = false, full = "";
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   try {
-    let r: Response;
-    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(opts.signal) }); }
-    catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
-    if (!r.ok || !r.body) throw new AgentUnavailable(`model returned HTTP ${r.status}`);
+    const r = await send(c, body, opts.signal);
+    if (!r.ok || !r.body) { await r.arrayBuffer().catch(() => {}); throw new AgentUnavailable(`model returned HTTP ${r.status}`); }
     const dec = new TextDecoder(); let buf = "";
     try {
       for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {

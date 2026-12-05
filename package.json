@@ -22,7 +22,8 @@
     "qa:kana:full:watch": "tsx apps/cli/src/cli.ts run --config targets/kana-by-kavya/qa.config.json --repo targets/kana-by-kavya --project kana-by-kavya --allow-hosts foreverbackend-theta.vercel.app,*.googleapis.com,*.gstatic.com,*.razorpay.com --authorized-by \"Owner of foreverfrontend-sigma.vercel.app (beta) runs QA with test accounts\" --watch",
     "web:dev": "npm run dev -w apps/web",
     "web:build": "npm run build -w apps/web",
-    "worker": "tsx apps/worker/src/main.ts"
+    "worker": "tsx apps/worker/src/main.ts",
+    "ai:check": "tsx apps/cli/scripts/check-ai.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
