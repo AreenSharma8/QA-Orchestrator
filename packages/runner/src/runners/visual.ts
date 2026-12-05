@@ -1,25 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
 import type { ExecutedCheck, QaConfig, RawFinding, RunnerResult, VisualBrowser, VisualViewport } from "@qa/core/types.ts";
 import { assertInScope } from "@qa/core/scope.ts";
 import { evidenceDir, rel, slug, type RunnerCtx } from "./common.ts";
 import { NAME_SHIM } from "../discovery/discover.ts";
+import { baselineKey, findTarget, openTarget, type BrowserTarget, type OpenedTarget } from "../browsers/targets.ts";
 
 /**
  * Cross-browser visual grid. Every configured route is opened in Chromium, Firefox and WebKit at desktop, tablet and
  * phone widths, made stable (frozen animations and transitions, fixed clock, seeded Math.random, masked dynamic areas),
  * screenshotted, checked for layout problems, and compared with its baseline for the same browser, OS and width.
  *
- * Baselines: <repo>/visual-baselines/<browser>-<os>/<viewport>/<route>.png (approve a run's captures with
+ * Phase 9: `visual.targets` can name any browser target instead (installed Chrome and Edge, a browser server on a VM,
+ * BrowserStack / LambdaTest machines and real Android phones: see browsers/targets.ts). A phone target is captured
+ * once per route at its own screen size.
+ *
+ * Baselines: <repo>/visual-baselines/<target>-<os>/<viewport>/<route>.png (approve a run's captures with
  * `qa visual approve`). Accepted differences: <repo>/visual-allowlist.json, e.g.
  *   [{ "route": "/", "browser": "webkit", "check": "pixel", "reason": "WebKit renders the hero font 1px wider" }]
  * Output: evidence/visual/{current,diff}/... and evidence/visual/index.html (the browser × route grid).
  */
 export const VIEWPORTS: Record<VisualViewport, { width: number; height: number }> = { desktop: { width: 1440, height: 900 }, tablet: { width: 834, height: 1112 }, phone: { width: 390, height: 844 } };
-const ENGINES: Record<VisualBrowser, BrowserType> = { chromium, firefox, webkit };
 const OS = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
 const FIXED_TIME = new Date("2026-01-01T12:00:00Z");
 const MAX_HEIGHT = 4000;
@@ -27,14 +31,14 @@ const STABLE_CSS = "*,*::before,*::after{animation:none!important;transition:non
 const SEED = "(()=>{let s=123456789;Math.random=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};})();";
 
 export type VisualCheck = "pixel" | "overflow" | "clipped" | "overlap" | "broken-image" | "style" | "console" | "network";
-interface Allowed { route?: string; browser?: VisualBrowser; viewport?: VisualViewport; check: VisualCheck; reason?: string }
+interface Allowed { route?: string; browser?: string; viewport?: VisualViewport; check: VisualCheck; reason?: string }
 interface Layout {
   overflow: { scrollWidth: number; viewport: number; offenders: string[] };
   clipped: string[]; overlaps: string[]; brokenImages: string[];
   styles: Record<string, Record<string, string>>;
 }
 export interface Cell {
-  route: string; browser: VisualBrowser; viewport: VisualViewport; current?: string; baseline?: string; diff?: string;
+  route: string; browser: string; viewport: VisualViewport; current?: string; baseline?: string; diff?: string;
   status: "same" | "changed" | "new" | "size-changed" | "error"; diffRatio?: number; error?: string;
   layout?: Layout; consoleErrors: string[]; failedRequests: string[];
 }
@@ -86,14 +90,18 @@ function diffPng(current: string, baseline: string, out: string): { ratio: numbe
   return { ratio: n / (a.width * a.height), sizeChanged: false };
 }
 
-async function capture(browser: Browser, name: VisualBrowser, viewport: VisualViewport, route: string, cfg: QaConfig, ctx: RunnerCtx, file: string): Promise<Omit<Cell, "status">> {
+async function capture(opened: OpenedTarget, name: string, viewport: VisualViewport, route: string, cfg: QaConfig, ctx: RunnerCtx, file: string): Promise<Omit<Cell, "status">> {
   const cell: Omit<Cell, "status"> = { route, browser: name, viewport, consoleErrors: [], failedRequests: [] };
-  const context = await browser.newContext({ viewport: VIEWPORTS[viewport], deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC", colorScheme: "light", reducedMotion: "reduce", serviceWorkers: "block" });
+  const opts = { viewport: VIEWPORTS[viewport], deviceScaleFactor: 1, locale: "en-US", timezoneId: "UTC", colorScheme: "light" as const, reducedMotion: "reduce" as const, serviceWorkers: "block" as const };
+  // a desktop browser gets a fresh context per capture; a phone has one browser context, kept and cleaned between captures
+  const device = !opened.browser;
+  const context: BrowserContext = device ? await opened.context!(opts) : await opened.browser!.newContext(opts);
+  let page: Page | undefined;
   try {
     await context.addInitScript({ content: NAME_SHIM });
     await context.addInitScript({ content: SEED });
     await context.route("**/*", (r) => { try { assertInScope(r.request().url(), ctx.scope); return r.continue(); } catch { return r.abort("blockedbyclient"); } });
-    const page = await context.newPage();
+    page = await context.newPage();
     await page.clock.setFixedTime(FIXED_TIME);
     page.on("console", (m) => { if (m.type() === "error") cell.consoleErrors.push(m.text().slice(0, 200)); });
     page.on("pageerror", (e) => cell.consoleErrors.push(`${e.name}: ${e.message}`.slice(0, 200)));
@@ -106,33 +114,44 @@ async function capture(browser: Browser, name: VisualBrowser, viewport: VisualVi
     await page.waitForTimeout(300);
     cell.layout = await layoutChecks(page);
     const full = cfg.visual?.fullPage !== false;
-    const height = full ? Math.min(MAX_HEIGHT, await page.evaluate(() => document.documentElement.scrollHeight)) : VIEWPORTS[viewport].height;
+    const width = page.viewportSize()?.width ?? VIEWPORTS[viewport].width; // a phone has its own screen width
+    const height = full ? Math.min(MAX_HEIGHT, await page.evaluate(() => document.documentElement.scrollHeight)) : page.viewportSize()?.height ?? VIEWPORTS[viewport].height;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const mask = [...(cfg.visual?.mask ?? []), "[data-qa-dynamic]", "video"].map((s) => page.locator(s));
-    await page.screenshot({ path: file, fullPage: full, clip: full ? { x: 0, y: 0, width: VIEWPORTS[viewport].width, height } : undefined, mask, animations: "disabled", caret: "hide" });
+    const mask = [...(cfg.visual?.mask ?? []), "[data-qa-dynamic]", "video"].map((s) => page!.locator(s));
+    await page.screenshot({ path: file, fullPage: full, clip: full ? { x: 0, y: 0, width, height } : undefined, mask, animations: "disabled", caret: "hide" });
     cell.current = file;
   } catch (e) { cell.error = (e as Error).message.split("\n")[0].slice(0, 200); }
-  finally { await context.close().catch(() => {}); }
+  finally {
+    if (device) { await page?.close().catch(() => {}); await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {}); await context.clearCookies().catch(() => {}); }
+    else await context.close().catch(() => {});
+  }
   return cell;
 }
 
 export async function runVisualGrid(cfg: QaConfig, ctx: RunnerCtx): Promise<RunnerResult> {
   const t0 = Date.now(), v = cfg.visual ?? {};
-  const routes = v.routes ?? cfg.routes, browsers = v.browsers ?? (["chromium", "firefox", "webkit"] as VisualBrowser[]), viewports = v.viewports ?? (["desktop", "tablet", "phone"] as VisualViewport[]);
+  const routes = v.routes ?? cfg.routes, targets: string[] = v.targets ?? v.browsers ?? (["chromium", "firefox", "webkit"] as VisualBrowser[]), viewports = v.viewports ?? (["desktop", "tablet", "phone"] as VisualViewport[]);
   const maxRatio = v.maxDiffRatio ?? 0.002;
   const out = evidenceDir(ctx, "visual"), baseRoot = ctx.repoDir ? path.join(ctx.repoDir, "visual-baselines") : undefined;
   const allow: Allowed[] = (() => { try { return ctx.repoDir ? JSON.parse(fs.readFileSync(path.join(ctx.repoDir, "visual-allowlist.json"), "utf8")) : []; } catch { return []; } })();
   const allowed = (c: Pick<Cell, "route" | "browser" | "viewport">, check: VisualCheck) => allow.find((a) => a.check === check && (!a.route || a.route === c.route) && (!a.browser || a.browser === c.browser) && (!a.viewport || a.viewport === c.viewport));
   const cells: Cell[] = [], limitations: string[] = [], versions: string[] = [];
   const proxy = process.env.QA_EGRESS_PROXY_URL ? { proxy: { server: process.env.QA_EGRESS_PROXY_URL } } : {};
-  for (const b of browsers) {
-    let browser: Browser;
-    try { browser = await ENGINES[b].launch({ headless: true, ...proxy }); versions.push(`${b} ${browser.version()}`); }
-    catch (e) { limitations.push(`${b} could not start (${(e as Error).message.split("\n")[0].slice(0, 120)}); install it with: npx playwright install ${b}`); continue; }
+  const used: BrowserTarget[] = [];
+  for (const b of targets) {
+    let opened: OpenedTarget & { target: BrowserTarget };
     try {
-      for (const vp of viewports) for (const route of routes) {
-        const key = path.join(`${b}-${OS}`, vp, `${slug(route)}.png`);
-        const c = await capture(browser, b, vp, route, cfg, ctx, path.join(out, "current", key)) as Cell;
+      const f = findTarget(b);
+      if (f.unsupported) { limitations.push(`${b} was skipped: ${f.unsupported}`); continue; }
+      opened = await openTarget(b, { proxy: proxy.proxy?.server });
+      versions.push(`${b} ${opened.version}`); used.push(opened.target);
+    }
+    catch (e) { limitations.push(`${b} could not start (${(e as Error).message.split("\n")[0].slice(0, 160)})${["chromium", "firefox", "webkit"].includes(b) ? `; install it with: npx playwright install ${b}` : ""}`); continue; }
+    if (opened.target.kind === "server" || opened.target.kind === "cloud") limitations.push(`${b} runs on another machine: it reaches the site directly, not through this run's egress proxy (scope is still enforced on its requests), and the site must be reachable from there (a public URL, or the provider's tunnel for local sites).`);
+    try {
+      for (const vp of opened.target.device ? (["phone"] as VisualViewport[]) : viewports) for (const route of routes) {
+        const key = path.join(baselineKey(opened.target), vp, `${slug(route)}.png`);
+        const c = await capture(opened, b, vp, route, cfg, ctx, path.join(out, "current", key)) as Cell;
         const base = baseRoot ? path.join(baseRoot, key) : undefined;
         if (c.error || !c.current) c.status = "error";
         else if (!base || !fs.existsSync(base)) c.status = "new";
@@ -145,7 +164,7 @@ export async function runVisualGrid(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
         }
         cells.push(c);
       }
-    } finally { await browser.close().catch(() => {}); }
+    } finally { await opened.close(); }
   }
 
   // ---- findings ----
@@ -179,7 +198,7 @@ export async function runVisualGrid(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
       const netHere = [...new Set(c.failedRequests)].filter((e) => others.length && !others.some((o) => o.failedRequests.includes(e)));
       if (netHere.length) add(c, "network", { severity: "medium", classification: "Confirmed", kind: "product_defect", summary: `${where(c)}: ${netHere.length} request(s) failed only in ${c.browser}`, expected: "the same requests succeed in every browser", actual: netHere.slice(0, 3).join(" | "), confidence: 0.8, exception: `visual-network ${c.browser}` });
     }
-    const ref = group.find((c) => c.browser === "chromium") ?? group[0];
+    const ref = group.find((c) => c.browser === "chromium") ?? group.find((c) => findTarget(c.browser).target.engine === "chromium") ?? group[0];
     for (const c of group) {
       if (c === ref || !ref?.layout || !c.layout) continue;
       const diffs: string[] = [];
@@ -197,12 +216,13 @@ export async function runVisualGrid(cfg: QaConfig, ctx: RunnerCtx): Promise<Runn
     }
   }
 
-  const report = writeGridReport(out, cells, ctx, { maxRatio, os: OS, versions, approved });
+  const osLabel = [...new Set(used.map((t) => t.os))].join(", ") || OS;
+  const report = writeGridReport(out, cells, ctx, { maxRatio, os: osLabel, versions, approved });
   const fresh = cells.filter((c) => c.status === "new").length;
   if (fresh) limitations.push(`${fresh} screenshot(s) have no baseline yet (first run, or a new route/browser/width): review evidence/visual/index.html, then approve them with: qa visual approve --repo <repo> --run <this run folder>`);
   if (approved.length) limitations.push(`${approved.length} known difference(s) accepted by visual-allowlist.json`);
   const raw = path.join(out, "raw.json");
-  fs.writeFileSync(raw, JSON.stringify({ os: OS, versions, cells: cells.map((c) => ({ ...c, current: c.current && rel(ctx, c.current), baseline: c.baseline && path.relative(ctx.repoDir ?? "", c.baseline), diff: c.diff && rel(ctx, c.diff) })) }, null, 2));
+  fs.writeFileSync(raw, JSON.stringify({ os: osLabel, versions, cells: cells.map((c) => ({ ...c, current: c.current && rel(ctx, c.current), baseline: c.baseline && path.relative(ctx.repoDir ?? "", c.baseline), diff: c.diff && rel(ctx, c.diff) })) }, null, 2));
   return { tool: "visual_grid", tool_version: `playwright / ${versions.join(", ")}`, environment: "", checks, findings: findings.map((f) => ({ ...f, raw_output_ref: rel(ctx, raw) })), raw_output_ref: rel(ctx, report), limitations, duration_ms: Date.now() - t0 };
 }
 

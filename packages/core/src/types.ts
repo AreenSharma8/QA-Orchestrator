@@ -98,6 +98,9 @@ export type VisualViewport = "desktop" | "tablet" | "phone";
 export interface VisualConfig {
   routes?: string[];            // default: the config's routes
   browsers?: VisualBrowser[];   // default: all three
+  /** Phase 9: any browser targets instead of browsers: "chrome", "msedge" (installed here), "server:<name>" (a VM),
+   *  "browserstack:safari-macos", "lambdatest:chrome-android"... (`qa browsers` lists them). */
+  targets?: string[];
   viewports?: VisualViewport[]; // default: all three
   mask?: string[];              // CSS selectors of areas that change on every load (dates, ads, carousels)
   maxDiffRatio?: number;        // share of pixels that may differ from the baseline (default 0.002 = 0.2 %)

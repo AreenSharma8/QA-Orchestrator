@@ -186,6 +186,37 @@ async function main() {
     const files = walk(src).map((x) => path.relative(src, x)).filter(only);
     for (const r of files) { const to = path.join(repo, "visual-baselines", r); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(path.join(src, r), to); }
     console.log(`approved ${files.length} baseline(s) into ${path.join(repo, "visual-baselines")}${f["approved-by"] ? ` (by ${f["approved-by"]})` : ""}`);
+  } else if (cmd === "browsers") {
+    // Every browser target, and whether it can be used from here; --check <url> opens the page on each one.
+    const T = await import("@qa/runner/browsers/targets.ts");
+    const { redactText } = await import("@qa/core/redaction.ts");
+    const want = f.targets ? String(f.targets).split(",").map((x) => x.trim()) : undefined;
+    const list = T.allTargets().filter((t) => !want || want.includes(t.id));
+    const rows: { id: string; ok: boolean; note: string }[] = [];
+    for (const t of list) { const a = await T.availability(t.id); rows.push({ id: t.id, ok: a.ok, note: a.ok ? t.label : a.reason ?? "unavailable" }); console.log(`${a.ok ? "ready " : "  -   "} ${t.id.padEnd(30)} ${t.kind.padEnd(9)} ${t.real ? "real" : "test"}  ${redactText(a.ok ? t.label : `${t.label}: ${a.reason}`)}`); }
+    if (f.check) {
+      const url = String(f.check), host = new URL(url).hostname;
+      const scope: Scope = { allowedHosts: [host], allowPrivate: !!f["allow-private"], authorizedBy: String(f["authorized-by"] ?? "") };
+      if (!scope.authorizedBy.trim()) throw new Error("--authorized-by is required with --check");
+      const { assertInScope } = await import("@qa/core/scope.ts"); assertInScope(url, scope);
+      const outDir = path.resolve(String(f.out ?? "runs"), `browsers-${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14)}`); fs.mkdirSync(outDir, { recursive: true });
+      console.log(`\nopening ${url} on each ready target (screenshots in ${path.relative(process.cwd(), outDir)})`);
+      for (const r of rows.filter((x) => x.ok)) {
+        const t0 = Date.now();
+        try {
+          const o = await T.openTarget(r.id);
+          try {
+            const ctx = o.browser ? await o.browser.newContext({ viewport: { width: 1280, height: 800 } }) : await o.context!({});
+            await T.guardScope(ctx, scope);
+            const page = await ctx.newPage(); await page.goto(url, { waitUntil: "load", timeout: 45_000 });
+            const ua = await page.evaluate(() => navigator.userAgent), title = await page.title();
+            const file = path.join(outDir, `${r.id.replace(/[^a-z0-9-]+/gi, "-")}.png`); await page.screenshot({ path: file });
+            if (o.browser) await ctx.close();
+            console.log(`  ok    ${r.id.padEnd(30)} ${o.version.padEnd(22)} ${Date.now() - t0} ms  "${title}"  ${ua}`);
+          } finally { await o.close(); }
+        } catch (e) { console.log(`  FAIL  ${r.id.padEnd(30)} ${redactText((e as Error).message.split("\n")[0].slice(0, 160))}`); }
+      }
+    }
   } else if (cmd === "mock-jira") {
     const { startMockJira } = await import("@qa/reports/mock-jira.ts");
     const m = await startMockJira(Number(f.port ?? 8090), { email: process.env.MOCK_JIRA_EMAIL, token: process.env.MOCK_JIRA_TOKEN });

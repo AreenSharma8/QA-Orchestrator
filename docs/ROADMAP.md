@@ -127,5 +127,17 @@ Not yet: the web app's live runs do not run the grid (they use the profile's one
 ### Phase 9: Real browsers and operating systems
 Real Safari, Windows Chrome/Edge, macOS, iOS and Android through VM or device providers behind the `Runner` interface.
 
+**Phase 9 status: done as far as this machine allows.** `packages/runner/src/browsers/targets.ts` is the browser-side slot next to the sandbox `Runner`. Every browser is a target with an id, an engine, an OS and a kind, and a provider opens it:
+- `bundled`: Playwright's Chromium, Firefox and WebKit (ids `chromium`, `firefox`, `webkit`; Phase 6 baselines keep their folders).
+- `installed`: the real branded browsers installed here, `chrome` and `msedge` (and their beta channels). On this laptop, real Chrome 158 and Edge 158 on Windows 11 are verified.
+- `server`: a Playwright browser server on a machine you run, such as a Windows, macOS or Linux VM running `npx playwright run-server`. It is listed in `QA_BROWSER_SERVERS` (JSON), with ids like `server:<name>`. This is tested with a real browser server.
+- `cloud`: BrowserStack (`QA_BROWSERSTACK_USERNAME` / `_ACCESS_KEY`) and LambdaTest (`QA_LT_USERNAME` / `_ACCESS_KEY`) over their Playwright endpoints. Targets: Safari's engine on macOS, Chrome and Edge on Windows 11, Firefox, and Chrome on real Android phones (opened as a device). Access keys are registered with central redaction. The endpoints and capabilities are unit-tested; they are **not verified against a live account** (none here).
+- Safari on iOS is listed as not possible through Playwright: it needs Appium / WebDriver, which is not built. A config that asks for it gets that reason.
+- Remote targets (`server`, `cloud`) reach the site directly, not through the run's egress proxy. Scope is still enforced on their requests (`guardScope`, and the grid's own route check). Local sites need the provider's tunnel (`QA_BROWSERSTACK_LOCAL=1`, `QA_LT_TUNNEL=1`).
+- The visual grid takes `visual.targets` (any ids) instead of `visual.browsers`. Baselines go to `visual-baselines/<target>-<os>/`. A phone target is captured once per route at its own screen size.
+- `qa browsers [--targets a,b] [--check <url> --authorized-by <text>]` lists every target with whether it is usable here and why not; `--check` opens the page on each ready target, with its version, user agent and a screenshot.
+- Tests: `tests/browsers.test.ts`.
+- Not yet: the main browser checks (`playwright_browser`) and web-app runs still use one browser; only the visual grid and `qa browsers` take targets.
+
 ### Throughout
 OpenTelemetry tracing from API through queue to runner; metrics for queue depth, run duration and failure rate; flake quarantine; Docker Compose for development, Linux KVM hosts and an egress allowlist in production.
