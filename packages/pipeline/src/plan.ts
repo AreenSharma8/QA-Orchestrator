@@ -13,6 +13,7 @@ export const CATALOG: Record<ToolName, { description: string; maxTimeout: number
   static_scan: { description: "Pattern-based static scan of repository files with file/line evidence.", maxTimeout: 120, argKeys: [] },
   security_baseline: { description: "Passive security baseline: headers, cookie flags; optional OWASP ZAP baseline (passive).", maxTimeout: 300, argKeys: ["zap"] },
   project_scripts: { description: "Run allowlisted package.json scripts (test, lint, typecheck).", maxTimeout: 300, argKeys: ["scripts", "timeout_s"] },
+  visual_grid: { description: "Cross-browser visual grid: Chromium, Firefox and WebKit at desktop, tablet and phone widths for configured routes; pixel diff against baselines, layout checks, browser-specific errors.", maxTimeout: 1800, argKeys: [] },
 };
 const MAX_STEPS = 8;
 
@@ -27,6 +28,7 @@ export function validateStep(s: PlanStep, cfg: QaConfig, stack: StackReport): st
   }
   if (s.tool === "api_checks" && cfg.api.length === 0) return "no api checks configured";
   if (s.tool === "playwright_browser" && cfg.routes.length === 0 && cfg.workflows.length === 0) return "nothing configured for browser";
+  if (s.tool === "visual_grid" && !cfg.visual) return "no visual section in the config";
   return undefined;
 }
 
@@ -42,6 +44,7 @@ export function deterministicPlan(stack: StackReport, cfg: QaConfig, opts: { zap
   add("security_baseline", "Passive security baseline first, per policy.", opts.zap ? { zap: true } : {}, opts.zap ? 300 : 60);
   if (cfg.api.length) add("api_checks", `${cfg.api.length} configured API expectation(s).`, {}, 60);
   if (cfg.routes.length || cfg.workflows.length) add("playwright_browser", `${cfg.routes.length} route(s), ${cfg.workflows.length} workflow(s) configured.`, {}, Math.min(1800, 120 + 90 * cfg.workflows.length + 60 * cfg.routes.length)); // scales with the number of test cases; slow backends need minutes per flow
+  if (cfg.visual) { const v = cfg.visual, n = (v.routes ?? cfg.routes).length * (v.browsers?.length ?? 3) * (v.viewports?.length ?? 3); add("visual_grid", `${n} screenshot(s): ${(v.routes ?? cfg.routes).length} route(s) x ${v.browsers?.length ?? 3} browser(s) x ${v.viewports?.length ?? 3} width(s).`, {}, Math.min(1800, 120 + 15 * n)); }
   if (!stack.supported) notes.push("No supported stack detected; only target-level checks are planned.");
   return { stack, steps, planner: "deterministic", notes, unsupported };
 }

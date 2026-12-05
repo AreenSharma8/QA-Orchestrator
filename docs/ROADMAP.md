@@ -78,6 +78,9 @@ How much faster depends on the models chosen: the cache removes model calls enti
 3. Stability: frozen animations, fixed clock and seed, masked dynamic areas.
 4. Console and network errors per browser; a browser × route grid with side-by-side diffs in the report; approved differences on an allowlist.
 
+**Phase 6 status: done for the CLI pipeline.** `packages/runner/src/runners/visual.ts` is the `visual_grid` tool: Chromium, Firefox and WebKit at desktop (1440), tablet (834) and phone (390) widths for each route in a config's `visual` section; frozen animations and transitions, fixed clock, seeded `Math.random`, masked dynamic areas; layout checks (overflow, clipped text, overlapping controls, broken images) and computed-style differences between browsers; console and network errors that only one browser has; a pixel diff against `visual-baselines/<browser>-<os>/<width>/<route>.png` (0.2 % of pixels by default) with `visual-allowlist.json` for accepted differences; the grid report `evidence/visual/index.html`. `qa visual approve` turns a run's captures into baselines. It runs in the local and Docker tiers (the runner image has all three browsers). Example: `demo-app/qa.visual.config.json`. Tests: `tests/visual.test.ts`.
+Not yet: the web app's live runs do not run the grid (they use the profile's one browser); baselines are per OS, so Windows and Linux (Docker) baselines are kept apart.
+
 ### Phase 7: Flow discovery and reports
 1. Crawler with an exploration budget, page-state fingerprints, login through the vault, a reviewable flow catalog.
 2. Reports: run timeline from `run_events`, the visual grid, flake rates, defect fingerprints and regressions, a versioned quality score with its inputs.

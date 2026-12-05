@@ -2,7 +2,7 @@ export type Classification = "Confirmed" | "Potential" | "Needs Review";
 export type Kind = "product_defect" | "test_failure" | "environment_failure" | "inconclusive";
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
 export type Category = "functionality" | "reliability" | "security" | "uiux";
-export type ToolName = "playwright_browser" | "api_checks" | "static_scan" | "security_baseline" | "project_scripts";
+export type ToolName = "playwright_browser" | "api_checks" | "static_scan" | "security_baseline" | "project_scripts" | "visual_grid";
 
 export interface Finding {
   run_id: string;
@@ -82,6 +82,18 @@ export interface QaConfig {
   workflows: { name: string; steps: Step[]; negative?: boolean }[]; // negative: 4xx responses are EXPECTED (invalid input); 5xx still fail
   api: ApiCheck[];
   retries?: number; // fixed retry policy: re-run a failed route/flow once and mark disagreeing results as flaky
+  /** Cross-browser visual grid (Phase 6). Present = the visual_grid tool runs. */
+  visual?: VisualConfig;
+}
+export type VisualBrowser = "chromium" | "firefox" | "webkit";
+export type VisualViewport = "desktop" | "tablet" | "phone";
+export interface VisualConfig {
+  routes?: string[];            // default: the config's routes
+  browsers?: VisualBrowser[];   // default: all three
+  viewports?: VisualViewport[]; // default: all three
+  mask?: string[];              // CSS selectors of areas that change on every load (dates, ads, carousels)
+  maxDiffRatio?: number;        // share of pixels that may differ from the baseline (default 0.002 = 0.2 %)
+  fullPage?: boolean;           // whole page (default true, at most 4000 px tall)
 }
 
 export interface Scope {

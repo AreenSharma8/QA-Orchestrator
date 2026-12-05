@@ -98,7 +98,8 @@ Tables: `app_users`, `app_workspaces`, `app_memberships`, `app_auth_sessions`, `
 ### 4.5 Browser automation
 | Technology | Version | Use |
 |---|---|---|
-| **Playwright** | 1.65.1 | Drives Chromium (headless, or visible Google Chrome in watch mode `QA_WEB_WATCH=1`) |
+| **Playwright** | 1.65.1 | Drives Chromium (headless, or visible Google Chrome in watch mode `QA_WEB_WATCH=1`); Firefox and WebKit for the cross-browser visual grid |
+| **pixelmatch** + **pngjs** | 8.0 / 7.0 | Pixel diff of visual-grid captures against their baselines |
 | **Chrome DevTools Protocol (CDP)** | — | Live screencast to the viewport pane, request initiators, half-size screenshots for the AI |
 | HAR recording | — | Full network log of each run, scrubbed of secrets |
 | Playwright tracing | — | `trace.zip` when no secret was typed |

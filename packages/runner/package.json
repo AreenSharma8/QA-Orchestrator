@@ -8,8 +8,10 @@
     "./*": "./src/*"
   },
   "dependencies": {
+    "@qa/ai": "*",
     "@qa/core": "*",
     "@qa/data": "*",
-    "@qa/ai": "*"
+    "pixelmatch": "8.0.0",
+    "pngjs": "7.0.0"
   }
 }

@@ -122,6 +122,17 @@ async function main() {
       for (const [label, c] of [["approved", a], ["proposed", p]] as const) if (c) { console.log(`${label}: v${c.version} ${c.cases.length} cases, hash ${c.catalogHash.slice(0, 12)}, inventory ${c.inventoryHash.slice(0, 12)}`); for (const x of c.cases) console.log(`  ${x.id.padEnd(30)} ${x.mode.padEnd(12)} ${x.severity.padEnd(8)} ${x.feature}`); }
       if (!a && !p) console.log("no catalog yet");
     } else throw new Error("usage: qa catalog generate|diff|approve|show --site <targets/site>");
+  } else if (cmd === "visual" && rest[0] === "approve") {
+    // Copies a run's visual captures into the repository's baselines (all of them, or one browser / width / route).
+    const { slug } = await import("@qa/runner/runners/common.ts");
+    const repo = path.resolve(String(f.repo ?? ".")), run = path.resolve(String(f.run ?? ""));
+    const src = path.join(run, "evidence", "visual", "current");
+    if (!fs.existsSync(src)) throw new Error(`no visual captures in ${run} (expected evidence/visual/current)`);
+    const only = (p: string) => (!f.browser || p.split(path.sep)[0].startsWith(`${f.browser}-`)) && (!f.viewport || p.split(path.sep)[1] === f.viewport) && (!f.route || p.split(path.sep)[2] === `${slug(String(f.route))}.png`);
+    const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+    const files = walk(src).map((x) => path.relative(src, x)).filter(only);
+    for (const r of files) { const to = path.join(repo, "visual-baselines", r); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(path.join(src, r), to); }
+    console.log(`approved ${files.length} baseline(s) into ${path.join(repo, "visual-baselines")}${f["approved-by"] ? ` (by ${f["approved-by"]})` : ""}`);
   } else if (cmd === "mock-jira") {
     const { startMockJira } = await import("@qa/reports/mock-jira.ts");
     const m = await startMockJira(Number(f.port ?? 8090), { email: process.env.MOCK_JIRA_EMAIL, token: process.env.MOCK_JIRA_TOKEN });
@@ -134,7 +145,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|approve|show --site <targets/site> [--approved-by <name>]\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }

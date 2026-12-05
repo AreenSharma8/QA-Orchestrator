@@ -1,0 +1,26 @@
+{
+  "name": "demo-shop",
+  "baseUrl": "http://localhost:4010",
+  "startCommand": "node server.js",
+  "routes": [
+    "/",
+    "/shop",
+    "/cart"
+  ],
+  "workflows": [],
+  "api": [],
+  "visual": {
+    "routes": [
+      "/",
+      "/shop",
+      "/cart"
+    ],
+    "viewports": [
+      "desktop",
+      "phone"
+    ],
+    "mask": [
+      "#status"
+    ]
+  }
+}
