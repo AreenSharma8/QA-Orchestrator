@@ -5,6 +5,7 @@ import { observePage } from "./observe.ts";
 import { enumerate, locate, type Enumeration, type Interactable } from "./enumerate.ts";
 import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Outcome, StateNode } from "./graph.ts";
+import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
 
 /**
  * Explore step 2: build the state graph by acting on every interactable once (no model involved).
@@ -20,13 +21,19 @@ import type { Budget, Edge, ElementRecord, ExploreGraph, Outcome, StateNode } fr
  * site, mail/phone links and payment fields are never acted on; they are recorded as "blocked" with the reason. Text
  * fields are recorded as "needs_data" (they are filled with generated data in a later step); a <select> is acted on by
  * choosing another option. Dialogs are dismissed, new tabs closed and downloads cancelled, each noted on the edge.
+ *
+ * Step 3: each new state's elements are labelled with an intent (classify.ts) when they are registered; the intent is
+ * kept on the element and on the edge of every action taken on it.
  */
 export interface ExploreOptions {
   maxSteps?: number; maxDepth?: number; maxMinutes?: number;
   /** Whether a URL belongs to the site under test. Default: same host or a subdomain of the start URL's host. */
   onSite?: (url: string) => boolean;
   isStopped?: () => boolean;
+  signal?: AbortSignal;
   log?: (line: string) => void;
+  /** Labels each element with an intent (step 3). Default: a new Classifier (rules, plus the model when configured); false: none. */
+  classifier?: Classifier | false;
 }
 
 const TEXT_ROLES = new Set(["textbox", "searchbox", "spinbutton", "slider"]);
@@ -76,7 +83,8 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     return { status: "untried" };
   };
 
-  const register = (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"]): { node: StateNode; isNew: boolean } => {
+  const classifier = o.classifier === false ? undefined : o.classifier ?? new Classifier();
+  const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"]): Promise<{ node: StateNode; isNew: boolean }> => {
     const known = states.get(fp.id);
     if (known) {
       known.visits++;
@@ -93,6 +101,15 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if ((rec.status === "untried" || rec.reason?.startsWith("deeper than")) && acted.has(key)) { rec.status = "covered"; rec.reason = `acted on in ${acted.get(key)}`; }
       return rec;
     });
+    // Step 3: an intent for every element. A label can only add a block (an icon-only logout), never lift one.
+    if (classifier) {
+      const labels = await classifier.classify(e.elements, { url: e.url, title: e.title, onSite, signal: o.signal }, (x) => keyOf(x, e.url));
+      for (const rec of elements) {
+        const l = labels.get(rec.id); if (!l) continue;
+        Object.assign(rec, { intent: l.intent, confidence: l.confidence, intentSource: l.source, intentReason: l.reason });
+        if (BLOCKED_INTENTS.has(l.intent) && rec.status !== "blocked" && rec.status !== "covered") { rec.status = "blocked"; rec.reason = `classified as ${l.intent} (${l.source}: ${l.reason})`; }
+      }
+    }
     // Order: controls that usually stay on the page first, links last, so fewer trips back are needed.
     elements.sort((a, b) => Number(!!a.href) - Number(!!b.href));
     const node: StateNode = { id: fp.id, url: e.url, normUrl: fp.url, title: e.title, depth, parent, elements, firstSeenStep: step, visits: 1 };
@@ -124,7 +141,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   // ---- start ----
   if (!(await open(startUrl))) throw new Error(`the start page did not open: ${startUrl}`);
   const first = await capture(true);
-  const start = register(first.e, first.fp, 0).node;
+  const start = (await register(first.e, first.fp, 0)).node;
   here = start.id;
 
   let stoppedBecause: ExploreGraph["stoppedBecause"] = "done";
@@ -169,20 +186,23 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       // The same control (a site-wide link, say) on a shallower state leads to the same place: count depth from there.
       let from = node;
       for (const st of states.values()) if (st.depth < from.depth && st.elements.some((e) => e.key === rec.key && e.id === rec.id)) from = st;
-      const r = register(q.e, q.fp, from.depth + 1, { state: from.id, element: rec.id });
+      const r = await register(q.e, q.fp, from.depth + 1, { state: from.id, element: rec.id });
       to = r.node.id; isNew = r.isNew; here = to;
     }
     const outcome: Outcome = {
       urlBefore, urlAfter: page.url(), navigated: page.url().split("#")[0] !== urlBefore.split("#")[0], newState: isNew, sameState: to === node.id,
       newTab: ev.tab, dialog: ev.dialog, download: ev.download, httpErrors: [...ev.http], consoleErrors: [...ev.console], how, ms: Date.now() - ts,
     };
-    edges.push({ step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, status: ok ? "ok" : "failed", error, outcome });
-    say(`step ${step}: ${action} "${rec.name.slice(0, 40)}" (${rec.id}) in ${node.id} -> ${to}${isNew ? " (new)" : to === node.id ? " (same state)" : ""}${error ? ` [${error}]` : ""}`);
+    edges.push({ step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, intent: rec.intent, status: ok ? "ok" : "failed", error, outcome });
+    say(`step ${step}: ${action} "${rec.name.slice(0, 40)}" (${rec.id}${rec.intent ? `, ${rec.intent}` : ""}) in ${node.id} -> ${to}${isNew ? " (new)" : to === node.id ? " (same state)" : ""}${error ? ` [${error}]` : ""}`);
   }
 
   // Whatever is still untried when the loop ends was cut off by the budget.
   for (const s of states.values()) for (const r of s.elements) if (r.status === "untried" || (r.status === "skipped" && r.reason?.startsWith("deeper than") && acted.has(r.key))) {
     if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; } else { r.status = "skipped"; r.reason = `the ${stoppedBecause === "steps" ? "step" : stoppedBecause === "time" ? "time" : "run"} budget ran out`; }
   }
-  return { start: start.id, startUrl, states: [...states.values()], edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log };
+  const labelled = [...states.values()].flatMap((s) => s.elements);
+  const labels = classifier ? { rule: labelled.filter((x) => x.intentSource === "rule").length, model: labelled.filter((x) => x.intentSource === "model").length, unknown: labelled.filter((x) => x.intentSource === "none").length,
+    calls: classifier.calls.length, failedCalls: classifier.calls.filter((c) => !c.ok).length, modelConfigured: classifier.modelConfigured } : undefined;
+  return { start: start.id, startUrl, states: [...states.values()], edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels };
 }

@@ -20,7 +20,7 @@ export interface AiCall { kind: string; ms: number; images: number; ok: boolean;
 /** Live status of a model call ("AI is thinking about step 3"), for the panel. */
 export type AiEvent = { state: "start"; label: string; at: string } | { state: "end"; label: string; at: string; ms: number; ok: boolean };
 export interface ImageIn { data: string; type: string }
-export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier }
+export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier; /** Answer size for structured calls (default 500 tokens). */ maxTokens?: number }
 
 // ---------------- configuration ----------------
 interface TierCfg { tier: Tier; base: string; model: string; key?: string; effort?: string; limits: QuotaLimits }
@@ -141,7 +141,7 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
 }
 async function callJson<T>(c: TierCfg, system: string, user: string, schema: object, images: ImageIn[], opts: ChatOpts, fallback: boolean): Promise<T> {
   const body = {
-    model: c.model, temperature: 0, max_tokens: 500, ...effort(c),
+    model: c.model, temperature: 0, max_tokens: opts.maxTokens ?? 500, ...effort(c),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
     // The AI exit of central redaction: every registered run secret and known secret pattern is removed from the text.
     messages: [{ role: "system", content: redactText(system) }, { role: "user", content: userContent(redactText(user), images) }],

@@ -21,7 +21,7 @@ before(async () => {
   site = await startExploreSite();
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  g = await exploreGraph(page, `${site.url}/`);
+  g = await exploreGraph(page, `${site.url}/`, { classifier: false }); // no model: this file is about the graph
   await page.close();
 });
 after(async () => { await browser?.close(); site?.close(); });
@@ -100,7 +100,7 @@ test("explore: outcomes on the edges - dialogs, new tabs, HTTP errors, script er
 
 test("explore: budgets stop the run; what is left is reported as skipped with the reason", async () => {
   const p = await browser.newPage();
-  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3 });
+  const small = await exploreGraph(p, `${site.url}/`, { maxSteps: 3, classifier: false });
   await p.close();
   assert.equal(small.stoppedBecause, "steps");
   assert.equal(small.edges.length, 3);
@@ -118,17 +118,17 @@ test("report: Mermaid graph coloured by coverage, and a readable summary", () =>
   const md = toMarkdown(g);
   assert.match(md, /\*\*Coverage:\*\* \d+(\.\d)?%/);
   assert.match(md, /```mermaid/);
-  assert.match(md, /Log out \| blocked: logging out/);
+  assert.match(md, /Log out \| — \| blocked: logging out/, "no model in this file, so the Intent column is empty");
   assert.match(md, /HTTP 500/);
 });
 
 test("qa explore: writes graph.json and graph.md; localhost needs --allow-private", { timeout: 180_000 }, async () => {
   const out = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "qa-explore-"));
-  const r = await promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--max-steps", "4"], { encoding: "utf8", timeout: 170_000 });
+  const r = await promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/login`, "--authorized-by", "test", "--allow-private", "--out", out, "--max-steps", "4", "--no-ai"], { encoding: "utf8", timeout: 170_000 });
   assert.match(r.stdout, /state\(s\), 4 action\(s\), coverage/);
   const j = JSON.parse(fs.readFileSync(path.join(out, "graph.json"), "utf8")) as ExploreGraph;
   assert.equal(j.edges.length, 4); assert.equal(j.stoppedBecause, "steps");
   assert.match(fs.readFileSync(path.join(out, "graph.md"), "utf8"), /flowchart LR/);
   fs.rmSync(out, { recursive: true, force: true });
-  await assert.rejects(promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/`, "--authorized-by", "test"], { encoding: "utf8" }), /private|not allowed|scope/i);
+  await assert.rejects(promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", `${site.url}/`, "--authorized-by", "test", "--no-ai"], { encoding: "utf8" }), /private|not allowed|scope/i);
 });

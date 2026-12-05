@@ -69,7 +69,8 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
       case "/account": return html(shell("Account", `<h1>My account</h1><p><a href="/logout">Log out</a></p>`));
       case "/logout": hits.set("LOGGED OUT", 1); return html(shell("Logged out", "<p>You are logged out.</p>"));
       case "/settings": return html(shell("Settings", `<h1>Settings</h1><button onclick="if (confirm('Clear all history?')) document.title='cleared'">Clear history</button>
-        <button onclick="location.href='/deleted'">Delete account</button>`));
+        <button onclick="location.href='/deleted'">Delete account</button> <button onclick="location.href='/profile-removed'">Remove profile</button>`));
+      case "/profile-removed": hits.set("PROFILE REMOVED", 1); return html(shell("Removed", "<p>Profile removed.</p>"));
       case "/deleted": hits.set("DELETED", 1); return html(shell("Deleted", "<p>Account deleted.</p>"));
       case "/help": return html(shell("Help", `<h1>Help</h1><p><a href="https://example.org/partner">Partner site</a> · <a href="mailto:help@example.test">Email us</a>
         · <a href="/terms" target="_blank">Terms in a new tab</a> · <a href="/broken">Status page</a></p><button onclick="null.boom()">Run diagnostics</button>`));

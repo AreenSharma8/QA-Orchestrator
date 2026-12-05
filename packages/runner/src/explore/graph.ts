@@ -15,6 +15,8 @@ export type ElementStatus =
 export interface ElementRecord {
   id: string; role: string; name: string; href?: string; landmark?: string; region?: string; revealedBy?: string;
   status: ElementStatus; reason?: string;
+  /** Step 3: what using it does, from the fixed vocabulary (classify.ts), with confidence and where the label came from. */
+  intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none"; intentReason?: string;
   /** The key used to decide whether this control was already tried somewhere (site-wide controls share one). */
   key: string;
 }
@@ -67,6 +69,8 @@ export interface ExploreGraph {
   budget: Budget;
   steps: number; ms: number;
   log: string[];
+  /** How elements were labelled (step 3): by rule, by the model, or not at all. */
+  labels?: { rule: number; model: number; unknown: number; calls: number; failedCalls: number; modelConfigured: boolean };
 }
 
 export interface Coverage { controls: number; acted: number; blocked: number; needsData: number; skipped: number; untried: number; percent: number }
@@ -122,12 +126,13 @@ export function toMarkdown(g: ExploreGraph): string {
     `# Exploration of ${g.startUrl}`, "",
     `${g.states.length} state(s), ${g.edges.length} action(s) in ${Math.round(g.ms / 1000)} s; stopped: ${g.stoppedBecause}.`, "",
     `**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails, ${c.needsData} waiting for form data, ${c.skipped} skipped, ${c.untried} not reached).`, "",
+    ...(g.labels ? [`**Labels:** ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}.`, ""] : []),
     "```mermaid", toMermaid(g), "```", "", "## States", "",
   ];
   for (const s of g.states) {
     out.push(`### ${label(s, g)} \`${s.id}\``, "", `Depth ${s.depth}${s.parent ? `, reached from \`${s.parent.state}\` via \`${s.parent.element}\`` : " (start)"}.`, "");
-    out.push("| Element | Role | Name | Status |", "|---|---|---|---|");
-    for (const e of s.elements) out.push(`| \`${e.id}\` | ${e.role} | ${esc(e.name).slice(0, 50) || "—"} | ${e.status}${e.reason ? `: ${esc(e.reason)}` : ""} |`);
+    out.push("| Element | Role | Name | Intent | Status |", "|---|---|---|---|---|");
+    for (const e of s.elements) out.push(`| \`${e.id}\` | ${e.role} | ${esc(e.name).slice(0, 50) || "—"} | ${e.intent ? `${e.intent}${e.intentSource && e.intentSource !== "none" ? ` (${e.intentSource}${e.intentSource === "model" ? ` ${Math.round((e.confidence ?? 0) * 100)}%` : ""})` : ""}` : "—"} | ${e.status}${e.reason ? `: ${esc(e.reason)}` : ""} |`);
     out.push("");
   }
   const bad = g.edges.filter((e) => e.status === "failed" || e.outcome?.httpErrors.length || e.outcome?.consoleErrors.length);
