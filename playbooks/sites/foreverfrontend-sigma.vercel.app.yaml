@@ -1,0 +1,50 @@
+# Kana by Kavya (beta). Used automatically for runs on this host.
+site: foreverfrontend-sigma.vercel.app
+
+# Without signing in, every one of these must send the visitor to the sign-in page.
+# One that opens its content instead is reported as a defect (with the screenshot).
+require_sign_in:
+  - /
+  - /collection
+  - /about
+  - /contact
+  - /cart
+  - /place-order
+  - /orders
+  - /profile
+  - /shipping
+  - /returns
+  - /privacy-policy
+  - /terms
+
+# After signing in, in this order.
+journey:
+  # Scroll each page once, slowly, list its controls; check its layout on a phone and a desktop.
+  - visit: [/, /collection, /about, /contact]
+  # Open two items from each home-page section, one by one.
+  - open_items: { section: "latest collection", count: 2 }
+  - open_items: { section: "best ?seller", count: 2 }
+  # On the collection page, on a phone, a tablet and a desktop: each filter narrows the list; clearing it restores it.
+  - filters: { path: /collection, sizes: [phone, tablet, desktop] }
+  # Sorting by price really sorts.
+  - sort: { path: /collection }
+  # Search for an item from the header, open it from the results, and add it to the cart.
+  - search: { open_result: true, add_to_cart: true }
+  # Back to the collection: another item into the cart.
+  - add_to_cart: { from: /collection, another: true }
+  # The cart holds both; + and − change the quantity and the total.
+  - cart: { quantity: true }
+  # Proceed to checkout from the cart. Delivery details: the sign-up's name and email, this phone number.
+  # Razorpay cards only, and only when the site's own scripts use a test key (rzp_test_): mobile number, Cards,
+  # the Visa test card (shown as VISA), a future expiry, CVV 123, the sign-up's name and email, then the OTP
+  # ("Skip OTP" when offered, else asked from the tester). The order must be recorded as paid.
+  - checkout: { payment: [razorpay], phone: "6358005351" }
+  # The orders page: the order is listed; Track order; Need help leads to the contact page.
+  - orders: {}
+  # Every footer link: quick links, help links, the email link, Instagram and Facebook.
+  - footer: {}
+  # The profile menu: My Profile, My Orders (the order placed above must be listed). Then the run logs out.
+  - profile: { links: ["my profile", "orders"] }
+
+# Only this journey (then log out): the other controls are not explored one by one.
+explore_rest: false

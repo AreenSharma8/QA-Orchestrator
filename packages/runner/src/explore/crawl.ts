@@ -1,16 +1,20 @@
 import type { Page } from "playwright";
 import { COD, decide, PLACE_ORDER } from "@qa/core/policy.ts";
 import type { AiCall } from "@qa/ai/client.ts";
+import { registerSecrets } from "@qa/core/redaction.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { gotoResilient, clickResilient, fillResilient } from "../resilient.ts";
+import { annotatedScreenshot, findErrorUi } from "../annotate.ts";
+import type { ElementHandle } from "playwright";
 import { observePage } from "./observe.ts";
 import { enumerate, locate, type Enumeration, type Interactable } from "./enumerate.ts";
 import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, StateNode } from "./graph.ts";
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
+import { checkLoginGate, loadSiteProfile, runJourney, type JourneyResult, type SiteProfile } from "./journey.ts";
 import { TestData, kindOf } from "./data.ts";
-import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, loadPlaybooks, suggestPlaybooks, type AssertionResult, type Counter, type Playbook } from "./playbook.ts";
+import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, loadPlaybooks, suggestPlaybooks, textPatterns, type AssertionResult, type Counter, type Playbook } from "./playbook.ts";
 
 /**
  * Explore step 2: build the state graph by acting on every interactable once (no model involved).
@@ -65,6 +69,19 @@ export interface ExploreOptions {
   orders?: "off" | "cod" | "test" | "auto";
   /** Step 6. Stop asking the model once the run's AI cost reaches this (USD; prices from QA_LLM_PRICE_IN / _OUT per million tokens). */
   maxAiUsd?: number;
+  /**
+   * Sign in before exploring, so pages behind the login are reached. "signup": the run creates its own test account
+   * (generated name, qa-<run>+account@ email, generated password), then logs in with it. "account": logs in with the
+   * test account given (the password never appears in logs, reports or model prompts). The run logs out at the end.
+   */
+  /** signup: a new account the run creates. account: a given one; with signup "first" it is created first, with "if_missing" only when logging in fails. */
+  signIn?: { mode: "signup" } | { mode: "account"; email: string; password: string; name?: string; signup?: "first" | "if_missing" };
+  /** The site's profile (login gate, journey): default, playbooks/sites/<host>.yaml when it exists; false: none. */
+  site?: SiteProfile | false;
+  /** At most this many states of one page (filters, slides, opened panels) are explored as separate states (default 3). */
+  maxVariantsPerPage?: number;
+  /** Called with the run so far after every action and journey step (to write a partial report that survives a stop). */
+  onProgress?: (g: ExploreGraph) => void;
   /** Step 6. Replay an earlier run: the same actions on the same elements, in order (use the same data seed). */
   replay?: ExploreGraph;
 }
@@ -121,17 +138,27 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   page.on("response", (r) => { if (r.status() >= 400 && onSite(r.url())) ev.http.push({ url: r.url(), status: r.status(), type: r.request().resourceType() }); });
   page.on("console", (m) => { if (m.type() === "error") ev.console.push(m.text().slice(0, 300)); });
   page.on("pageerror", (e) => ev.console.push(`uncaught: ${String(e.message).slice(0, 300)}`));
+  // The site's own scripts (its origin): a payment gateway's key (test or live) is looked for here, not in the gateway's SDK.
+  const siteScripts: string[] = []; let scriptBytes = 0;
+  // JSON answers (the site's API): the order's real payment state is read from them. The last 200, each up to 2 MB.
+  const siteJson: { url: string; body: string }[] = [];
+  page.on("response", (r) => { if (!/json/i.test(r.headers()["content-type"] ?? "")) return; void r.text().then((t) => { if (t.length > 2e6) return; siteJson.push({ url: r.url(), body: t }); if (siteJson.length > 200) siteJson.shift(); }, () => {}); });
+  page.on("response", (r) => { try { if (r.request().resourceType() !== "script" || new URL(r.url()).origin !== new URL(startUrl).origin || scriptBytes > 8e6) return; void r.text().then((t) => { scriptBytes += t.length; siteScripts.push(t); }, () => {}); } catch { /* ignore */ } });
   page.on("dialog", (d) => { ev.dialog = `${d.type()}: ${d.message().slice(0, 120)}`; d.dismiss().catch(() => {}); });
   page.on("download", (d) => { ev.download = d.suggestedFilename(); d.cancel().catch(() => {}); });
+  // New windows are noted and closed, except while a payment gateway needs its own (its test bank page).
+  let keepPopups = false;
   page.context().on("page", (p) => {
-    if (p === page) return;
+    if (p === page || keepPopups) return;
     const done = () => { ev.tab = p.url(); void p.close().catch(() => {}); };
     if (p.url() !== "about:blank") done(); else p.waitForLoadState("domcontentloaded", { timeout: 5000 }).then(done, done);
   });
   const resetEv = () => { ev.http = []; ev.console = []; ev.dialog = ev.tab = ev.download = undefined; };
 
   const settle = async () => { await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {}); await page.mouse.move(0, 0).catch(() => {}); await page.waitForTimeout(200); };
-  const capture = async (full: boolean): Promise<{ e: Enumeration; fp: Fingerprint }> => { await observePage(page).catch(() => {}); const e = await enumerate(page, { expand: full }); return { e, fp: fingerprint(e) }; };
+  const capture = async (full: boolean): Promise<{ e: Enumeration; fp: Fingerprint }> => { await observePage(page).catch(() => {}); const e = await enumerate(page, { expand: full, scroll: "once" }); return { e, fp: fingerprint(e) }; };
+  /** What shows without scrolling (no menus opened): enough to recognise a page seen before, at no scrolling cost. */
+  const eagerOf = async (): Promise<Fingerprint> => { await observePage(page).catch(() => {}); return fingerprint(await enumerate(page, { expand: false, scroll: false })); };
   const open = async (url: string) => { const g = await gotoResilient(page, url, { isStopped: o.isStopped }); if (!g.error) await settle(); return !g.error; };
 
   // Step 4: test data, playbooks, findings.
@@ -175,8 +202,10 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   let budgetSpent = false;
   const overBudget = () => { if (o.maxAiUsd === undefined) return undefined; const c = aiCost([...aiLog, ...(classifier?.aiLog ?? [])]); if (c.usd >= o.maxAiUsd) { budgetSpent = true; return `the AI budget of $${o.maxAiUsd} is spent ($${c.usd})`; } return undefined; };
   classifier?.gate(overBudget);
-  const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"]): Promise<{ node: StateNode; isNew: boolean }> => {
-    const known = states.get(fp.id);
+  const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"], eager?: string): Promise<{ node: StateNode; isNew: boolean }> => {
+    let known = states.get(fp.id);
+    // One more variant of a page that already has enough (a filter ticked, a slide moved): treated as that page.
+    if (!known) { const same = [...states.values()].filter((s) => s.normUrl === fp.url); if (same.length >= (o.maxVariantsPerPage ?? 3)) { known = same[0]; say(`state ${fp.id}: another variant of ${new URL(e.url).pathname}, explored as ${known.id} (limit ${o.maxVariantsPerPage ?? 3} per page)`); } }
     if (known) {
       known.visits++;
       // A shorter way here: the state is that much shallower, and controls held back by the depth limit become available.
@@ -208,7 +237,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     // Order: controls that usually stay on the page first (a submit fills its own form), then fields left over, links last.
     const rank = (r: ElementRecord) => (r.href ? 2 : r.field ? 1 : 0);
     elements.sort((a, b) => rank(a) - rank(b));
-    const node: StateNode = { id: fp.id, url: e.url, normUrl: fp.url, title: e.title, depth, parent, elements, firstSeenStep: step, visits: 1 };
+    const node: StateNode = { id: fp.id, url: e.url, normUrl: fp.url, title: e.title, depth, parent, elements, firstSeenStep: step, visits: 1, ...(eager ? { eager } : {}) };
     states.set(fp.id, node);
     say(`state ${fp.id} ${e.url} (${elements.length} element(s), depth ${depth})`);
     return { node, isNew: true };
@@ -218,13 +247,24 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const reach = async (id: string, guard = 0): Promise<boolean> => {
     if (here === id) return true;
     const node = states.get(id)!;
-    if (await open(node.url)) { const q = await capture(false); here = q.fp.id; if (here === id) return true; }
-    if (!node.parent || guard > 8 || !(await reach(node.parent.state, guard + 1))) return false;
-    const loc = await locate(page, node.parent.element); if (!loc) return false;
-    if (!(await clickResilient(loc, 6000)).ok) return false;
+    // The same page whose content changes on every load (new items, rotating offers) counts as this state when most of
+    // its controls are the same, but only as a last resort: an in-page variant (a form switched on the same URL) must
+    // be reached by replaying the path to it.
+    let close = false;
+    const similar = (e: Enumeration, fp: Fingerprint) => { if (fp.url !== node.normUrl) return false; const have = new Set(node.elements.map((x) => x.id)), now = e.elements.map((x) => x.id); return now.filter((x) => have.has(x)).length >= 0.6 * Math.max(have.size, now.length); };
+    if (await open(node.url)) {
+      const ea = await eagerOf();
+      if (node.eager && ea.id === node.eager) { here = id; return true; }       // recognised without scrolling
+      const q = await capture(false); here = q.fp.id; if (here === id) return true;
+      close = similar(q.e, q.fp);
+    }
+    const lastResort = async () => { if (!close || !(await open(node.url))) return false; here = id; say(`state ${id}: the page has changed since it was first seen; continuing with it as it is now`); return true; };
+    if (!node.parent || guard > 8 || !(await reach(node.parent.state, guard + 1))) return lastResort();
+    const loc = await locate(page, node.parent.element); if (!loc) return lastResort();
+    if (!(await clickResilient(loc, 6000)).ok) return lastResort();
     await settle();
     const q = await capture(false); here = q.fp.id;
-    return here === id;
+    return here === id || lastResort();
   };
 
   const pick = (): { node: StateNode; rec: ElementRecord } | undefined => {
@@ -235,9 +275,15 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
 
   // ---- start ----
+  const site = o.site === false || o.replay ? undefined : o.site ?? loadSiteProfile(new URL(startUrl).hostname);
+  if (site) say(`site profile: ${path.basename(site.file)}${site.requireSignIn ? ` (login gate: ${site.requireSignIn.length} page(s))` : ""}${site.journey.length ? `, journey of ${site.journey.length} step(s)` : ""}`);
+  // The login gate: while still signed out, each listed page must send the visitor to sign in.
+  let loginGate: JourneyResult[] = [];
+  if (site?.requireSignIn?.length) { const g = await checkLoginGate(page, new URL(startUrl).origin, site.requireSignIn, { evidenceDir: o.evidenceDir, say }); loginGate = g.results; findings.push(...g.findings); }
   if (!(await open(startUrl))) throw new Error(`the start page did not open: ${startUrl}`);
+  const firstEager = (await eagerOf()).id;
   const first = await capture(true);
-  const start = (await register(first.e, first.fp, 0)).node;
+  const start = (await register(first.e, first.fp, 0, undefined, firstEager)).node;
   here = start.id;
   const suggestion = chosen || o.replay || overBudget() ? undefined : await suggestPlaybooks(allPlaybooks, { url: start.url, title: start.title, elements: start.elements }, { signal: o.signal, log: aiLog });
   if (suggestion) say(`site type suggested by the model: ${suggestion.names.join(", ")} (${suggestion.reason})`);
@@ -264,7 +310,17 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
   const pageText = () => page.evaluate(() => (document.body?.innerText ?? "").slice(0, 20_000)).catch(() => "");
   const counters = async (): Promise<Counter[]> => { await page.evaluate("window.__name = window.__name || function (x) { return x; }").catch(() => {}); return page.evaluate(readCounters).catch(() => []); };
-  const shoot = async (n: number) => { if (!o.evidenceDir) return undefined; const f = path.join(o.evidenceDir, `step-${n}.png`); return (await page.screenshot({ path: f }).then(() => f, () => undefined)); };
+  /** The evidence of a failed check: the element acted on (if still on the page) and any error message on screen, ringed in red with an arrow. */
+  const shoot = async (n: number, label: string, rec?: ElementRecord) => {
+    if (!o.evidenceDir) return undefined;
+    fs.mkdirSync(o.evidenceDir, { recursive: true });
+    const f = path.join(o.evidenceDir, `step-${n}.png`);
+    const targets: ElementHandle[] = [];
+    const err = await findErrorUi(page).catch(() => undefined); if (err) targets.push(err.handle);
+    if (rec) { const loc = await locate(page, rec.id).catch(() => null); const h = loc ? await loc.elementHandle({ timeout: 1500 }).catch(() => null) : null; if (h) targets.push(h); }
+    await annotatedScreenshot(page, f, label, targets);
+    return fs.existsSync(f) ? f : undefined;
+  };
 
   // ---- step 6: orders (test-mode payments or Cash on Delivery) ----
   /** How this page lets the run place an order, or why it may not. Card payment only when the page proves test mode. */
@@ -315,6 +371,21 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     const checks = checksFor(checkPlaybooks, rec);
     const countersBefore = checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [];
     let action: Edge["action"] = "click", ok = false, how: string | undefined, error: string | undefined, fills: Edge["fills"], payment: Edge["payment"];
+    // A message a check expects ("invalid password", "link sent") may show for only a second or two: watch the page
+    // text from just before the action until the checks run. Text that was already there before does not count.
+    const patterns = textPatterns(checks.map((c) => c.check));
+    let watching = patterns.length > 0, seen = "";
+    const baseline = watching ? await pageText() : "";
+    const already = new Set(patterns.flatMap((pt) => [...baseline.matchAll(new RegExp(pt.source, "gi"))].map((m) => m[0].toLowerCase())));
+    const watcher = watching ? (async () => {
+      const end = Date.now() + 8000;
+      while (watching && Date.now() < end) {
+        const t = await pageText();
+        for (const pt of patterns) for (const m of t.matchAll(new RegExp(pt.source, "gi"))) if (!already.has(m[0].toLowerCase()) && !seen.includes(m[0])) seen += ` | ${m[0]}`;
+        if (patterns.every((pt) => pt.test(seen))) break;
+        await page.waitForTimeout(250);
+      }
+    })() : undefined;
     const tag = await loc.evaluate((el) => el.tagName.toLowerCase()).catch(() => "");
     if (rec.field && data) {
       action = "fill";
@@ -349,13 +420,19 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       say(`step ${step}: "${rec.name}" left the site (${page.url()}); going back`);
       await page.goBack({ timeout: 10_000 }).catch(() => {}); await settle(); here = "";
     } else {
-      let q = await capture(false);
-      if (!states.has(q.fp.id)) { q = await capture(true); }
-      // The same control (a site-wide link, say) on a shallower state leads to the same place: count depth from there.
-      let from = node;
-      for (const st of states.values()) if (st.depth < from.depth && st.elements.some((e) => e.key === rec.key && e.id === rec.id)) from = st;
-      const r = await register(q.e, q.fp, from.depth + 1, { state: from.id, element: rec.id });
-      to = r.node.id; isNew = r.isNew; here = to;
+      // A page seen before is recognised from what shows without scrolling; only a new one is scrolled and listed fully.
+      const ea = await eagerOf();
+      const seenBefore = [...states.values()].find((s) => s.eager === ea.id);
+      if (seenBefore) { seenBefore.visits++; to = seenBefore.id; here = to; }
+      else {
+        let q = await capture(false);
+        if (!states.has(q.fp.id)) { q = await capture(true); }
+        // The same control (a site-wide link, say) on a shallower state leads to the same place: count depth from there.
+        let from = node;
+        for (const st of states.values()) if (st.depth < from.depth && st.elements.some((e) => e.key === rec.key && e.id === rec.id)) from = st;
+        const r = await register(q.e, q.fp, from.depth + 1, { state: from.id, element: rec.id }, ea.id);
+        to = r.node.id; isNew = r.isNew; here = to;
+      }
     }
     const outcome: Outcome = {
       urlBefore, urlAfter: page.url(), navigated: page.url().split("#")[0] !== urlBefore.split("#")[0], newState: isNew, sameState: to === node.id,
@@ -363,8 +440,10 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     };
     // Checks: the core ones always, then the playbooks' for this intent. Decided by code only; a failure is a finding.
     const assertions: AssertionResult[] = [];
-    const broken = ev.http.filter((h) => h.status >= 500 || ["document", "xhr", "fetch"].includes(h.type ?? ""));
-    assertions.push({ id: "no_http_error", playbook: "core", description: "No server error and no broken page or request", expected: "no HTTP 5xx, and no 4xx for a page or a data request", actual: broken.length ? broken.map((h) => `HTTP ${h.status} ${h.url}`).slice(0, 3).join("; ") : "none", pass: !broken.length });
+    // A form submitted with made-up data (an unknown login, a used email) is rightly refused with 4xx: only 5xx counts there.
+    const submitted = SUBMIT_INTENTS.has(rec.intent ?? "") || isSubmit(rec) || !!x.plan;
+    const broken = ev.http.filter((h) => h.status >= 500 || (h.type === "document" ? true : ["xhr", "fetch"].includes(h.type ?? "") && !submitted));
+    assertions.push({ id: "no_http_error", playbook: "core", description: "No server error and no broken page or request", expected: submitted ? "no HTTP 5xx and no 4xx page (a 4xx answer to a form with made-up data is a refusal, not an error)" : "no HTTP 5xx, and no 4xx for a page or a data request", actual: broken.length ? broken.map((h) => `HTTP ${h.status} ${h.url}`).slice(0, 3).join("; ") : "none", pass: !broken.length });
     const uncaught = ev.console.filter((m) => m.startsWith("uncaught:"));
     assertions.push({ id: "no_uncaught_error", playbook: "core", description: "No uncaught script error", expected: "no uncaught error", actual: uncaught.length ? uncaught.slice(0, 2).join("; ") : "none", pass: !uncaught.length });
     const after = states.get(to)?.elements ?? [];
@@ -375,25 +454,115 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       assertions.push({ id: "logout_works", playbook: "core", description: "Logging out ends the session", expected: "a way to sign in again, or the log-out control gone", actual: signIn ? `"${signIn.name}" offered` : still ? `"${rec.name}" is still there and nothing offers to sign in` : "the log-out control is gone", pass: !!signIn || !still });
     }
     if (checks.length && onSite(page.url())) {
-      const ctx = { urlBefore, urlAfter: page.url(), textAfter: await pageText(), intentsAfter: after.map((e) => e.intent ?? "").filter(Boolean), countersBefore, countersAfter: checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [] };
+      watching = false; await watcher;
+      const ctx = { urlBefore, urlAfter: page.url(), textAfter: `${await pageText()}${seen ? `\n(seen after the action:${seen})` : ""}`, intentsAfter: after.map((e) => e.intent ?? "").filter(Boolean), countersBefore, countersAfter: checks.some((c) => c.check.expect.some((e) => "counter_increases" in e)) ? await counters() : [] };
       for (const c of checks) assertions.push(...evaluate(c.playbook, c.check, ctx));
     }
+    watching = false; await watcher;
     const failed = assertions.filter((a) => !a.pass);
     if (failed.length) {
-      const shot = await shoot(step);
+      const shot = await shoot(step, `${failed[0].playbook}/${failed[0].id}: ${failed[0].actual}`.slice(0, 150), rec);
       for (const a of failed) findings.push({ kind: "fail", playbook: a.playbook, check: a.id, description: a.description, step, state: node.id, element: rec.id, elementName: rec.name, expected: a.expected, actual: a.actual, url: page.url(), screenshot: shot });
       say(`step ${step}: ${failed.length} check(s) failed: ${failed.map((a) => `${a.playbook}/${a.id}`).join(", ")}`);
     }
     const edge: Edge = { step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, intent: rec.intent, status: ok ? "ok" : "failed", error, outcome, ...(fills?.length ? { fills } : {}), ...(payment ? { payment } : {}), assertions };
-    edges.push(edge);
+    edges.push(edge); progress();
     say(`step ${step}: ${action} "${rec.name.slice(0, 40)}" (${rec.id}${rec.intent ? `, ${rec.intent}` : ""}) in ${node.id} -> ${to}${isNew ? " (new)" : to === node.id ? " (same state)" : ""}${error ? ` [${error}]` : ""}`);
     return edge;
   };
+
+  let journey: JourneyResult[] = [];
+  /** The run so far, as a graph marked "running": for the partial report written after every step. */
+  const progress = () => { if (!o.onProgress) return; try { o.onProgress({ start: [...states.keys()][0] ?? "", startUrl, states: [...states.values()], edges, stoppedBecause: "running", budget, steps: step, ms: Date.now() - t0, log, findings: [...findings],
+    ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}) }); } catch { /* a progress write must never stop the run */ } };
+
+  // ---- signing in before exploring ----
+  let signIn: ExploreGraph["signIn"];
+  let journeyAccount: { name?: string; email?: string } | undefined;
+  if (o.signIn && !o.replay) {
+    const given = o.signIn.mode === "account" ? o.signIn : undefined;
+    const gname = (given?.name?.trim() || (given?.signup ? data?.value("name") : "") || "").trim();
+    const acct = given ? { name: gname, first: gname.split(/\s+/)[0] ?? "", last: gname.split(/\s+/).slice(1).join(" "), email: given.email, password: given.password } : (data ?? new TestData()).account();
+    journeyAccount = { name: acct.name || undefined, email: acct.email };
+    registerSecrets("explore-sign-in", [acct.password]);
+    const steps: string[] = [], note = (s: string) => { steps.push(s); say(`sign-in: ${s}`); };
+    const cur = () => states.get(here);
+    const find = (intents: string[], extra?: (r: ElementRecord) => boolean) => cur()?.elements.find((r) => intents.includes(r.intent ?? "") && r.status !== "blocked" && (!extra || extra(r)));
+    const valueFor = (r: ElementRecord) => {
+      const k = kindOf({ intent: r.intent, type: r.type, name: r.name });
+      return k === "email" ? acct.email : k === "password" ? acct.password : k === "name" ? acct.name || data?.value("name") || "QA Test" : k === "first_name" ? acct.first || "QA" : k === "last_name" ? acct.last || "Test" : data?.value(k) ?? "test";
+    };
+    /** Clicks a control and records the page it leads to. */
+    const go = async (r: ElementRecord, why: string) => {
+      const loc = await locate(page, r.id); if (!loc) return false;
+      note(`${why}: "${r.name}"`);
+      if (!(await clickResilient(loc, 6000)).ok) return false;
+      acted.set(r.key, here); r.status = "acted"; r.reason = why;
+      await settle(); const ea = await eagerOf(); const q = await capture(true); here = (await register(q.e, q.fp, (cur()?.depth ?? 0) + 1, undefined, ea.id)).node.id; return true;
+    };
+    /** Fills the form of a submit control with the account's values (consent boxes ticked) and submits it. */
+    const submit = async (r: ElementRecord, why: string) => {
+      const node = cur()!, mine = (x: ElementRecord) => (r.form ? x.form === r.form : !x.form && x.region === r.region);
+      for (const f of node.elements.filter((x) => x !== r && mine(x) && x.status !== "blocked")) {
+        const loc = await locate(page, f.id); if (!loc) continue;
+        if (f.field) await fillResilient(loc, valueFor(f), { timeout: 5000 });
+        else if (f.role === "checkbox" && (f.intent === "consent_checkbox" || CONSENT.test(f.name))) await loc.check({ timeout: 4000 }).catch(() => {});
+        else continue;
+        acted.set(f.key, node.id); if (f.status === "untried") { f.status = "acted"; f.reason = why; }
+      }
+      return go(r, why);
+    };
+    const signedIn = () => { const e = cur()?.elements ?? []; return !e.some((x) => x.intent === "field_password" || x.type === "password") && (e.some((x) => ["logout", "account_link"].includes(x.intent ?? "") || /log ?out|sign ?out|my account|profile/i.test(x.name)) || !/log-?in|sign-?in|auth/i.test(page.url())); };
+    const toLoginForm = async () => { if (find(["login_submit"])) return true; const l = find(["login_link"]) ?? find(["account_link"]); return l ? (await go(l, "opened the sign-in page")) && !!find(["login_submit"]) : false; };
+    try {
+      const signUp = async () => {
+        // Sign-up page: from here, or through the sign-in page's "create account" link.
+        let s = find(["signup_submit"]);
+        if (!s) { const l = find(["signup_link"]); if (!l) await toLoginForm(); const l2 = find(["signup_link"]); if (l2 && (await go(l2, "opened the sign-up page"))) s = find(["signup_submit"]); }
+        if (s) { await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`); } else note("no sign-up form was found");
+      };
+      const logIn = async () => { if (await toLoginForm()) await submit(find(["login_submit"])!, "logged in with the test account"); else note("no sign-in form was found"); };
+      if (o.signIn.mode === "signup" || given?.signup === "first") await signUp();
+      if (!signedIn()) await logIn();
+      if (!signedIn() && given?.signup === "if_missing") { note("logging in did not work: creating the account, then logging in"); await signUp(); if (!signedIn()) await logIn(); }
+      // Confirmed through a page that needs signing in (from the site profile): it must open, not send us to sign in.
+      let ok = signedIn();
+      const gated = site?.requireSignIn?.find((p) => !/login|signin/i.test(p));
+      if (gated && (await open(new URL(gated, startUrl).toString()))) ok = !/\/(login|signin|sign-in)\b/i.test(new URL(page.url()).pathname) && !(await page.locator("input[type=password]").filter({ visible: true }).count().catch(() => 0));
+      note(ok ? `signed in as ${acct.email}` : "the sign-in did not seem to work (a password field is still on the page)");
+      signIn = { mode: o.signIn.mode, email: acct.email, ok, note: ok ? `signed in as ${acct.email}${o.signIn.mode === "signup" ? " (an account the run created)" : ""}` : "could not sign in; the run explored what is reachable without it", steps };
+    } catch (e) { signIn = { mode: o.signIn.mode, email: acct.email, ok: false, note: `sign-in failed: ${(e as Error).message.slice(0, 160)}`, steps }; }
+  }
+
+  /** The start page as it is now (signed in, fully loaded): the base for exploring; pages seen while signed out are left. */
+  const reanchor = async () => {
+    if (!(await open(startUrl))) return;
+    const ea = await eagerOf(), q = await capture(true);
+    const r = await register(q.e, q.fp, 0, undefined, ea.id); here = r.node.id;
+    for (const s of states.values()) if (s.id !== here && /\/(login|signin|sign-in)\b/i.test(new URL(s.url).pathname)) for (const e of s.elements) if (e.status === "untried") { e.status = "skipped"; e.reason = "the sign-in page is not shown once signed in"; }
+  };
+  if (signIn?.ok) await reanchor();
+
+  // ---- the site's journey (after signing in, before exploring the rest) ----
+  let journeyNode: StateNode | undefined;
+  if (site?.journey.length) {
+    say(`journey: ${site.journey.length} step(s) from ${path.basename(site.file)}`);
+    const j = await runJourney(site, { page, origin: new URL(startUrl).origin, data, evidenceDir: o.evidenceDir, say, deadline: t0 + budget.maxMs, orders, siteScripts: () => siteScripts, siteJson: () => siteJson, state: {}, allowPopups: (on) => { keepPopups = on; }, signedIn: signIn ? signIn.ok : undefined, account: journeyAccount,
+      // Every page the journey opens is a state of the graph (its controls listed); the controls it used are marked.
+      onPage: async (why) => { try { const ea = await eagerOf(); const q = await capture(false); const r = await register(q.e, q.fp, 1, undefined, ea.id); journeyNode = r.node; if (r.isNew) say(`graph: ${new URL(r.node.url).pathname} (${r.node.elements.length} control(s)) — ${why}`); } catch { /* the graph must never stop the journey */ } },
+      onUse: (name, why) => { const n = journeyNode; if (!n) return; const k = name.toLowerCase(); const rec = n.elements.find((e) => e.name.toLowerCase() === k) ?? n.elements.find((e) => k.length > 3 && e.name.toLowerCase().includes(k)); if (rec && (rec.status === "untried" || rec.status === "skipped")) { rec.status = "acted"; rec.reason = `used by the journey (${why})`; } },
+      isStopped: o.isStopped, onStep: (results) => { journey = results; progress(); } });
+    journey = j.results; findings.push(...j.findings);
+    here = ""; // the journey moved around: the next action finds its page again
+    if (signIn?.ok) await reanchor();
+  }
+  const exploreRest = !site || site.exploreRest;
 
   let stoppedBecause: ExploreGraph["stoppedBecause"] = "done";
   const replaySteps: NonNullable<ExploreGraph["replay"]>["steps"] = [];
   const recorded = o.replay ? [...o.replay.edges] : undefined;
   for (;;) {
+    if (!exploreRest && !recorded) break;
     if (o.isStopped?.()) { stoppedBecause = "stopped"; break; }
     if (step >= budget.maxSteps) { stoppedBecause = "steps"; break; }
     if (Date.now() - t0 > budget.maxMs) { stoppedBecause = "time"; break; }
@@ -439,7 +608,25 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     }
     for (const c of later) if (c.rec.status === "blocked") { c.rec.status = done ? "covered" : "skipped"; c.rec.reason = done ? `the run logged out once, at the end (step ${done.step})` : "logout: its page could not be reached at the end of the run"; }
     logout = done ? { step: done.step, note: `logged out with "${done.elementName}" at the end (step ${done.step})${done.assertions?.find((a) => a.id === "logout_works")?.pass ? "" : "; the session did not seem to end"}` } : { note: "no log-out control could be reached at the end" };
-  } else if (!recorded) logout = { note: later.length ? "the run was stopped before the end" : "no log-out control was found" };
+  } else if (!recorded && !later.length && stoppedBecause !== "stopped") {
+    // No log-out control was listed: it is often in a menu under the profile icon that opens on hover.
+    await open(startUrl);
+    const icon = page.locator('[aria-label*="profile" i], [aria-label*="account" i], img[alt*="profile" i], img[src*="profile" i], a[href*="profile" i]').first();
+    let done = false;
+    if (await icon.count().catch(() => 0)) {
+      await icon.hover({ timeout: 4000 }).catch(() => {}); await page.waitForTimeout(400);
+      let item = page.locator("a, button, p, span, li, div").filter({ hasText: /^\s*(log ?out|sign ?out)\s*$/i }).first();
+      if (!(await item.isVisible().catch(() => false))) { await icon.click({ timeout: 4000 }).catch(() => {}); await page.waitForTimeout(400); item = page.locator("a, button, p, span, li, div").filter({ hasText: /^\s*(log ?out|sign ?out)\s*$/i }).first(); }
+      if (await item.count().catch(() => 0)) {
+        await item.click({ timeout: 5000 }).catch(() => {}); await settle();
+        const gone = /\/(login|signin|sign-in)\b/i.test(new URL(page.url()).pathname) || (await page.locator("input[type=password]").count().catch(() => 0)) > 0;
+        done = true;
+        logout = { note: `logged out through the profile menu at the end${gone ? " (back on the sign-in page)" : "; the session did not seem to end"}` };
+        if (!gone) findings.push({ kind: "fail", playbook: "core", check: "logout_works", description: "Logging out ends the session", expected: "the sign-in page after logging out", actual: `still on ${new URL(page.url()).pathname}`, url: page.url() });
+      }
+    }
+    if (!done) logout = { note: "no log-out control was found (also not under the profile icon)" };
+  } else if (!recorded) logout = { note: "the run was stopped before the end" };
   for (const s of states.values()) for (const r of s.elements) if (r.status === "blocked" && r.reason === LOGOUT_LATER) { r.status = "skipped"; r.reason = "logout: the run ended before logging out"; }
 
   // Whatever is still untried when the loop ends was cut off by the budget.
@@ -460,5 +647,5 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
     playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
     ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
-    ...(logout ? { logout } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
+    ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
 }

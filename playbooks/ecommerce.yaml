@@ -37,7 +37,9 @@ checks:
     expect:
       - text_appears: "order (has been |was )?(placed|confirmed|received|successful)|thank(s| you) for (your )?(order|purchase)|order (no[.]?|number|id|#)"
   - id: cart_opens
-    description: The cart link opens the cart
+    description: The cart link opens the cart (a cart page, or a cart drawer on the same page)
     when: cart_link
     expect:
-      - url_matches: "cart|basket|bag"
+      - any:
+          - url_matches: "cart|basket|bag"
+          - text_appears: "your (cart|bag|basket)|shopping (cart|bag)|(cart|bag|basket) is empty|subtotal"

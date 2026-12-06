@@ -1,4 +1,5 @@
 import type { AssertionResult, CapabilityResult } from "./playbook.ts";
+import type { JourneyResult } from "./journey.ts";
 
 /**
  * The state graph of an exploration: nodes are page states (by fingerprint), edges are actions taken on elements.
@@ -39,6 +40,8 @@ export interface StateNode {
   elements: ElementRecord[];
   firstSeenStep: number;
   visits: number;
+  /** The fingerprint of what shows without scrolling: reopening the page is recognised from it, without scrolling again. */
+  eager?: string;
 }
 
 export interface Outcome {
@@ -78,7 +81,7 @@ export interface ExploreGraph {
   start: string; startUrl: string;
   states: StateNode[];
   edges: Edge[];
-  stoppedBecause: "done" | "steps" | "time" | "stopped";
+  stoppedBecause: "done" | "steps" | "time" | "stopped" | "running";
   budget: Budget;
   steps: number; ms: number;
   log: string[];
@@ -96,6 +99,10 @@ export interface ExploreGraph {
   ai?: { calls: number; failed: number; tokensIn: number; tokensOut: number; usd: number; budgetUsd?: number; budgetSpent?: boolean };
   /** Step 6: the run logged out once at the end (the step), or why it did not. */
   logout?: { step?: number; note: string };
+  /** The site profile used (playbooks/sites/<host>.yaml), its login-gate checks and its journey, step by step. */
+  site?: { file: string; loginGate: JourneyResult[]; journey: JourneyResult[] };
+  /** Signing in before exploring: how (a new account made by the run, or a test account), as whom, and whether it worked. */
+  signIn?: { mode: "signup" | "account"; email: string; ok: boolean; note: string; steps: string[] };
   /** Step 6: when this run replayed an earlier one, step by step what matched. */
   replay?: { of: string; steps: { recorded: number; step?: number; result: "same" | "other-state" | "other-checks" | "diverged"; note?: string }[] };
 }

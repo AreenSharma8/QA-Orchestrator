@@ -219,8 +219,19 @@ async function main() {
     // --replay <run folder>: the same actions as that run, in order, with its seed and playbooks.
     const replayOf = f.replay ? JSON.parse(fs.readFileSync(path.join(String(f.replay), "graph.json"), "utf8")) as import("@qa/runner/explore/graph.ts").ExploreGraph : undefined;
     const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? (f.url ? String(f.url) : replayOf?.startUrl ?? "");
-    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>]");
+    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>] [--sign-in signup|account --login-email e --login-password-env VAR]");
     const orders = String(f.orders ?? "off");
+    // --sign-in signup: the run makes its own test account and logs in with it; --sign-in account: a test account,
+    // --login-email <email> --login-password-env <VAR> (the password is read from that environment variable, never typed here).
+    const signInMode = f["sign-in"] ? String(f["sign-in"]) : undefined;
+    if (signInMode && !["signup", "account"].includes(signInMode)) throw new Error("--sign-in is signup or account");
+    let signIn: { mode: "signup" } | { mode: "account"; email: string; password: string } | undefined = signInMode === "signup" ? { mode: "signup" } : undefined;
+    if (signInMode === "account") {
+      const email = String(f["login-email"] ?? ""), envName = String(f["login-password-env"] ?? ""), password = envName ? process.env[envName] : undefined;
+      if (!email || !envName) throw new Error("--sign-in account needs --login-email <email> and --login-password-env <VARIABLE holding the password>");
+      if (!password) throw new Error(`the environment variable ${envName} is not set (it should hold the test account's password)`);
+      signIn = { mode: "account", email, password };
+    }
     if (!["off", "cod", "test", "auto"].includes(orders)) throw new Error("--orders is one of off, cod, test, auto");
     if (!String(f["authorized-by"] ?? "").trim()) throw new Error("--authorized-by is required: state who authorized testing this site");
     const { assertInScope } = await import("@qa/core/scope.ts");
@@ -254,8 +265,12 @@ async function main() {
         console.log(`knowledge: ${K.where}; ${c.known} label(s) for ${L.siteOf(url)} (${c.human} set by people, ${c.verified} verified)`);
       } else if (f["no-ai"]) classifier = new (await import("@qa/runner/explore/classify.ts")).Classifier({ model: false });
       const startedAt = new Date();
-      const g = await exploreGraph(page, url, { maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), classifier,
-        playbooks, data, evidenceDir: path.join(outDir, "evidence"), orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf,
+      // Ctrl+C: the run stops at the next step and still writes its reports (a second Ctrl+C quits at once).
+      let stopRequested = false;
+      process.on("SIGINT", () => { if (stopRequested) process.exit(130); stopRequested = true; console.log("\nstopping: finishing the current step, then writing the reports (Ctrl+C again to quit now)"); });
+      const partial = (pg: import("@qa/runner/explore/graph.ts").ExploreGraph) => { const rp = R.buildReport(pg); fs.writeFileSync(path.join(outDir, "report.partial.json"), JSON.stringify(rp, null, 2)); fs.writeFileSync(path.join(outDir, "report.partial.md"), R.reportMarkdown(rp)); };
+      const g = await exploreGraph(page, url, { isStopped: () => stopRequested, onProgress: partial, maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), classifier,
+        playbooks, data, evidenceDir: path.join(outDir, "evidence"), orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf, signIn,
         ...(replayOf ? { maxSteps: num("max-steps") ?? replayOf.edges.length + 1 } : {}) });
       fs.writeFileSync(path.join(outDir, "graph.json"), JSON.stringify(g, null, 2));
       fs.writeFileSync(path.join(outDir, "graph.md"), toMarkdown(g));
@@ -263,9 +278,11 @@ async function main() {
       fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
       fs.writeFileSync(path.join(outDir, "report.md"), R.reportMarkdown(report));
       fs.writeFileSync(path.join(outDir, "decisions.jsonl"), R.decisions(g));
+      for (const f of ["report.partial.json", "report.partial.md"]) fs.rmSync(path.join(outDir, f), { force: true }); // the full report replaces it
       const c = coverage(g);
       console.log(`\n${g.states.length} state(s), ${g.edges.length} action(s), coverage ${c.percent}% (${c.acted}/${c.controls - c.blocked}; ${c.blocked} blocked, ${c.needsData} need form data, ${c.skipped} skipped); stopped: ${g.stoppedBecause}`);
       console.log(`elements: ${report.summary.elements.pass} pass, ${report.summary.elements.fail} fail, ${report.summary.elements.skipped} skipped${g.logout ? `; logout: ${g.logout.note}` : ""}${g.ai ? `; AI: ${g.ai.calls} call(s), $${g.ai.usd}${g.ai.budgetSpent ? " (budget spent)" : ""}` : ""}`);
+      if (g.signIn) console.log(`sign-in: ${g.signIn.note}`);
       if (g.replay) for (const x of g.replay.steps) console.log(`replay: recorded step ${x.recorded} -> ${x.result}${x.note ? ` (${x.note})` : ""}`);
       if (g.playbooks) console.log(`playbooks: ${g.playbooks.names.join(", ") || "none"} (${g.playbooks.source})${g.data ? `; form data seed ${g.data.seed} (${g.data.locale})` : ""}`);
       for (const x of g.findings ?? []) console.log(x.kind === "fail" ? `FAIL   ${x.playbook}/${x.check} at step ${x.step} on "${x.elementName}": expected ${x.expected}; got ${x.actual}` : `ABSENT ${x.playbook}/${x.check}: ${x.description}`);
@@ -364,7 +381,7 @@ async function main() {
     const child = spawn(process.execPath, ["--import", "tsx", main, ...(cmd === "serve" ? ["--port", String(f.port ?? process.env.PORT ?? 8080)] : [])], { stdio: "inherit", env: process.env });
     await new Promise<void>((resolve) => child.on("exit", (code) => { process.exitCode = code ?? 0; resolve(); }));
   } else {
-    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15]\n                [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id]\n                [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>]\n       qa knowledge sites | labels <domain> | label <domain> <key> <intent> --by <name> | unlabel <domain> <key> --by <name> | corrections | export --out f.jsonl\n       qa serve [--port 8080]");
+    console.log("usage: qa run --config <qa.config.json> --repo <dir> --authorized-by <text> [--allow-private] [--start] [--fixed] [--isolation local|docker] [--zap] [--project name] [--revision sha]\n            [--catalog [--catalog-file <file>] [--cases all|public]]\n       qa discover --config <qa.config.json> --authorized-by <text> [--account <name>] [--max-pages 50] [--max-depth 4] [--max-seconds 600] [--max-actions 1000]\n                   [--vault-email <secret name> --vault-password <secret name> --workspace <id>] [--allow-hosts a,b] [--watch]\n       qa catalog generate|diff|review|approve|show --site <targets/site> [--approved-by <name>]\n       qa visual approve --repo <dir> --run <run folder> [--browser chromium|firefox|webkit] [--viewport desktop|tablet|phone] [--route /path]\n       qa enumerate <url> --authorized-by <text> [--allow-private] [--out file.json] [--no-expand]\n       qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15]\n                [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id]\n                [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>]\n                [--sign-in signup | --sign-in account --login-email <email> --login-password-env <VAR>]\n       qa knowledge sites | labels <domain> | label <domain> <key> <intent> --by <name> | unlabel <domain> <key> --by <name> | corrections | export --out f.jsonl\n       qa serve [--port 8080]");
     process.exit(cmd ? 1 : 0);
   }
 }

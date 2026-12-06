@@ -69,8 +69,9 @@ export function ruleLabel(e: Interactable, onSite?: (u: string) => boolean): Lab
   if (/^add to (cart|bag|basket)\b/.test(name)) return rule("add_to_cart", "named add to cart");
   // Controls named exactly "log in" / "sign up" / "send reset link": a link goes to the page, a button submits the form.
   const isButton = !e.href && (e.role === "button" || e.tag === "button" || (e.tag === "input" && /^(submit|button|image)$/.test(e.type ?? "")));
-  if (/^(log ?in|sign ?in)$/.test(name)) return e.href ? rule("login_link", "a link named log in / sign in") : isButton ? rule("login_submit", "a button named log in / sign in") : undefined;
-  if (/^(sign ?up|register|create (an )?account)$/.test(name)) return e.href ? rule("signup_link", "a link named sign up / register") : isButton ? rule("signup_submit", "a button named sign up / register") : undefined;
+  // A clickable that is neither a link nor a button (a <span> with a click handler) switches to that form: a "link" too.
+  if (/^(log ?in|sign ?in)( here| instead)?$/.test(name)) return e.href || (!isButton && !["textbox", "searchbox", "spinbutton", "combobox"].includes(e.role)) ? rule("login_link", "a link named log in / sign in") : rule("login_submit", "a button named log in / sign in");
+  if (/^(sign ?up|register|create (an |new )?account)( here| now)?$/.test(name)) return e.href || (!isButton && !["textbox", "searchbox", "spinbutton", "combobox"].includes(e.role)) ? rule("signup_link", "a link named sign up / register") : rule("signup_submit", "a button named sign up / register");
   if (isButton && /^(send|email|get) (me )?(a |the )?(reset|recovery) (link|email|code)$|^reset (my )?password$/.test(name)) return rule("reset_password_submit", "a button that sends a password reset");
   if (isButton && PLACE_ORDER.test(e.name)) return rule("place_order", "a button that places the order");
   if (/^(proceed to |go to )?checkout$/.test(name) || (e.href && /\/checkout(\/|$|\?)/.test(p))) return rule("checkout", "named or linked as checkout");

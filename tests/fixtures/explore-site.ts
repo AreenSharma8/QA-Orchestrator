@@ -49,12 +49,95 @@ const LOGIN = (signup: boolean) => `<h1>Log in</h1><form action="/account" metho
 <p><a href="/forgot">Forgot password?</a></p>${signup ? `<p>No account? <a href="/signup">Create one</a></p>` : ""}`;
 
 /** `settings.checkoutLive`: the checkout switches to a live key with no Cash on Delivery (a site that changed, for replay). */
-export function startExploreSite(): Promise<{ url: string; close: () => void; hits: Map<string, number>; settings: { checkoutLive: boolean } }> {
-  const hits = new Map<string, number>(), settings = { checkoutLive: false };
-  const server = http.createServer((req, res) => {
+export function startExploreSite(): Promise<{ url: string; close: () => void; hits: Map<string, number>; settings: { checkoutLive: boolean; sortBroken: boolean; verifyBroken: boolean; plusBroken: boolean } }> {
+  const hits = new Map<string, number>(), settings = { checkoutLive: false, sortBroken: false, verifyBroken: false, plusBroken: false };
+  const orders: { id: number; item: string; status: string; payment: boolean; paymentMethod: string; date: number }[] = [];
+  // The gated shop (/gate/*): users who signed up, and signed-in sessions (cookie "gs").
+  const users = new Map<string, string>(), sessions = new Set<string>();
+  const server = http.createServer(async (req, res) => {
     const u = new URL(req.url!, "http://x");
     hits.set(u.pathname, (hits.get(u.pathname) ?? 0) + 1);
-    const html = (s: string, code = 200) => { res.writeHead(code, { "content-type": "text/html; charset=utf-8" }); res.end(s); };
+    const html = (s: string, code = 200, headers: Record<string, string> = {}) => { res.writeHead(code, { "content-type": "text/html; charset=utf-8", ...headers }); res.end(s); };
+    const json = (o: unknown, code = 200, headers: Record<string, string> = {}) => { res.writeHead(code, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(o)); };
+    const sid = /(?:^|;\s*)gs=([a-z0-9]+)/.exec(req.headers.cookie ?? "")?.[1], signedIn = !!sid && sessions.has(sid);
+    if (u.pathname.startsWith("/gate/")) {
+      let body = ""; for await (const c of req) body += c;
+      const b = body ? JSON.parse(body) as Record<string, string> : {};
+      const header = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/home">Home</a><a href="/gate/collection">Collection</a><a href="/gate/cart">Cart (0)</a>${signedIn ? `<a href="/gate/logout">Log out</a>` : `<a href="/gate/login">Login</a>`}</header>`;
+      switch (u.pathname) {
+        case "/gate/api/signup": if (!b.email || !b.password || !b.name) return json({ error: "All fields are required" }, 400); if (users.has(b.email)) return json({ error: "Email already registered" }, 409); users.set(b.email, b.password); hits.set("SIGNED UP", (hits.get("SIGNED UP") ?? 0) + 1); return json({ ok: true });
+        case "/gate/api/login": { if (users.get(b.email) !== b.password) return json({ error: "Invalid email or password" }, 401); const id = Math.random().toString(36).slice(2); sessions.add(id); return json({ ok: true }, 200, { "set-cookie": `gs=${id}; Path=/; HttpOnly` }); }
+        case "/gate/logout": if (sid) sessions.delete(sid); hits.set("GATE LOGGED OUT", 1); return html("", 302, { location: "/gate/login", "set-cookie": "gs=; Path=/; Max-Age=0" });
+        case "/gate/login": return html(`<!doctype html><title>Kana</title>${header}<main>
+          <div id="toast" style="position:fixed;top:10px;right:10px"></div>
+          <section id="in"><h1>Login</h1><input type="email" id="le" placeholder="Email"><input type="password" id="lp" placeholder="Password">
+            <span id="toUp" style="cursor:pointer" onclick="inS.hidden=true;upS.hidden=false">Create Account</span>
+            <button onclick="fetch('/gate/api/login',{method:'POST',body:JSON.stringify({email:le.value,password:lp.value})}).then(r=>r.json().then(j=>{if(r.ok)location.href='/gate/home';else{toast.textContent=j.error;setTimeout(()=>toast.textContent='',1500);}}))">Sign In</button></section>
+          <section id="up" hidden><h1>Sign Up</h1><input id="un" placeholder="Full name"><input type="email" id="ue" placeholder="Email"><input type="password" id="upw" placeholder="Password">
+            <span style="cursor:pointer" onclick="upS.hidden=true;inS.hidden=false">Login Here</span>
+            <button onclick="fetch('/gate/api/signup',{method:'POST',body:JSON.stringify({name:un.value,email:ue.value,password:upw.value})}).then(r=>r.json().then(j=>{if(r.ok){le.value=ue.value;upS.hidden=true;inS.hidden=false;}else{toast.textContent=j.error;setTimeout(()=>toast.textContent='',1500);}}))">Sign Up</button></section>
+          <script>const inS=document.getElementById('in'), upS=document.getElementById('up');</script></main>`);
+        // Orders (the journey shop): like the beta site, a Razorpay order is created as "Order Placed" with payment false
+        // when the payment window opens; the test bank's Success verifies it (unless settings.verifyBroken).
+        case "/gate/api/order": { const o = { id: orders.length + 1, item: b.item, status: "Order Placed", payment: false, paymentMethod: b.method, date: Date.now() }; orders.push(o); return json({ success: true, order: o }); }
+        case "/gate/api/verify": { const o = orders.find((x) => x.id === Number(b.id)); if (o && !settings.verifyBroken) o.payment = true; return json({ success: !!o && !settings.verifyBroken }); }
+        case "/gate/api/orders": return json({ success: true, orders });
+        // A page that forgot to require signing in (the login gate must report it).
+        case "/gate/open": return html(`<!doctype html><title>Kana</title>${header}<h1>Shipping information</h1><p>We ship across India.</p>`);
+        default:
+          if (!signedIn) return html("", 302, { location: "/gate/login" });
+          // The journey shop (/gate/k/*): sections, filters, sorting, sizes, a bag kept in localStorage, a footer.
+          if (u.pathname.startsWith("/gate/k/")) {
+            const P = [{ n: "Men Cotton Shirt", c: "Men", p: 799 }, { n: "Women Silk Saree", c: "Women", p: 2499 }, { n: "Kids Party Frock", c: "Kids", p: 599 }, { n: "Women Printed Kurti", c: "Women", p: 1299 }];
+            const kh = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/k/home">Home</a><a href="/gate/k/collection">Collection</a><a href="/gate/k/cart" id="bag">Bag <span id="badge">0</span></a></header>
+              <script>addEventListener('DOMContentLoaded',()=>{badge.textContent=JSON.parse(localStorage.bag||'[]').length})</script>`;
+            const card = (i: number) => `<a href="/gate/k/product/${i}" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc">${P[i].n} ₹${P[i].p}</a>`;
+            const foot = `<footer style="padding:10px"><a href="/gate/k/collection">Collection</a> <a href="/gate/k/missing">Shipping Information</a> <a href="tel:+916357281811">+91 6357281811</a> <a href="mailto:kanabykavya@gmail.com">kanabykavya@gmail.com</a></footer>`;
+            const k = u.pathname.slice("/gate/k".length);
+            if (k === "/home") return html(`<!doctype html><title>Kana</title>${kh}<h1>Welcome</h1><section><h2>Latest Collection</h2>${card(0)}${card(1)}${card(2)}</section><section><h2>Best Seller</h2>${card(3)}${card(1)}</section>${foot}`);
+            if (k === "/collection") return html(`<!doctype html><title>Kana</title>${kh}<h1>All collections</h1>
+              <div><label><input type="checkbox" value="Men"> Men</label> <label><input type="checkbox" value="Women"> Women</label> <label><input type="checkbox" value="Kids"> Kids</label></div>
+              <select id="sort"><option>Relevant</option><option>Price: Low to High</option><option>Price: High to Low</option></select><div id="list"></div>
+              <script>const P=${JSON.stringify(P)}, broken=${settings.sortBroken};
+                function draw(){const on=[...document.querySelectorAll('input:checked')].map(x=>x.value);let items=P.map((x,i)=>({...x,i})).filter(x=>!on.length||on.includes(x.c));
+                  const s=sort.selectedIndex; if(s===1)items.sort((a,b)=>broken?b.p-a.p:a.p-b.p); if(s===2)items.sort((a,b)=>broken?a.p-b.p:b.p-a.p);
+                  list.innerHTML=items.map(x=>'<a href="/gate/k/product/'+x.i+'" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc">'+x.n+' ₹'+x.p+'</a>').join('')}
+                document.querySelectorAll('input').forEach(x=>x.onchange=draw); sort.onchange=draw; draw();</script>${foot}`);
+            const m = /^\/product\/(\d)$/.exec(k);
+            if (m) { const it = P[Number(m[1])]; return html(`<!doctype html><title>Kana</title>${kh}<h1>${it.n}</h1><p>A soft ${it.c.toLowerCase()} garment in breathable cotton with fine embroidery.</p><p>₹${it.p}</p>
+              <div>Select size <button onclick="window.size='S'">S</button><button onclick="window.size='M'">M</button><button onclick="window.size='L'">L</button></div><div id="msg" role="alert"></div>
+              <button onclick="if(!window.size){msg.textContent='Select a size';return;}const b=JSON.parse(localStorage.bag||'[]');b.push('${it.n}');localStorage.bag=JSON.stringify(b);badge.textContent=b.length;msg.textContent='Added to cart'">Add to cart</button>${foot}`); }
+            // The bag: one row per item with − / quantity / + (settings.plusBroken: + does nothing), and the total.
+            if (k === "/cart") return html(`<!doctype html><title>Kana</title>${kh}<h1>Your bag</h1><ul id="items"></ul><p>Total: ₹<span id="total">0</span></p>
+              <script>const P=${JSON.stringify(P)}, plusBroken=${settings.plusBroken}; const q={}; JSON.parse(localStorage.bag||'[]').forEach(n=>q[n]=(q[n]||0)+1);
+                function draw(){const ns=Object.keys(q); items.innerHTML=ns.map((n,i)=>'<li>'+n+' <button aria-label="decrease" data-i="'+i+'">−</button><span>'+q[n]+'</span><button aria-label="increase" data-i="'+i+'">+</button></li>').join('')||'<li>Your bag is empty</li>';
+                  total.textContent=ns.reduce((t,n)=>t+q[n]*P.find(x=>x.n===n).p,0);
+                  items.querySelectorAll('button').forEach(b=>b.onclick=()=>{const n=ns[+b.dataset.i]; if(b.textContent==='+'){if(!plusBroken)q[n]++;}else if(q[n]>1)q[n]--; draw();});}
+                draw();</script>
+              <button onclick="location.href='/gate/k/checkout'">Proceed to checkout</button>${foot}`);
+            if (k === "/checkout") return html(`<!doctype html><title>Kana</title>${kh}<script>window.KEY="rzp_test_FixtureKey1234";</script><h1>Delivery information</h1>
+              <input placeholder="First name"><input placeholder="Last name"><input placeholder="Email address" type="email"><input placeholder="Street"><input placeholder="City"><input placeholder="PIN code"><input placeholder="Phone" type="tel">
+              <h2>Payment method</h2><button onclick="window.pm='Razorpay'">Razorpay</button> <button onclick="window.pm='COD'">Cash on Delivery</button> <div id="rzbox"></div>
+              <button onclick="const item=(JSON.parse(localStorage.bag||'[]')[0]||'');
+                fetch('/gate/api/order',{method:'POST',body:JSON.stringify({item,method:window.pm||'COD'})}).then(r=>r.json()).then(j=>{
+                  if((window.pm||'COD')==='COD'){location.href='/gate/k/orders';return;}
+                  window.oid=j.order.id; rzbox.innerHTML='<iframe src=&quot;/gate/k/razorpay-frame?oid='+j.order.id+'&quot; style=&quot;width:420px;height:260px&quot;></iframe>';})">Place order</button>`);
+            if (k === "/razorpay-frame") return html(`<!doctype html><body style="font:13px Arial"><div>Payment Options</div><div>UPI</div><div>Cards</div><div>Netbanking</div>
+              <input placeholder="Card Number"><input placeholder="MM / YY"><input placeholder="CVV">
+              <button onclick="if(document.querySelector('input').value.replace(/\\D/g,'')==='4386289407660153')window.open('/gate/k/razorpay-bank?oid=${u.searchParams.get("oid")}','bank')">Continue</button></body>`);
+            if (k === "/razorpay-bank") return html(`<!doctype html><body><p>Test bank</p><button onclick="fetch('/gate/api/verify',{method:'POST',body:JSON.stringify({id:${Number(u.searchParams.get("oid")) || 0}})}).then(()=>{window.opener&&window.opener.parent&&(window.opener.parent.location.href='/gate/k/orders');window.close();})">Success</button> <button>Failure</button></body>`);
+            if (k === "/orders") return html(`<!doctype html><title>Kana</title>${kh}<h1>My orders</h1><div id="list">Loading…</div><button>Track Order</button>
+              <script>fetch('/gate/api/orders',{method:'POST'}).then(r=>r.json()).then(j=>{list.innerHTML=j.orders.map(o=>'<p>'+o.item+' — '+o.status+' — Payment: '+(o.payment?'Paid':'Pending')+' — Method: '+o.paymentMethod+'</p>').join('')||'No orders'})</script>`);
+            if (k === "/wide") return html(`<!doctype html><title>Kana</title>${kh}<h1>Size guide</h1><div style="width:900px;background:#eee">A size table that is wider than a phone screen</div>${foot}`);
+            return html(`<!doctype html><title>Kana</title>${kh}<h1>Page not found</h1>`, 404);
+          }
+          if (u.pathname === "/gate/home") return html(`<!doctype html><title>Kana</title>${header}<h1>Welcome back</h1><a href="/gate/collection">Shop the collection</a>`);
+          if (u.pathname === "/gate/collection") return html(`<!doctype html><title>Kana</title>${header}<h1>Collection</h1><p>Cart: <span id="count">0</span> item(s)</p><input type="search" placeholder="Search products"><button onclick="count.textContent=+count.textContent+1">Add to cart</button>`);
+          if (u.pathname === "/gate/cart") return html(`<!doctype html><title>Kana</title>${header}<h1>Your cart</h1><p>Your cart is empty</p><a href="/gate/checkout">Checkout</a>`);
+          if (u.pathname === "/gate/checkout") return html(`<!doctype html><title>Kana</title>${header}<h1>Checkout</h1><p>Nothing to pay for yet.</p>`);
+          return html(`<!doctype html><title>Kana</title>${header}<h1>Not found</h1>`, 404);
+      }
+    }
     switch (u.pathname) {
       case "/": return html(shell("Home", HOME_BODY, { banner: true, modal: true }));
       case "/frame": return html(`<!doctype html><body style="font:14px Arial"><p>Need help?</p><button onclick="document.body.dataset.chat=1">Start chat</button> <a href="/help" target="_top">Help centre</a></body>`);

@@ -15,7 +15,7 @@ export type ElementResult = "pass" | "fail" | "skipped";
 export interface ReportElement { id: string; name: string; role: string; intent?: string; intentSource?: string; result: ElementResult; why?: string; step?: number; evidence?: { url?: string; screenshot?: string; failed?: Pick<AssertionResult, "playbook" | "id" | "expected" | "actual">[] } }
 export interface ReportPage { state: string; url: string; title: string; depth: number; counts: Record<ElementResult, number>; elements: ReportElement[] }
 export interface Report {
-  run: { startUrl: string; ms: number; stoppedBecause: string; steps: number; playbooks?: ExploreGraph["playbooks"]; data?: ExploreGraph["data"]; logout?: ExploreGraph["logout"] };
+  run: { startUrl: string; ms: number; stoppedBecause: string; steps: number; playbooks?: ExploreGraph["playbooks"]; data?: ExploreGraph["data"]; logout?: ExploreGraph["logout"]; signIn?: ExploreGraph["signIn"] };
   summary: { pages: number; elements: Record<ElementResult, number>; failedChecks: number; absent: number; coverage: ReturnType<typeof coverage> };
   ai?: ExploreGraph["ai"]; labels?: ExploreGraph["labels"];
   findings: NonNullable<ExploreGraph["findings"]>;
@@ -23,6 +23,7 @@ export interface Report {
   pages: ReportPage[];
   graph: { mermaid: string };
   replay?: ExploreGraph["replay"];
+  site?: ExploreGraph["site"];
 }
 
 const failedOf = (e: Edge) => (e.assertions ?? []).filter((a) => !a.pass);
@@ -54,9 +55,9 @@ export function buildReport(g: ExploreGraph): Report {
   const all = pages.flatMap((p) => p.elements), total = { pass: 0, fail: 0, skipped: 0 } as Record<ElementResult, number>; for (const e of all) total[e.result]++;
   const findings = g.findings ?? [];
   return {
-    run: { startUrl: g.startUrl, ms: g.ms, stoppedBecause: g.stoppedBecause, steps: g.steps, playbooks: g.playbooks, data: g.data, logout: g.logout },
+    run: { startUrl: g.startUrl, ms: g.ms, stoppedBecause: g.stoppedBecause, steps: g.steps, playbooks: g.playbooks, data: g.data, logout: g.logout, signIn: g.signIn },
     summary: { pages: pages.length, elements: total, failedChecks: findings.filter((f) => f.kind === "fail").length, absent: findings.filter((f) => f.kind === "absent").length, coverage: coverage(g) },
-    ai: g.ai, labels: g.labels, findings, capabilities: g.capabilities ?? [], pages, graph: { mermaid: toMermaid(g) }, ...(g.replay ? { replay: g.replay } : {}),
+    ai: g.ai, labels: g.labels, findings, capabilities: g.capabilities ?? [], pages, graph: { mermaid: toMermaid(g) }, ...(g.replay ? { replay: g.replay } : {}), ...(g.site ? { site: g.site } : {}),
   };
 }
 
@@ -69,13 +70,18 @@ export function reportMarkdown(r: Report): string {
   out.push(`# QA exploration report: ${r.run.startUrl}`, "");
   out.push(`**Result:** ${s.failedChecks ? `${s.failedChecks} failed check(s)` : "no failed checks"}, ${s.absent} absent capabilit${s.absent === 1 ? "y" : "ies"}. ${s.elements.pass} element(s) passed, ${s.elements.fail} failed, ${s.elements.skipped} skipped, on ${s.pages} page state(s).`, "");
   out.push(`**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails).`, "");
-  out.push(`**Run:** ${r.run.steps} action(s) in ${Math.round(r.run.ms / 1000)} s; stopped: ${r.run.stoppedBecause}.${r.run.playbooks ? ` Playbooks: ${r.run.playbooks.names.join(", ") || "none"} (${r.run.playbooks.source}).` : ""}${r.run.data ? ` Form data seed ${r.run.data.seed} (${r.run.data.locale}).` : ""}${r.run.logout ? ` Logout: ${r.run.logout.note}.` : ""}`, "");
+  out.push(`**Run:** ${r.run.steps} action(s) in ${Math.round(r.run.ms / 1000)} s; stopped: ${r.run.stoppedBecause}.${r.run.playbooks ? ` Playbooks: ${r.run.playbooks.names.join(", ") || "none"} (${r.run.playbooks.source}).` : ""}${r.run.data ? ` Form data seed ${r.run.data.seed} (${r.run.data.locale}).` : ""}${r.run.signIn ? ` Sign-in: ${r.run.signIn.note}.` : ""}${r.run.logout ? ` Logout: ${r.run.logout.note}.` : ""}`, "");
   if (r.ai) out.push(`**AI:** ${r.ai.calls} model call(s)${r.ai.failed ? ` (${r.ai.failed} failed)` : ""}, ${r.ai.tokensIn} tokens in, ${r.ai.tokensOut} out, cost ${usd(r.ai.usd)}${r.ai.budgetUsd !== undefined ? ` of a ${usd(r.ai.budgetUsd)} budget${r.ai.budgetSpent ? " (spent: the model was not asked after that)" : ""}` : ""}.${r.labels ? ` Labels: ${r.labels.human ?? 0} by people, ${r.labels.verified ?? 0} verified earlier, ${r.labels.rule} by rule, ${r.labels.model} by the model, ${r.labels.unknown} unknown.` : ""}`, "");
   if (r.replay) { const n = (k: string) => r.replay!.steps.filter((x) => x.result === k).length; out.push(`**Replay:** ${r.replay.steps.length} recorded step(s): ${n("same")} the same, ${n("other-checks")} with other check results, ${n("other-state")} led elsewhere, ${n("diverged")} could not be replayed.`, ""); }
   const fails = r.findings.filter((f) => f.kind === "fail");
   out.push("## Failed checks", "");
   if (!fails.length) out.push("None.", "");
   else { out.push("| Step | Check | Element | Expected | Actual | Evidence |", "|---|---|---|---|---|---|"); for (const f of fails) out.push(`| ${f.step} | ${f.playbook}/${f.check} | ${esc(f.elementName ?? "")} | ${esc(f.expected ?? "")} | ${esc(f.actual ?? "").slice(0, 200)} | ${f.screenshot ? `[screenshot](evidence/${f.screenshot.split(/[\\/]/).pop()})` : "—"} ${f.url ? `<${f.url}>` : ""} |`); out.push(""); }
+  if (r.site) {
+    const row = (j: { name: string; result: string; details: string[]; screenshot?: string }) => `| ${esc(j.name)} | **${j.result}** | ${esc(j.details.join("; ")).slice(0, 400)} | ${j.screenshot ? `[screenshot](evidence/${j.screenshot.split(/[\\/]/).pop()})` : "—"} |`;
+    if (r.site.loginGate.length) { out.push(`## Login gate (${r.site.file})`, "", "Each page opened while signed out must send the visitor to sign in.", "", "| Page | Result | What happened | Evidence |", "|---|---|---|---|"); for (const j of r.site.loginGate) out.push(row(j)); out.push(""); }
+    if (r.site.journey.length) { out.push(`## Journey (${r.site.file})`, "", "| Step | Result | Details | Evidence |", "|---|---|---|---|"); for (const j of r.site.journey) out.push(row(j)); out.push(""); }
+  }
   const absent = r.findings.filter((f) => f.kind === "absent");
   out.push("## Absent", "");
   if (!absent.length) out.push("Nothing the playbooks expect is missing.", ""); else { for (const f of absent) out.push(`- **${f.playbook}/${f.check}**: ${esc(f.description ?? "")}; ${esc(f.actual ?? "")}`); out.push(""); }

@@ -204,7 +204,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   const deadline = Date.now() + RUN_LIMIT_MS;
   try {
     summary = await liveRun({
-      target: row.target_url, plan, outDir, profile, credentials, data, deadline,
+      target: row.target_url, plan, outDir, profile, credentials, data, deadline, workspaceId: row.workspace_id,
       emit: (e) => live.emit(e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
       hints: async () => {
@@ -271,9 +271,14 @@ async function crossBrowserGrid(run: RunRow, row: { id: string; workspace_id: st
   const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text, status, at: new Date().toISOString() }; summary.steps.push(s); live.emit({ type: "step", ...s }); };
   step(`Cross-browser grid · ${g.browsers.length} browser(s) x ${g.viewports.length} screen size(s), each in its own sandbox`);
   const host = new URL(row.target_url).hostname;
+  // The site's own resources from other hosts (its API, fonts, payment script), as the main run loaded them: without
+  // these, every browser in the grid reports the site's own requests as failed (blocked by the sandbox, not by the site).
+  const loaded = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, "network.json"), "utf8")) as { url: string; status?: number; failure?: string }[]; } catch { return []; } })();
+  const siteHosts = [...new Set(loaded.filter((n) => (n.status ?? 0) > 0 && (n.status ?? 0) < 400 && !n.failure).map((n) => { try { return new URL(n.url).hostname; } catch { return ""; } }).filter((h) => h && h !== host))].slice(0, 30);
+  if (siteHosts.length) step(`Cross-browser grid · also allowing the hosts the site loaded its own resources from: ${siteHosts.join(", ")}`);
   const res = await runGrid({
     target: row.target_url, pages: summary.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline, maxPages: g.maxPages, concurrency: g.concurrency,
-    scope: { allowedHosts: [host], allowPrivate: process.env.QA_ALLOW_PRIVATE === "1", authorizedBy: row.intake.plan?.authorizedBy ?? "workspace allowlist" },
+    scope: { allowedHosts: [host, ...siteHosts], allowPrivate: process.env.QA_ALLOW_PRIVATE === "1", authorizedBy: row.intake.plan?.authorizedBy ?? "workspace allowlist" },
     emit: (cell) => live.emit({ type: "grid", cell }),
     isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [row.id])).rows[0]?.c,
   });

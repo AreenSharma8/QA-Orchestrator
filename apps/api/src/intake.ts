@@ -78,6 +78,7 @@ export function buildQuestions(p: Probe): Question[] {
   flows.push({ value: "auth", label: `Sign-up and login forms${auth ? "" : " (not detected on the first page)"}` });
   flows.push({ value: "security", label: "Security check (OWASP ZAP baseline, passive, about 2 min, plus security headers and cookies)" });
   flows.push({ value: "journey", label: `Shopping journey (product, cart; stops before checkout)${shop ? "" : " (not detected on the first page)"}` });
+  flows.push({ value: "explore", label: "Explore every control (AI QA engine): signs in, clicks each link, button and menu once, fills forms with test data, checks each result, and lists what is missing" });
   const q: Question[] = [
     { id: "authorized", kind: "confirm", prompt: `I own ${host} or have the owner's written permission to test it.`, required: true },
     { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: ["public", ...(auth ? ["auth"] : []), ...(shop ? ["journey"] : [])] },
@@ -86,8 +87,9 @@ export function buildQuestions(p: Probe): Question[] {
   q.push({ id: "signup", kind: "choice", prompt: "How should I use the test account with sign-up?", required: false, default: "no",
     options: [{ value: "no", label: "Only log in" }, { value: "yes", label: "Log in; sign up first only if the site says the account does not exist" },
       { value: "first", label: "Create the account first (Create account / sign-up page), then log in" }] });
-  if (shop) q.push({ id: "placeOrder", kind: "choice", prompt: "At checkout, may I place a Cash on Delivery test order? Card or UPI payments are never automated.", required: true, default: "no",
-    options: [{ value: "no", label: "No, stop before placing the order" }, { value: "cod", label: "Yes, Cash on Delivery only" }] });
+  if (shop) q.push({ id: "placeOrder", kind: "choice", prompt: "At checkout, may I place a test order? Real card or UPI payments are never made.", required: true, default: "no",
+    options: [{ value: "no", label: "No, stop before placing the order" }, { value: "cod", label: "Yes, Cash on Delivery only" },
+      { value: "test", label: "Yes: a payment gateway in test mode (only when the site's own code uses a test key; the gateway's test card or test bank, never a live key), else Cash on Delivery" }] });
   q.push({ id: "expected", kind: "text", prompt: "Anything specific to check, or what counts as success? (optional)", required: false, placeholder: "e.g. the cart total must include shipping once" });
   return q;
 }
@@ -196,16 +198,16 @@ async function planFrom(u: AuthUser, target: string, i: Intake): Promise<Plan> {
   if (c?.mode === "vault") { const a = await secretExists(u.workspaceId, c.usernameId); credentials = { usernameId: c.usernameId, passwordId: c.passwordId, label: a?.hint ?? "vault" }; }
   return {
     flows: credentials ? flows : flows.filter((f) => f !== "journey" || !i.questions.some((q) => q.id === "credentials")),
-    credentials, expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod", allowSignup: !!credentials && (i.answers.signup === "yes" || i.answers.signup === "first"), signupFirst: !!credentials && i.answers.signup === "first",
+    credentials, expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod" || i.answers.placeOrder === "test", testPayments: i.answers.placeOrder === "test", allowSignup: !!credentials && (i.answers.signup === "yes" || i.answers.signup === "first"), signupFirst: !!credentials && i.answers.signup === "first",
     authorizedBy: `${u.email} confirmed authorization in the intake chat`, host: new URL(target).host,
   };
 }
 export function describePlan(p: Plan): string {
-  const names: Record<string, string> = { public: "public pages", auth: "sign-up and login", journey: "shopping journey", security: "security check (OWASP ZAP baseline)" };
+  const names: Record<string, string> = { public: "public pages", auth: "sign-up and login", journey: "shopping journey", security: "security check (OWASP ZAP baseline)", explore: "explore every control (AI QA engine)" };
   return [`Plan for ${p.host}: ${p.flows.map((f) => names[f] ?? f).join(", ")}.`,
-    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : "No test account: logged-in steps are skipped.",
+    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No test account: logged-in steps are skipped.",
     p.credentials ? (p.signupFirst ? "I will create the account first (Create account), then log in with it and open the home page." : p.allowSignup ? "If the site says the account does not exist, I will sign up with it first, then log in and open the home page." : "I will only log in (no sign-up).") : "",
-    p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
+    p.testPayments ? "A test order may be placed: a payment gateway in test mode if the site's code proves it, else Cash on Delivery." : p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
     p.expected ? `Also checking: ${p.expected.replace(/[.!?]?$/, ".")}` : "",
     "Press Start to queue the run."].filter(Boolean).join(" ");
 }

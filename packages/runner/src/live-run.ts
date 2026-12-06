@@ -21,7 +21,7 @@ import { isIrreversible, NAME_SHIM } from "./discovery/discover.ts";
 import type { Defect, LiveEvent, NetEntry } from "@qa/data/bus.ts";
 import { scrubHar, scrubHeaders, scrubText } from "@qa/core/scrub.ts";
 import type { Plan } from "@qa/core/session.ts";
-import { PROFILES, type Profile } from "@qa/core/profiles.ts";
+import type { Profile } from "@qa/core/profiles.ts";
 export { PROFILES, type Profile } from "@qa/core/profiles.ts";
 
 /**
@@ -44,6 +44,8 @@ export interface RunInput {
   inputAnswer?: (id: string) => Promise<Record<string, string> | null | undefined>;
   /** Posts the AI agent's question to the session chat. */
   ask?: (text: string) => Promise<void>;
+  /** The workspace the run belongs to (its knowledge: labels and runs are kept per workspace). */
+  workspaceId?: string;
   /** Remembered agent decisions for this workspace and site (Phase 5). */
   decisions?: DecisionCache;
 }
@@ -286,7 +288,6 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       } catch (e) { step(`UI review · ${label} skipped: ${(e as Error).message.split("\n")[0]}`, "warn"); }
     };
     // ---------------- login / sign-up helpers ----------------
-    const authSteps: string[] = [];
     const loginStepsUsed = () => (steps.some((s) => s.text.startsWith("Step 3 ·")) ? 4 : steps.some((s) => s.text.startsWith("Step 2 ·")) ? 3 : 2);
     /** Messages on screen right now (toasts, alerts, inline errors). */
     const visibleMessages = async (): Promise<string[]> => page!.evaluate(() => {
@@ -501,6 +502,56 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       ).finally(() => sideStage("AI plans extra checks (in the background)", tp));
     }
     phase("act");
+
+    // ---------------- explore every control (the AI QA explore engine), on this same page ----------------
+    if (inp.plan.flows.includes("explore")) {
+      stage("Explore every control");
+      const { exploreGraph } = await import("./explore/crawl.ts");
+      const { TestData } = await import("./explore/data.ts");
+      const R = await import("./explore/report.ts");
+      const dir = path.join(inp.outDir, "explore");
+      let stopped = false;
+      const poll = setInterval(() => { void inp.isCancelled().then((c) => { if (c) stopped = true; }, () => {}); }, 2000);
+      try {
+        step(`Explore · signing in ${inp.credentials ? "with the test account" : "with a new test account it creates"}, then acting on every control once, with checks after each action`);
+        // The knowledge store (Postgres, as the app's database): what earlier runs learnt about this site, reused here,
+        // and this run's verified results saved afterwards.
+        const L = await import("./explore/learn.ts");
+        const K = process.env.DATABASE_URL ? await import("@qa/data/knowledge.ts").then((m) => m.openKnowledge({ postgres: true })).catch(() => undefined) : undefined;
+        const knowledge = K ? await L.classifierFor(K, inp.workspaceId ?? "", L.siteOf(inp.target)).catch(() => undefined) : undefined;
+        if (knowledge) step(`Explore · knowledge: ${knowledge.known} label(s) known for ${L.siteOf(inp.target)} (${knowledge.human} set by people, ${knowledge.verified} verified)`);
+        const startedAt = new Date();
+        const g = await exploreGraph(page, inp.target, {
+          isStopped: () => stopped || Date.now() > inp.deadline - 60_000,
+          maxMinutes: Math.max(2, Math.floor((inp.deadline - Date.now()) / 60_000) - 2),
+          log: (l) => step(`Explore · ${l}`, /check\(s\) failed/.test(l) ? "fail" : "info"),
+          classifier: knowledge?.classifier,
+          signIn: inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
+          data: new TestData(), evidenceDir: path.join(dir, "evidence"),
+          onProgress: (pg) => { try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
+        });
+        fs.mkdirSync(dir, { recursive: true });
+        const report = R.buildReport(g);
+        fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 2));
+        fs.writeFileSync(path.join(dir, "report.md"), R.reportMarkdown(report));
+        fs.writeFileSync(path.join(dir, "decisions.jsonl"), R.decisions(g));
+        fs.writeFileSync(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
+        if (K) { try { const r = await L.recordRun(K, g, { workspaceId: inp.workspaceId ?? "", startedAt }); step(`Explore · knowledge: run saved to the database (${r.verified} verified label(s) learnt)`); } catch (e) { step(`Explore · knowledge: could not save the run (${(e as Error).message.slice(0, 120)})`, "warn"); } finally { await K.close().catch(() => {}); } }
+        fs.rmSync(path.join(dir, "report.partial.md"), { force: true }); // the full report replaces it
+        for (const f of g.findings ?? []) {
+          const shot = f.screenshot ? path.relative(inp.outDir, f.screenshot).split(path.sep).join("/") : undefined;
+          const title = f.playbook === "site" && f.check === "login_gate" ? `Opens without signing in: ${f.elementName}`
+            : f.playbook === "journey" ? `Journey · ${(f.description ?? f.check).slice(0, 70)}: ${(f.actual ?? "").slice(0, 70)}`
+            : `Explore: ${f.playbook}/${f.check} failed on "${(f.elementName ?? "").slice(0, 60)}"`;
+          await defect(f.kind === "fail"
+            ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}) }
+            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.` }, false);
+        }
+        const c = report.summary;
+        step(`Explore · done: ${c.elements.pass} element(s) passed, ${c.elements.fail} failed, ${c.elements.skipped} skipped; ${c.failedChecks} failed check(s), ${c.absent} missing; coverage ${c.coverage.percent}%${g.signIn ? `; ${g.signIn.note}` : ""}`, c.failedChecks ? "fail" : "pass");
+      } catch (e) { step(`Explore stopped: ${(e as Error).message.split("\n")[0].slice(0, 200)}`, "warn"); }
+      finally { clearInterval(poll); }
+    }
 
     if (inp.plan.flows.includes("public")) {
       stage("Public pages");

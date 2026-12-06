@@ -27,17 +27,20 @@ checks:
     description: Signing in with an email and password nobody registered is refused with a message
     when: login_submit
     expect:
-      - text_appears: "invalid|incorrect|wrong|not (found|registered|recogni[sz]ed)|does ?n.t exist|no account|try again|failed"
+      - text_appears: "invalid|incorrect|wrong|not (found|registered|recogni[sz]ed)|does ?n.t (exist|match)|no account|try again|failed|user not found|please (check|verify)|unauthori[sz]ed"
   - id: signup_page_has_form
     description: The sign-up link leads to a page with a password field
     when: signup_link
     expect:
       - element_appears: [field_password]
   - id: signup_completes
-    description: Submitting the sign-up form with valid new data leaves the form (to the account or a confirmation)
+    description: Submitting the sign-up form with valid new data moves on (another page, the sign-in form, the account, or a confirmation)
     when: signup_submit
     expect:
-      - url_changes: true
+      - any:
+          - url_changes: true
+          - element_appears: [login_submit, logout, account_link]
+          - text_appears: "account (has been |was )?(created|registered)|registration (was )?successful|successfully (signed up|registered)|welcome|verify your e-?mail|check your (e-?mail|inbox)"
   - id: forgot_password_asks_for_email
     description: The forgot-password link leads to a form that asks for an email
     when: forgot_password

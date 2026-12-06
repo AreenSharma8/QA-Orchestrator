@@ -24,12 +24,13 @@ export type Expect =
   | { url_matches: string }            // the URL after the action matches this pattern
   | { text_appears: string }           // the page text after the action matches this pattern
   | { element_appears: string[] }      // the state after the action has an element with one of these intents
-  | { counter_increases: string };     // a number next to text matching this pattern went up (a cart count)
+  | { counter_increases: string }      // a number next to text matching this pattern went up (a cart count)
+  | { any: Expect[] };                 // at least one of these (sign-up may move on, show a form, or say so)
 export interface Check { id: string; description?: string; when: string; name?: string; expect: Expect[] }
 export interface Playbook { name: string; title?: string; capabilities: Capability[]; checks: Check[]; file: string }
 
 export const PLAYBOOK_DIR = fileURLToPath(new URL("../../../../playbooks/", import.meta.url));
-const EXPECT_KINDS = ["url_changes", "url_matches", "text_appears", "element_appears", "counter_increases"];
+const EXPECT_KINDS = ["url_changes", "url_matches", "text_appears", "element_appears", "counter_increases", "any"];
 
 class PlaybookError extends Error {}
 const re = (s: string, where: string) => { try { return new RegExp(s, "i"); } catch (e) { throw new PlaybookError(`${where}: not a valid pattern (${(e as Error).message})`); } };
@@ -67,14 +68,20 @@ export function readPlaybook(file: string): Playbook {
     intentOk(c.when, `${at} (${c.id})`);
     if (c.name) re(c.name, `${at} (${c.id}) name`);
     if (!Array.isArray(c.expect) || !c.expect.length) throw new PlaybookError(`${at} (${c.id}): "expect" must list at least one expectation`);
-    for (const e of c.expect) {
+    const checkExpect = (e: unknown, nested: boolean) => {
       const keys = Object.keys(e ?? {});
       if (keys.length !== 1 || !EXPECT_KINDS.includes(keys[0])) throw new PlaybookError(`${at} (${c.id}): each expectation is one of ${EXPECT_KINDS.join(", ")}`);
       const v = (e as Record<string, unknown>)[keys[0]];
       if (keys[0] === "url_changes" && v !== true) throw new PlaybookError(`${at} (${c.id}): url_changes: true`);
       if (["url_matches", "text_appears", "counter_increases"].includes(keys[0])) { if (typeof v !== "string") throw new PlaybookError(`${at} (${c.id}): ${keys[0]} takes a pattern`); re(v, `${at} (${c.id}) ${keys[0]}`); }
       if (keys[0] === "element_appears") { if (!Array.isArray(v) || !v.length) throw new PlaybookError(`${at} (${c.id}): element_appears takes a list of intents`); for (const x of v) intentOk(String(x), `${at} (${c.id})`); }
-    }
+      if (keys[0] === "any") {
+        if (nested) throw new PlaybookError(`${at} (${c.id}): "any" cannot contain another "any"`);
+        if (!Array.isArray(v) || v.length < 2) throw new PlaybookError(`${at} (${c.id}): "any" lists at least two expectations`);
+        for (const x of v) checkExpect(x, true);
+      }
+    };
+    for (const e of c.expect) checkExpect(e, false);
   }
   return { name: p.name, title: typeof p.title === "string" ? p.title : undefined, capabilities: caps, checks, file };
 }
@@ -122,8 +129,12 @@ export interface AssertionResult { id: string; playbook: string; description?: s
 
 /** Evaluates one check: one result per expectation, decided only by what the page shows. */
 export function evaluate(playbook: string, c: Check, x: CheckContext): AssertionResult[] {
-  return c.expect.map((e) => {
+  const one = (e: Expect): AssertionResult => {
     const r = (expected: string, actual: string, pass: boolean): AssertionResult => ({ id: c.id, playbook, description: c.description, expected, actual, pass });
+    if ("any" in e) {
+      const parts = e.any.map(one), hit = parts.find((p) => p.pass);
+      return r(`any of: ${parts.map((p) => p.expected).join("; or ")}`, hit ? `${hit.expected}: ${hit.actual}` : parts.map((p) => p.actual).join("; "), !!hit);
+    }
     if ("url_changes" in e) return r("the URL changes", x.urlAfter === x.urlBefore ? `stayed at ${x.urlAfter}` : `went to ${x.urlAfter}`, x.urlAfter.split("#")[0] !== x.urlBefore.split("#")[0]);
     if ("url_matches" in e) return r(`the URL matches /${e.url_matches}/`, x.urlAfter, new RegExp(e.url_matches, "i").test(x.urlAfter));
     if ("text_appears" in e) { const m = x.textAfter.match(new RegExp(e.text_appears, "i")); return r(`the page says /${e.text_appears}/`, m ? `"${m[0]}"` : `not found in: "${x.textAfter.replace(/\s+/g, " ").trim().slice(0, 160)}"`, !!m); }
@@ -134,8 +145,16 @@ export function evaluate(playbook: string, c: Check, x: CheckContext): Assertion
     const up = after.find((k) => (before.has(k.key) ? k.value > before.get(k.key)! : k.value > 0 && before.size === 0));
     const show = (l: Counter[]) => l.map((k) => `${k.key.replace("#", String(k.value))}`).slice(0, 3).join("; ") || "none";
     return r(`a count next to /${e.counter_increases}/ goes up`, up ? `${show([...before].map(([key, value]) => ({ key, value })).filter((k) => k.key === up.key))} -> ${show([up])}` : `before: ${show(x.countersBefore.filter((k) => pat.test(k.key)))}; after: ${show(after)}`, !!up);
-  });
+  };
+  return c.expect.map(one);
 }
+
+/** Every text_appears pattern of these checks (also inside "any"): watched from the moment of the action, so a message that shows for a second is not missed. */
+export const textPatterns = (checks: Check[]): RegExp[] => {
+  const out: string[] = [], walk = (e: Expect) => { if ("text_appears" in e) out.push(e.text_appears); if ("any" in e) e.any.forEach(walk); };
+  for (const c of checks) c.expect.forEach(walk);
+  return out.map((p) => new RegExp(p, "i"));
+};
 
 // ---------------- which playbooks apply ----------------
 /**

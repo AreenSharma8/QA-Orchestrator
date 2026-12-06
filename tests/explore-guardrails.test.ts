@@ -152,7 +152,7 @@ test("qa explore: writes report.md, report.json and decisions.jsonl; --replay re
   const out = path.join(tmp, "cli"), env = { ...process.env, QA_KNOWLEDGE_DB: path.join(tmp, "k.sqlite") };
   const cli = (args: string[], e: NodeJS.ProcessEnv = env) => promisify(execFile)(process.execPath, ["--import", "tsx", "apps/cli/src/cli.ts", "explore", ...args], { encoding: "utf8", env: e, timeout: 200_000 });
   const r = await cli([`${site.url}/store?gw=test`, "--authorized-by", "test", "--allow-private", "--out", out, "--no-ai", "--orders", "auto", "--playbook", "ecommerce", "--seed", "4"]);
-  assert.match(r.stdout, /elements: \d+ pass, 0 fail, \d+ skipped; logout: no log-out control was found; AI: 0 call\(s\), \$0/);
+  assert.match(r.stdout, /elements: \d+ pass, 0 fail, \d+ skipped; logout: no log-out control was found \(also not under the profile icon\); AI: 0 call\(s\), \$0/);
   for (const f of ["report.md", "report.json", "decisions.jsonl", "graph.json", "graph.md"]) assert.ok(fs.existsSync(path.join(out, f)), f);
   assert.equal((JSON.parse(fs.readFileSync(path.join(out, "report.json"), "utf8")) as { run: { data: { seed: number } } }).run.data.seed, 4);
   const rp = await cli(["--replay", out, "--authorized-by", "test", "--allow-private", "--out", path.join(tmp, "cli2"), "--no-ai", "--orders", "auto"]);

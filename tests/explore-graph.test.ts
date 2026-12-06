@@ -21,7 +21,7 @@ before(async () => {
   site = await startExploreSite();
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  g = await exploreGraph(page, `${site.url}/`, { classifier: false, data: false, logoutAtEnd: false }); // no model, no form data, no logout at the end: this file is about the graph
+  g = await exploreGraph(page, `${site.url}/`, { classifier: false, data: false, logoutAtEnd: false, maxVariantsPerPage: 10 }); // no model, no form data, no logout at the end, every variant of a page: this file is about the graph
   await page.close();
 });
 after(async () => { await browser?.close(); site?.close(); });

@@ -36,7 +36,8 @@ export interface Enumeration {
   frames: number; expanded: { id: string; name: string; how: "click" | "hover"; revealed: number }[];
   scrolledTo: number; axOnly: number; ms: number; notes: string[];
 }
-export interface EnumerateOptions { expand?: boolean; maxExpand?: number; scroll?: boolean; ax?: boolean }
+/** scroll: "once" (default) scrolls a page address only the first time in a run; true always; false never. */
+export interface EnumerateOptions { expand?: boolean; maxExpand?: number; scroll?: boolean | "once"; ax?: boolean }
 
 interface Raw { mark: string; tag: string; role: string; name: string; type: string; href: string; rect: { x: number; y: number; width: number; height: number };
   snippet: string; visible: boolean; inViewport: boolean; disabled: boolean; landmark: string; region: string; form: string; attrs: Interactable["attrs"]; toggler: string; source: ("dom" | "ax" | "pointer")[]; expanded: string }
@@ -159,13 +160,22 @@ async function markAxNodes(page: Page): Promise<void> {
   } catch { /* not Chromium, or the tree is unavailable: the DOM sources still apply */ } finally { await cdp.detach().catch(() => {}); }
 }
 
+/** Page addresses (origin + path) already scrolled, per browser context: one run scrolls each page once. */
+const scrolledPaths = new WeakMap<object, Set<string>>();
+const pageKey = (page: Page) => { try { const u = new URL(page.url()); return u.origin + u.pathname; } catch { return page.url(); } };
+/** True when this page's address was already scrolled in this run (a reload or a return to it does not scroll again). */
+export const wasScrolled = (page: Page) => scrolledPaths.get(page.context())?.has(pageKey(page)) ?? false;
+/** Scrolls the page to the end once per run (see wasScrolled). Returns the height reached, 0 when it was already scrolled. */
+export async function scrollOnce(page: Page): Promise<number> { return wasScrolled(page) ? 0 : scrollFull(page); }
+
 /** Scrolls to the end in steps (lazy content loads), then back to the top. Returns the height reached. */
 export async function scrollFull(page: Page, maxSteps = 40): Promise<number> {
+  { const ctx = page.context(); let set = scrolledPaths.get(ctx); if (!set) scrolledPaths.set(ctx, (set = new Set())); set.add(pageKey(page)); }
   let reached = 0;
   for (let i = 0; i < maxSteps; i++) {
-    const at = await page.evaluate(() => { window.scrollBy(0, Math.round(innerHeight * 0.85)); return { y: scrollY + innerHeight, h: document.documentElement.scrollHeight }; }).catch(() => ({ y: 0, h: 0 }));
+    const at = await page.evaluate(() => { window.scrollBy(0, Math.round(innerHeight * 0.6)); return { y: scrollY + innerHeight, h: document.documentElement.scrollHeight }; }).catch(() => ({ y: 0, h: 0 }));
     reached = at.y;
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(250); // slowly: lazily loaded sections appear as they come into view
     if (at.y >= at.h - 2) { await page.waitForTimeout(300); const h2 = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => at.h); if (h2 <= at.h + 2) break; }
   }
   await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
@@ -236,6 +246,8 @@ export async function locate(page: Page, id: string): Promise<Locator | null> {
   // Not found: list the page again, quickly first, then opening its menus and panels (for an element inside one).
   if (!got) { await enumerate(page, { expand: false, scroll: false }); got = await find(); }
   if (!got) { await enumerate(page, { scroll: false }); got = await find(); }
+  // Still missing: it may be lazily loaded further down a page that was opened again without scrolling.
+  if (!got) { await scrollFull(page); await enumerate(page, { expand: false, scroll: false }); got = await find(); }
   if (!got) return null;
   if (got.h.revealedBy) {
     const opener = await locate(page, got.h.revealedBy.id);
@@ -247,7 +259,8 @@ export async function locate(page: Page, id: string): Promise<Locator | null> {
 /** Lists every interactable of the page (see the module comment). Leaves the page as it found it. */
 export async function enumerate(page: Page, o: EnumerateOptions = {}): Promise<Enumeration> {
   const t0 = Date.now(), notes: string[] = [];
-  const scrolledTo = o.scroll === false ? 0 : await scrollFull(page);
+  const already = o.scroll === true ? false : wasScrolled(page);
+  const scrolledTo = o.scroll === false || already ? 0 : await scrollFull(page);
   if (o.ax !== false) await markAxNodes(page);
   const counts = new Map<string, number>();
   const seq = ++enumSeq;

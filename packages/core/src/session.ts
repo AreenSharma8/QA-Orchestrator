@@ -13,4 +13,4 @@ export interface Probe {
 }
 export type CredentialAnswer = { mode: "skip" } | { mode: "vault"; usernameId: string; passwordId: string };
 export interface Intake { probe: Probe; questions: Question[]; answers: Record<string, unknown>; plan?: Plan; hints?: (string | { text: string; attachments?: string[] })[]; queuedAt?: string }
-export interface Plan { flows: string[]; credentials?: { usernameId: string; passwordId: string; label: string }; expected?: string; allowPlaceOrder: boolean; allowSignup?: boolean; signupFirst?: boolean; authorizedBy: string; host: string }
+export interface Plan { flows: string[]; credentials?: { usernameId: string; passwordId: string; label: string }; expected?: string; allowPlaceOrder: boolean; /** A payment gateway in test mode may be used (proved by the site's own code), else Cash on Delivery. */ testPayments?: boolean; allowSignup?: boolean; signupFirst?: boolean; authorizedBy: string; host: string }

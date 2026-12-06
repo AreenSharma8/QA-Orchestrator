@@ -63,6 +63,13 @@ export class TestData {
     this.password = `${this.f.string.alpha({ length: 1, casing: "upper" })}${this.f.string.alpha({ length: 6, casing: "lower" })}${this.f.string.numeric(3)}!${this.f.string.alpha({ length: 3, casing: "upper" })}`;
   }
 
+  private acct?: { name: string; first: string; last: string; email: string; password: string };
+  /** The run's own test account (for signing up and then logging in): the same values every time it is asked for. */
+  account() {
+    if (!this.acct) { const first = this.f.person.firstName(), last = this.f.person.lastName(); this.acct = { name: `${first} ${last}`, first, last, email: `qa-${this.run}+account@${this.domain}`, password: this.password }; }
+    return this.acct;
+  }
+
   /** A value for a field of this kind. Each call moves the seeded generator on (so the sequence is replayable). */
   value(kind: FieldKind): string {
     const f = this.f, india = this.locale === "en_IN";
@@ -72,7 +79,7 @@ export class TestData {
       case "name": return f.person.fullName();
       case "first_name": return f.person.firstName();
       case "last_name": return f.person.lastName();
-      case "phone": return india ? `${f.helpers.arrayElement(["9", "8", "7", "6"])}${f.string.numeric(9)}` : f.phone.number({ style: "national" });
+      case "phone": if (process.env.QA_TEST_PHONE?.trim()) return process.env.QA_TEST_PHONE.trim(); return india ? `${f.helpers.arrayElement(["9", "8", "7", "6"])}${f.string.numeric(9)}` : f.phone.number({ style: "national" });
       case "address": return f.location.streetAddress();
       case "city": return f.location.city();
       case "pincode": return india ? `${f.number.int({ min: 1, max: 8 })}${f.string.numeric(5)}` : f.location.zipCode().replace(/\s+/g, "");

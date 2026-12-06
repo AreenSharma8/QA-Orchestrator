@@ -103,11 +103,18 @@ export async function runGrid(o: GridOptions): Promise<GridResult> {
       const mk = (kind: Defect["kind"], items: string[], label: string) => {
         if (!items.length) return;
         const where = others.length && items.every((e) => !others.some((g) => (kind === "console_error" ? g.r.consoleErrors : g.r.failedRequests).includes(e))) ? ` (only in ${c.browser})` : "";
-        defects.push({ id: `grid-${c.id}-${defects.length + 1}`, kind, title: issueTitle(c, `${items.length} ${label} on ${route}${where}`), detail: items.slice(0, 5).join("\n"), url: new URL(route, origin).toString(), at: new Date().toISOString(), screenshot: c.shot, source: "rules", step: "Cross-browser grid" });
+        // The screenshot of THIS route in this cell (not the cell's first page).
+        const shot = r.current ? path.join("grid", c.id, r.current).split(path.sep).join("/") : c.shot;
+        defects.push({ id: `grid-${c.id}-${defects.length + 1}`, kind, title: issueTitle(c, `${items.length} ${label} on ${route}${where}`), detail: items.slice(0, 5).join("\n"), url: new URL(route, origin).toString(), at: new Date().toISOString(), screenshot: shot, source: "rules", step: "Cross-browser grid" });
         c.issues = (c.issues ?? 0) + 1; c.titles = [...(c.titles ?? []), `${items.length} ${label}${where}`].slice(0, 3);
       };
-      mk("console_error", [...new Set(r.consoleErrors)], "console error(s)");
-      mk("request_failed", [...new Set(r.failedRequests)], "failed request(s)");
+      // A request the test's own scope blocked is not the site's fault, nor are the errors it causes (CORS, "failed
+      // to fetch"): those are left out, so the defects show only what the site itself got wrong.
+      const BLOCKED = /ERR_BLOCKED_BY_CLIENT|Blocked by Web Inspector|NS_ERROR_(?:ABORT|FAILURE)|blockedbyclient/i;
+      const blockedHosts = new Set(r.failedRequests.filter((x) => BLOCKED.test(x)).map((x) => { try { return new URL(x.split(" ")[1] ?? "").hostname; } catch { return ""; } }).filter(Boolean));
+      const causedByBlock = (e: string) => [...blockedHosts].some((h) => e.includes(h)) || (blockedHosts.size > 0 && /^(fe|failed to fetch|load failed|networkerror|typeerror: (failed to fetch|load failed|networkerror))/i.test(e.trim()));
+      mk("console_error", [...new Set(r.consoleErrors)].filter((e) => !causedByBlock(e)), "console error(s)");
+      mk("request_failed", [...new Set(r.failedRequests)].filter((e) => !BLOCKED.test(e)), "failed request(s)");
     }
   }
   for (const c of cells) if (c.status === "done") o.emit({ ...c });
