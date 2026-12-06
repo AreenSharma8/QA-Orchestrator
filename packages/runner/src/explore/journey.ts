@@ -35,7 +35,7 @@ export type JourneyStep =
   | { orders: Record<string, never> | null }
   | { footer: { path?: string } | null }
   | { profile: { links?: string[] } | null };
-export interface SiteProfile { site: string; requireSignIn?: string[]; journey: JourneyStep[]; exploreRest: boolean; file: string }
+export interface SiteProfile { site: string; requireSignIn?: string[]; journey: JourneyStep[]; exploreRest: boolean; file: string; /** false: no walk-through for this site. */ survey?: boolean }
 const STEP_KINDS = ["visit", "open_items", "filters", "sort", "search", "add_to_cart", "cart", "checkout", "orders", "footer", "profile"];
 
 /**
@@ -62,13 +62,13 @@ export function loadSiteProfile(host: string, dir = SITE_DIR): SiteProfile | und
   const file = path.join(dir, `${host.replace(/^www\./, "")}.yaml`);
   if (!fs.existsSync(file)) return undefined;
   const raw = parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>, where = path.basename(file);
-  for (const k of Object.keys(raw ?? {})) if (!["site", "require_sign_in", "journey", "explore_rest"].includes(k)) throw new Error(`${where}: unknown key "${k}"`);
+  for (const k of Object.keys(raw ?? {})) if (!["site", "require_sign_in", "journey", "explore_rest", "survey"].includes(k)) throw new Error(`${where}: unknown key "${k}"`);
   const journey = (raw.journey ?? []) as JourneyStep[];
   if (!Array.isArray(journey)) throw new Error(`${where}: journey is a list of steps`);
   for (const [i, st] of journey.entries()) { const k = Object.keys(st ?? {}); if (k.length !== 1 || !STEP_KINDS.includes(k[0])) throw new Error(`${where} journey[${i}]: a step is one of ${STEP_KINDS.join(", ")}`); }
   const req = raw.require_sign_in as string[] | undefined;
   if (req !== undefined && (!Array.isArray(req) || req.some((x) => typeof x !== "string" || !x.startsWith("/")))) throw new Error(`${where}: require_sign_in is a list of paths starting with /`);
-  return { site: String(raw.site ?? host), requireSignIn: req, journey, exploreRest: raw.explore_rest !== false, file };
+  return { site: String(raw.site ?? host), requireSignIn: req, journey, exploreRest: raw.explore_rest !== false, file, ...(raw.survey === false ? { survey: false } : {}) };
 }
 
 export interface JourneyResult { step: string; name: string; result: "pass" | "fail" | "skipped"; details: string[]; url?: string; screenshot?: string }

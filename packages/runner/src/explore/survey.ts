@@ -1,0 +1,428 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Page, Request } from "playwright";
+import { gotoResilient, fillResilient } from "../resilient.ts";
+import { annotatedScreenshot } from "../annotate.ts";
+import { observePage } from "./observe.ts";
+import { scrollOnce } from "./enumerate.ts";
+import { kindOf, type TestData } from "./data.ts";
+import type { Finding } from "./graph.ts";
+import type { JourneyResult } from "./journey.ts";
+
+/**
+ * The walk-through a manual tester does before testing, then the test cases it leads to:
+ *
+ * 1. Sign-up with the browser's Network and Console in view: the request that carries the form, the server's answer,
+ *    the password kept out of the address, HTTPS, no console errors (startTrace / checkSignUp).
+ * 2. A site map: every page opened once and scrolled, with what is on it: headings, groups of cards, forms and their
+ *    fields (the profile's fields beyond the sign-up's, the checkout's fields and payment options), links by region
+ *    (header, footer groups such as Quick Links), social and contact links, buttons, images (surveySite).
+ * 3. Test cases written from that map (generateCases), saved with the run so a person can review them; a reviewed
+ *    list in playbooks/sites/<host>.cases.json is used instead of generating one (loadCases).
+ * 4. Each case run and reported pass / fail with its evidence (runCases).
+ *
+ * Code finds, records and checks; nothing here asks the model.
+ */
+
+// ---------------- 1. sign-up, with the Network and Console tabs open ----------------
+
+export interface TraceRequest { method: string; url: string; type: string; status?: number; failed?: string; sent?: string[] }
+interface Live { requests: (TraceRequest & { body?: string })[]; console: string[]; pageErrors: string[] }
+
+const fieldNames = (body: string): string[] => {
+  try { const j = JSON.parse(body) as unknown; if (j && typeof j === "object" && !Array.isArray(j)) return Object.keys(j as object).slice(0, 20); } catch { /* not JSON */ }
+  try { return [...new URLSearchParams(body).keys()].slice(0, 20); } catch { return []; }
+};
+
+/** Records the page's requests (fetch, XHR, documents) with what they sent, their answers, and console errors. */
+export function startTrace(page: Page) {
+  const live: Live = { requests: [], console: [], pageErrors: [] }, byReq = new Map<Request, TraceRequest & { body?: string }>();
+  const onReq = (r: Request) => {
+    const type = r.resourceType(); if (!["xhr", "fetch", "document"].includes(type)) return;
+    const body = r.postData() ?? undefined;
+    const e = { method: r.method(), url: r.url(), type, ...(body ? { sent: fieldNames(body), body } : {}) };
+    live.requests.push(e); byReq.set(r, e);
+  };
+  const onRes = (res: import("playwright").Response) => { const e = byReq.get(res.request()); if (e) e.status = res.status(); };
+  const onFail = (r: Request) => { const e = byReq.get(r); if (e) e.failed = r.failure()?.errorText ?? "failed"; };
+  const onConsole = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") live.console.push(m.text().slice(0, 200)); };
+  const onPageError = (e: Error) => live.pageErrors.push(e.message.slice(0, 200));
+  page.on("request", onReq); page.on("response", onRes); page.on("requestfailed", onFail); page.on("console", onConsole); page.on("pageerror", onPageError);
+  return {
+    stop(): Live {
+      page.off("request", onReq); page.off("response", onRes); page.off("requestfailed", onFail); page.off("console", onConsole); page.off("pageerror", onPageError);
+      return live;
+    },
+  };
+}
+
+/**
+ * What a tester checks in DevTools while signing up: the request carrying the form, the answer, the password kept out
+ * of the address, HTTPS, no console errors. Values are never recorded: only the names of the fields sent.
+ */
+export function checkSignUp(trace: Live, acct: { email: string; password: string }, url: string): { results: JourneyResult[]; findings: Finding[] } {
+  const results: JourneyResult[] = [], findings: Finding[] = [];
+  const add = (name: string, ok: boolean, details: string[], expected: string, actual: string) => {
+    results.push({ step: "signup_network", name, result: ok ? "pass" : "fail", details, url });
+    if (!ok) findings.push({ kind: "fail", playbook: "survey", check: "signup_network", description: name, expected, actual, url, elementName: "Sign up" });
+  };
+  const pathOf = (u: string) => { try { const x = new URL(u); return `${x.host}${x.pathname}`; } catch { return u; } };
+  const writes = trace.requests.filter((r) => ["POST", "PUT", "PATCH"].includes(r.method));
+  const enc = encodeURIComponent(acct.email);
+  const carrying = writes.filter((r) => !!r.body && (r.body.includes(acct.email) || r.body.includes(enc)));
+  const main = carrying[0];
+  const said = (r: TraceRequest) => `${r.method} ${pathOf(r.url)} → ${r.failed ? `failed (${r.failed})` : r.status ?? "no answer"}${r.sent?.length ? `; fields sent: ${r.sent.join(", ")}` : ""}`;
+  add("Sign-up sends the form's data", !!main, main ? [said(main)] : [`${writes.length} request(s) sent data: ${writes.map(said).join("; ").slice(0, 300) || "none"}`],
+    "a request that carries the details typed in the form", main ? said(main) : "no request carried the email typed into the form");
+  if (main) add("The server accepts the sign-up", !main.failed && !!main.status && main.status < 400, [said(main)], "an answer below 400", said(main));
+  const inUrl = trace.requests.filter((r) => r.url.includes(acct.password) || r.url.includes(encodeURIComponent(acct.password)));
+  add("The password stays out of the address", !inUrl.length, [inUrl.length ? `${inUrl.length} request(s) put it in the URL` : "not in any URL"], "the password only in the request body", inUrl.length ? `the password appears in ${inUrl.map((r) => pathOf(r.url)).join(", ")}` : "");
+  if (main) { const secure = /^https:/.test(main.url) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(main.url); add("Sent over HTTPS", secure, [pathOf(main.url)], "https", main.url.split("?")[0]); }
+  const errs = [...trace.console, ...trace.pageErrors];
+  add("No console errors while signing up", !errs.length, errs.length ? errs.slice(0, 5) : ["the console stayed clean"], "no errors in the console", errs.slice(0, 3).join(" | "));
+  return { results, findings };
+}
+
+// ---------------- 2. the site map ----------------
+
+export interface Field { label: string; type: string; name?: string; required: boolean; kind: string; filled: boolean; hint: string }
+export interface PageInventory {
+  path: string; url: string; kind: string; title: string; status?: number; sentTo?: string; consoleErrors: string[];
+  headings: string[];
+  cardGroups: { heading: string; count: number; examples: { name: string; href: string }[] }[];
+  forms: { heading: string; fields: Field[]; submit: string[] }[];
+  links: { region: string; group: string; text: string; href: string }[];
+  social: { network: string; href: string }[];
+  contact: { kind: "phone" | "email"; value: string; href: string }[];
+  buttons: string[];
+  images: { total: number; noAlt: number };
+}
+export interface SiteMap {
+  origin: string; when: string; pages: PageInventory[];
+  profile?: { path: string; fields: string[]; beyondSignUp: string[] };
+  checkout?: { path: string; fields: string[]; payments: string[] };
+}
+
+const shim = (page: Page) => page.evaluate("window.__name = window.__name || function (x) { return x; }").catch(() => {});
+
+/** What is on the page, read from the DOM (only what is visible). */
+async function inventory(page: Page): Promise<Omit<PageInventory, "path" | "url" | "kind" | "status" | "sentTo" | "consoleErrors">> {
+  await shim(page);
+  return page.evaluate(() => {
+    const vis = (el: Element) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+    const txt = (el: Element | null | undefined) => ((el as HTMLElement | null)?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
+    const before = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const heads = Array.from(document.querySelectorAll("h1,h2,h3,h4")).filter(vis);
+    const headingBefore = (el: Element, within: Element[] = heads) => { let h = ""; for (const x of within) if (before(x, el) && !x.contains(el)) h = txt(x); return h.slice(0, 60); };
+    const title = document.title;
+    const headings = Array.from(document.querySelectorAll("h1,h2,h3")).filter(vis).map((h) => txt(h)).filter(Boolean).slice(0, 30);
+    // Groups of cards: three or more siblings that each hold a link and an image (products, posts, offers).
+    const cands: Element[] = [];
+    for (const c of Array.from(document.querySelectorAll("body *"))) {
+      if (c.children.length < 3 || c.closest("footer, header, nav")) continue;
+      const kids = Array.from(c.children).filter(vis); if (kids.length < 3) continue;
+      const cards = kids.filter((k) => (k.matches("a[href]") || k.querySelector("a[href]")) && k.querySelector("img"));
+      if (cards.length >= 3 && cards.length >= kids.length * 0.6) cands.push(c);
+    }
+    const groups = cands.filter((c) => !cands.some((o) => o !== c && c.contains(o)));
+    const cardHrefs = new Set<string>();
+    const cardGroups = groups.map((g) => {
+      const cards = Array.from(g.children).filter((k) => vis(k) && (k.matches("a[href]") || k.querySelector("a[href]")) && k.querySelector("img"));
+      const examples = cards.slice(0, 5).map((k) => { const a = (k.matches("a[href]") ? k : k.querySelector("a[href]")) as HTMLAnchorElement; return { name: (((k as HTMLElement).innerText || "").split("\n").map((s) => s.trim()).filter(Boolean)[0] ?? "").slice(0, 60), href: a.href }; });
+      for (const k of cards) { const a = (k.matches("a[href]") ? k : k.querySelector("a[href]")) as HTMLAnchorElement | null; if (a) cardHrefs.add(a.href); }
+      // The group's own heading (inside it, above the first card), else the nearest heading above it.
+      const own = Array.from(g.querySelectorAll("h1,h2,h3,h4")).filter(vis).find((h) => cards[0] && before(h, cards[0]));
+      return { heading: own ? txt(own).slice(0, 60) : headingBefore(g), count: cards.length, examples };
+    });
+    // Forms: a <form>, or the fields that share a container with a button.
+    const fieldEls = Array.from(document.querySelectorAll<HTMLInputElement>("input, select, textarea")).filter((el) => vis(el) && !["hidden", "submit", "button", "reset", "image"].includes(el.type));
+    const containerOf = (el: Element): Element => { if ((el as HTMLInputElement).form) return (el as HTMLInputElement).form!; let p: Element | null = el.parentElement; for (let i = 0; i < 6 && p; i++, p = p.parentElement) if (p.querySelector("button, [type=submit], [role=button]")) return p; return el.parentElement ?? el; };
+    const labelOf = (el: HTMLInputElement) => (el.labels?.[0] ? txt(el.labels[0]) : "") || el.getAttribute("aria-label") || el.placeholder || el.name || txt(el.closest("label")) || el.id || el.type;
+    const byBox = new Map<Element, HTMLInputElement[]>();
+    for (const el of fieldEls) { const c = containerOf(el); byBox.set(c, [...(byBox.get(c) ?? []), el]); }
+    const forms = [...byBox.entries()].map(([box, els]) => ({
+      heading: headingBefore(els[0]),
+      fields: els.map((el) => ({ label: labelOf(el).slice(0, 50), type: el.tagName === "SELECT" ? "select" : el.tagName === "TEXTAREA" ? "textarea" : el.type, name: el.name || undefined, required: el.required || el.getAttribute("aria-required") === "true", filled: !!el.value && !["checkbox", "radio"].includes(el.type), hint: el.name ? `[name="${el.name}"]` : el.id ? `#${el.id}` : el.placeholder ? `[placeholder="${el.placeholder}"]` : "" })),
+      submit: Array.from(box.querySelectorAll("button, [type=submit], [role=button]")).filter(vis).map((b) => txt(b) || (b as HTMLInputElement).value || b.getAttribute("aria-label") || "").filter(Boolean).slice(0, 4),
+    }));
+    // Links by region; footer links by the heading above them (Quick Links, Help & Support, Get in Touch).
+    const footer = document.querySelector("footer, [role=contentinfo]");
+    const footHeads = footer ? Array.from(footer.querySelectorAll("h1,h2,h3,h4,h5,h6,strong,b,p,span,div")).filter((h) => vis(h) && !h.querySelector("a") && txt(h).length > 2 && txt(h).length < 30 && h.children.length === 0) : [];
+    const links: { region: string; group: string; text: string; href: string }[] = [], social: { network: string; href: string }[] = [], contact: { kind: "phone" | "email"; value: string; href: string }[] = [];
+    const seen = new Set<string>();
+    for (const a of Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(vis)) {
+      const href = a.href, text = (txt(a) || a.getAttribute("aria-label") || a.querySelector("img")?.getAttribute("alt") || "").slice(0, 50);
+      if (/^tel:/i.test(href)) { if (!seen.has(href)) contact.push({ kind: "phone", value: decodeURIComponent(href.slice(4)), href }); seen.add(href); continue; }
+      if (/^mailto:/i.test(href)) { if (!seen.has(href)) contact.push({ kind: "email", value: href.slice(7).split("?")[0], href }); seen.add(href); continue; }
+      const net = /(facebook|instagram|twitter|x\.com|linkedin|youtube|pinterest|whatsapp|wa\.me|t\.me|threads)/i.exec(new URL(href, location.href).hostname)?.[1];
+      if (net) { if (!seen.has(href)) social.push({ network: net.replace(/\.com$/, "").replace(/^wa\.me$/, "whatsapp").replace(/^t\.me$/, "telegram").toLowerCase(), href }); seen.add(href); continue; }
+      if (cardHrefs.has(href) || seen.has(`${href}|${text}`)) continue;
+      seen.add(`${href}|${text}`);
+      const region = a.closest("footer, [role=contentinfo]") ? "footer" : a.closest("header, nav, [role=banner], [role=navigation]") ? "header" : "main";
+      links.push({ region, group: region === "footer" ? headingBefore(a, footHeads) : "", text, href });
+    }
+    const buttons = [...new Set(Array.from(document.querySelectorAll("button, [role=button]")).filter(vis).map((b) => txt(b) || b.getAttribute("aria-label") || "").filter((t) => t && t.length < 40))].slice(0, 40);
+    const imgs = Array.from(document.querySelectorAll("img")).filter(vis);
+    const noAlt = imgs.filter((i) => !i.getAttribute("alt")?.trim() && i.getAttribute("role") !== "presentation" && !i.getAttribute("aria-label")).length;
+    return { title, headings, cardGroups, forms, links: links.slice(0, 150), social, contact, buttons, images: { total: imgs.length, noAlt } };
+  }) as Promise<Omit<PageInventory, "path" | "url" | "kind" | "status" | "sentTo" | "consoleErrors">>;
+}
+
+const SKIP = /log ?out|sign ?out|delete|remove|deactivate/i;
+/** The payment options a checkout offers: from its buttons, headings and the labels of its choices (radio options). */
+const PAY = /razorpay|stripe|cash on delivery|\bcod\b|paypal|paytm|phonepe|net ?banking|pay later|upi|credit|debit|wallet/i;
+const paymentsOf = (p: PageInventory) => [...new Set([...p.buttons, ...p.headings, ...p.forms.flatMap((f) => f.fields.filter((x) => ["radio", "checkbox"].includes(x.type) || PAY.test(x.label)).map((x) => x.label))]
+  .map((t) => PAY.exec(t)?.[0]).filter((t): t is string => !!t).map((t) => t.replace(/^cod$/i, "Cash on Delivery").replace(/^\w/, (c) => c.toUpperCase())))];
+const kindFor = (p: string, inv: { cardGroups: { count: number }[]; forms: { fields: Field[] }[] }) =>
+  p === "/" || /\/(home|index)$/i.test(p) ? "home" : /profile|account|my-?details/i.test(p) ? "profile" : /cart|bag|basket/i.test(p) ? "cart" : /checkout|place-?order|payment/i.test(p) ? "checkout"
+    : /orders?\b/i.test(p) ? "orders" : /contact|support|help/i.test(p) ? "contact" : /product|item|\/p\//i.test(p) ? "item"
+      : inv.cardGroups.some((g) => g.count >= 6) ? "listing" : "info";
+
+/**
+ * Opens each page once (scrolled once) and records what is on it. Pages: the start page, the header and footer links
+ * found there, the pages the site profile names, and one item page; logout and delete links are never opened.
+ */
+export async function surveySite(page: Page, o: { origin: string; paths?: string[]; maxPages?: number; say: (l: string) => void; deadline: number; onPage?: (why: string) => Promise<void> }): Promise<SiteMap> {
+  const map: SiteMap = { origin: o.origin, when: new Date().toISOString(), pages: [] };
+  // Start with the pages the site profile names (the first is usually the home page), else the site's root.
+  const queue: string[] = o.paths?.length ? [] : ["/"], done = new Set<string>(), max = o.maxPages ?? 20;
+  const norm = (u: string) => { try { const x = new URL(u, o.origin); return x.origin === new URL(o.origin).origin ? x.pathname.replace(/\/+$/, "") || "/" : undefined; } catch { return undefined; } };
+  const push = (u: string) => { const p = norm(u); if (p && !done.has(p) && !queue.includes(p) && !SKIP.test(p)) queue.push(p); };
+  for (const p of o.paths ?? []) push(p);
+  let itemTaken = false;
+  if (!queue.length) queue.push("/");
+  while (queue.length && map.pages.length < max && o.deadline - Date.now() > 60_000) {
+    const p = queue.shift()!; if (done.has(p)) continue; done.add(p);
+    const errs: string[] = []; const onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 160)); };
+    page.on("console", onC);
+    let status: number | undefined;
+    const onResp = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+    page.on("response", onResp);
+    const g = await gotoResilient(page, new URL(p, o.origin).toString());
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    await observePage(page).catch(() => {});
+    await scrollOnce(page);
+    page.off("response", onResp);
+    const now = norm(page.url()) ?? page.url();
+    const inv = await inventory(page).catch(() => undefined);
+    page.off("console", onC);
+    if (inv) for (const f of inv.forms) for (const x of f.fields) x.kind = kindOf({ type: x.type, name: x.label, attrs: { name: x.name ?? "", placeholder: x.label } });
+    if (g.error || !inv) { map.pages.push({ path: p, url: page.url(), kind: "info", title: "", status, consoleErrors: errs, headings: [], cardGroups: [], forms: [], links: [], social: [], contact: [], buttons: [], images: { total: 0, noAlt: 0 }, ...(now !== p ? { sentTo: now } : {}) }); continue; }
+    const kind = kindFor(now === p ? p : now, inv);
+    const entry: PageInventory = { path: p, url: page.url(), kind, status, consoleErrors: [...new Set(errs)].slice(0, 8), ...(now !== p ? { sentTo: now } : {}), ...inv };
+    map.pages.push(entry);
+    await o.onPage?.(`the walk-through (${kind} page)`);
+    o.say(`walk-through · ${p}${now !== p ? ` (sent to ${now})` : ""}: ${inv.headings.length} heading(s), ${inv.cardGroups.reduce((n, c) => n + c.count, 0)} card(s) in ${inv.cardGroups.length} group(s), ${inv.forms.length} form(s), ${inv.links.length} link(s), ${inv.social.length} social, ${inv.contact.length} contact`);
+    if (now !== p) continue;
+    // Next pages: the header and footer links, and the profile from any menu; one item page (the first card).
+    for (const l of inv.links.filter((x) => x.region !== "main" || /profile|account|orders?|cart|checkout/i.test(x.href))) push(l.href);
+    // An account hub (Your Orders, Login & Security…): its cards are the account's own pages, so each is opened.
+    if (kind === "profile") for (const g2 of inv.cardGroups) for (const e of g2.examples) push(e.href);
+    else if (!itemTaken) { const c = inv.cardGroups[0]?.examples[0]; if (c) { push(c.href); itemTaken = true; } }
+  }
+  const signUpKinds = new Set(["name", "first_name", "last_name", "email", "password"]);
+  // The profile's fields: the profile page, or an account page under it that holds a form (e.g. /profile/security).
+  const prof = map.pages.find((x) => x.kind === "profile" && !x.sentTo && x.forms.some((f) => f.fields.some((y) => !["search"].includes(y.kind))));
+  if (prof) { const fields = prof.forms.flatMap((f) => f.fields); map.profile = { path: prof.path, fields: fields.map((f) => f.label), beyondSignUp: fields.filter((f) => !signUpKinds.has(f.kind) && f.type !== "password").map((f) => f.label) }; }
+  const co = map.pages.find((x) => x.kind === "checkout" && !x.sentTo);
+  if (co) {
+    map.checkout = { path: co.path, fields: co.forms.flatMap((f) => f.fields.map((x) => x.label)), payments: paymentsOf(co) };
+  }
+  return map;
+}
+
+export function siteMapMarkdown(m: SiteMap): string {
+  const esc = (s: string) => s.replace(/\|/g, "\\|");
+  const out = [`# Site map: ${m.origin}`, "", `Walked through on ${m.when}. Each page was opened once and scrolled; this is what was on it.`, ""];
+  if (m.profile) out.push(`**Profile** (${m.profile.path}) asks for: ${m.profile.fields.join(", ") || "nothing"}${m.profile.beyondSignUp.length ? `. Beyond the sign-up: **${m.profile.beyondSignUp.join(", ")}**` : ""}.`, "");
+  if (m.checkout) out.push(`**Checkout** (${m.checkout.path}) asks for: ${m.checkout.fields.join(", ") || "nothing"}. Payment options seen: ${m.checkout.payments.join(", ") || "none"}.`, "");
+  for (const p of m.pages) {
+    out.push(`## ${p.path} (${p.kind})${p.sentTo ? ` → sent to ${p.sentTo}` : ""}`, "", `${p.title ? `"${esc(p.title)}". ` : ""}${p.status ? `HTTP ${p.status}. ` : ""}${p.consoleErrors.length ? `Console errors: ${p.consoleErrors.map(esc).join("; ")}.` : "No console errors."} Images: ${p.images.total}${p.images.noAlt ? ` (${p.images.noAlt} without alt text)` : ""}.`, "");
+    if (p.headings.length) out.push(`- **Headings:** ${p.headings.map(esc).join(" · ")}`);
+    for (const c of p.cardGroups) out.push(`- **Cards${c.heading ? ` under "${esc(c.heading)}"` : ""}:** ${c.count}, e.g. ${c.examples.map((e) => esc(e.name)).join(", ")}`);
+    for (const f of p.forms) out.push(`- **Form${f.heading ? ` "${esc(f.heading)}"` : ""}:** ${f.fields.map((x) => `${esc(x.label)} (${x.type}${x.required ? ", required" : ""})`).join(", ")}${f.submit.length ? `; buttons: ${f.submit.map(esc).join(", ")}` : ""}`);
+    const regions = ["header", "main", "footer"].map((r) => [r, p.links.filter((l) => l.region === r)] as const).filter(([, l]) => l.length);
+    for (const [r, ls] of regions) {
+      if (r === "footer") { const byGroup = new Map<string, string[]>(); for (const l of ls) byGroup.set(l.group || "footer", [...(byGroup.get(l.group || "footer") ?? []), l.text || l.href]); for (const [gname, t] of byGroup) out.push(`- **Footer · ${esc(gname)}:** ${t.map(esc).join(", ")}`); }
+      else out.push(`- **${r === "header" ? "Header" : "Page"} links:** ${ls.slice(0, 25).map((l) => esc(l.text || l.href)).join(", ")}${ls.length > 25 ? ` (+${ls.length - 25})` : ""}`);
+    }
+    if (p.social.length) out.push(`- **Social:** ${p.social.map((s) => `${s.network} (${s.href})`).join(", ")}`);
+    if (p.contact.length) out.push(`- **Contact:** ${p.contact.map((c) => `${c.kind} ${c.value}`).join(", ")}`);
+    if (p.buttons.length) out.push(`- **Buttons:** ${p.buttons.slice(0, 20).map(esc).join(", ")}`);
+    out.push("");
+  }
+  return out.join("\n");
+}
+
+// ---------------- 3. test cases from the map ----------------
+
+export type CaseType = "page_opens" | "link_works" | "social_link" | "contact_link" | "card_opens" | "form_validation" | "email_validation" | "profile_shows_account" | "profile_saves";
+export interface TestCase { id: string; page: string; type: CaseType; title: string; steps: string[]; expected: string; target?: { href?: string; field?: string; submit?: string; fields?: { hint: string; kind: string; label: string }[] } }
+
+/** A reviewed list of cases for this site (playbooks/sites/<host>.cases.json) is used instead of generating one. */
+export function loadCases(host: string, dir: string): TestCase[] | undefined {
+  const f = path.join(dir, `${host.replace(/^www\./, "")}.cases.json`);
+  if (!fs.existsSync(f)) return undefined;
+  const list = JSON.parse(fs.readFileSync(f, "utf8")) as TestCase[];
+  if (!Array.isArray(list)) throw new Error(`${path.basename(f)}: a list of test cases`);
+  return list;
+}
+
+const RISKY = /pay|place ?order|buy|delete|remove|log ?out|sign ?out|checkout|confirm order/i;
+const AUTH = /log ?in|sign ?in|sign ?up|register|create account|password/i;
+
+export function generateCases(m: SiteMap): TestCase[] {
+  const cases: TestCase[] = []; let n = 0;
+  const add = (c: Omit<TestCase, "id">) => cases.push({ id: `TC-${String(++n).padStart(3, "0")}`, ...c });
+  const pathOf = (h: string) => { try { return new URL(h).pathname; } catch { return h; } };
+  for (const p of m.pages) add({ page: p.path, type: "page_opens", title: `${p.path} opens for a signed-in user`, steps: [`Open ${p.path}`], expected: "the page opens (below HTTP 400), is not sent to sign-in, and logs no console errors" });
+  const seenLink = new Set<string>(), seenSocial = new Set<string>(), seenContact = new Set<string>(), seenCards = new Set<string>();
+  for (const p of m.pages) for (const l of p.links) {
+    if (seenLink.size >= 40) break;
+    const lp = pathOf(l.href); let same = false; try { same = new URL(l.href).origin === new URL(m.origin).origin; } catch { /* not a URL */ }
+    if (!same || SKIP.test(lp) || seenLink.has(lp)) continue; seenLink.add(lp);
+    add({ page: p.path, type: "link_works", title: `"${l.text || lp}" (${l.region}${l.group ? ` · ${l.group}` : ""}) opens ${lp}`, steps: [`On ${p.path}, follow "${l.text || lp}"`], expected: "a page that opens and is not a 'not found' page", target: { href: l.href } });
+  }
+  for (const p of m.pages) for (const s of p.social) if (!seenSocial.has(s.href)) { seenSocial.add(s.href); add({ page: p.path, type: "social_link", title: `${s.network} link reaches the business's profile`, steps: [`Follow the ${s.network} icon`], expected: "the profile page (not the network's home page), answering below 400", target: { href: s.href } }); }
+  for (const p of m.pages) for (const c of p.contact) if (!seenContact.has(c.href)) { seenContact.add(c.href); add({ page: p.path, type: "contact_link", title: `${c.kind === "phone" ? "Phone" : "Email"} link ${c.value} is well formed`, steps: [`Read the ${c.kind} link`], expected: c.kind === "phone" ? "tel: with a dialable number" : "mailto: with a valid address", target: { href: c.href } }); }
+  for (const p of m.pages) for (const g of p.cardGroups) { const k = `${p.path}|${g.heading}`; const e = g.examples[0]; if (!e || seenCards.has(k) || seenCards.size >= 10) continue; seenCards.add(k); add({ page: p.path, type: "card_opens", title: `A card${g.heading ? ` in "${g.heading}"` : ""} on ${p.path} opens its page ("${e.name}")`, steps: [`On ${p.path}, click "${e.name}"`], expected: "its own page opens (not a 'not found' page)", target: { href: e.href } }); }
+  let forms = 0;
+  for (const p of m.pages) {
+    if (p.sentTo || p.kind === "profile" || p.kind === "checkout") continue;
+    for (const f of p.forms) {
+      if (forms >= 10) break;
+      const submit = f.submit[0], labels = f.fields.map((x) => x.label).join(" ");
+      if (!submit || RISKY.test(submit) || AUTH.test(`${submit} ${labels}`) || f.fields.every((x) => /search/i.test(`${x.type} ${x.label}`)) || f.fields.some((x) => x.type === "password")) continue;
+      const first = f.fields.find((x) => x.hint); if (!first) continue;
+      forms++;
+      const tgt = { field: first.hint, submit, fields: f.fields.filter((x) => x.hint).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) };
+      add({ page: p.path, type: "form_validation", title: `"${f.heading || submit}" form on ${p.path} refuses an empty submit`, steps: [`Leave ${f.fields.map((x) => x.label).join(", ")} empty`, `Click "${submit}"`], expected: "a message or the browser asks for the missing fields; nothing is sent", target: tgt });
+      const email = f.fields.find((x) => x.kind === "email" || x.type === "email");
+      if (email) add({ page: p.path, type: "email_validation", title: `"${f.heading || submit}" form on ${p.path} refuses an invalid email`, steps: [`Type "not-an-email" in ${email.label}`, "Fill the other fields", `Click "${submit}"`], expected: "the email is refused (a message, or the browser marks it invalid)", target: { ...tgt, field: email.hint } });
+    }
+  }
+  if (m.profile) {
+    add({ page: m.profile.path, type: "profile_shows_account", title: "The profile shows the account's name and email", steps: [`Open ${m.profile.path}`], expected: "the name and email used at sign-up are shown" });
+    const prof = m.pages.find((x) => x.path === m.profile!.path)!;
+    const f = prof.forms.find((x) => x.submit.some((s) => /save|update|submit|edit/i.test(s)));
+    if (f && m.profile.beyondSignUp.length) add({ page: m.profile.path, type: "profile_saves", title: `The profile saves ${m.profile.beyondSignUp.join(", ")}`, steps: [`Fill ${m.profile.beyondSignUp.join(", ")}`, `Click "${f.submit.find((s) => /save|update|submit|edit/i.test(s))}"`, "Reload the page"], expected: "the values are still there after a reload", target: { submit: f.submit.find((s) => /save|update|submit|edit/i.test(s)), fields: f.fields.filter((x) => x.hint && !["name", "first_name", "last_name", "email", "password"].includes(x.kind)).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) } });
+  }
+  return cases;
+}
+
+export function casesMarkdown(cases: TestCase[], results: JourneyResult[] = [], source = "generated from the site map"): string {
+  const esc = (s: string) => s.replace(/\|/g, "\\|");
+  const res = new Map(results.map((r) => [r.name.split(" ")[0], r]));
+  const out = [`# Test cases (${cases.length}, ${source})`, "", "To review: copy test-cases.json to playbooks/sites/<host>.cases.json, edit it (remove, add, reword), and the next runs use that list.", "", "| ID | Page | Test case | Steps | Expected | Result | Details |", "|---|---|---|---|---|---|---|"];
+  for (const c of cases) { const r = res.get(c.id); out.push(`| ${c.id} | ${esc(c.page)} | ${esc(c.title)} | ${esc(c.steps.join(" → "))} | ${esc(c.expected)} | ${r ? `**${r.result}**` : "not run"} | ${r ? esc(r.details.join("; ")).slice(0, 300) : ""}${r?.screenshot ? ` [screenshot](evidence/${path.basename(r.screenshot)})` : ""} |`); }
+  return out.join("\n") + "\n";
+}
+
+// ---------------- 4. running the cases ----------------
+
+export async function runCases(page: Page, cases: TestCase[], x: { origin: string; data?: TestData; account?: { name?: string; email?: string }; evidenceDir?: string; say: (l: string) => void; deadline: number; isStopped?: () => boolean; onStep?: (r: JourneyResult[]) => void }): Promise<{ results: JourneyResult[]; findings: Finding[] }> {
+  const results: JourneyResult[] = [], findings: Finding[] = []; let shots = 0;
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  const open = async (p: string) => { const g = await gotoResilient(page, new URL(p, x.origin).toString()); await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {}); await observePage(page).catch(() => {}); return !g.error; };
+  const record = async (c: TestCase, ok: boolean | "skipped", details: string[], actual?: string, target?: import("playwright").ElementHandle | null) => {
+    const r: JourneyResult = { step: c.type, name: `${c.id} ${c.title}`, result: ok === "skipped" ? "skipped" : ok ? "pass" : "fail", details, url: page.url() };
+    if (ok === false && x.evidenceDir) {
+      fs.mkdirSync(x.evidenceDir, { recursive: true });
+      const f = path.join(x.evidenceDir, `case-${++shots}.png`);
+      await annotatedScreenshot(page, f, `${c.id}: ${actual ?? c.expected}`.slice(0, 150), target ?? null).catch(() => {});
+      if (fs.existsSync(f)) r.screenshot = f;
+    }
+    if (ok === false) findings.push({ kind: "fail", playbook: "test_case", check: c.type, description: `${c.id} ${c.title}`, expected: c.expected, actual: actual ?? details.join("; "), url: page.url(), screenshot: r.screenshot, elementName: c.title });
+    results.push(r); x.onStep?.(results);
+    x.say(`test case · ${c.id} ${c.title}: ${r.result}${ok === false && actual ? ` — ${actual}` : ""}`);
+  };
+  const box = (hint: string) => page.locator(`input${hint}, select${hint}, textarea${hint}`).filter({ visible: true }).first();
+  const value = (kind: string) => kind === "email" && x.account?.email ? x.account.email : kind === "name" && x.account?.name ? x.account.name : x.data?.value(kind as never) ?? "Test";
+  const message = async () => norm(await page.locator('[role=alert], [aria-live], [class*="toast" i], [class*="error" i], [class*="invalid" i], [class*="message" i]').filter({ visible: true }).allInnerTexts().then((t) => t.join(" | ")).catch(() => ""));
+  const anyInvalid = async () => page.evaluate(() => Array.from(document.querySelectorAll("input, select, textarea")).some((el) => !(el as HTMLInputElement).checkValidity())).catch(() => false);
+  for (const c of cases) {
+    if (x.isStopped?.() || x.deadline - Date.now() < 30_000) { results.push({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [x.isStopped?.() ? "the run was stopped" : "the run's time ran out"] }); continue; }
+    try {
+      if (c.type === "page_opens") {
+        const errs: string[] = []; const onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 140)); };
+        let status: number | undefined; const onR = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+        page.on("console", onC); page.on("response", onR);
+        const ok = await open(c.page); page.off("console", onC); page.off("response", onR);
+        const now = new URL(page.url()).pathname, toLogin = /\/(login|signin|sign-in|auth)\b/i.test(now) && !/login|signin/i.test(c.page);
+        const problems = [!ok && "it did not open", status && status >= 400 && `HTTP ${status}`, toLogin && `sent to ${now}`, errs.length && `console errors: ${[...new Set(errs)].slice(0, 3).join(" | ")}`].filter(Boolean) as string[];
+        await record(c, !problems.length, [`HTTP ${status ?? "?"}; now on ${now}${errs.length ? `; ${errs.length} console error(s)` : "; console clean"}`], problems.join("; "));
+      } else if (c.type === "link_works") {
+        let status: number | undefined; const onR = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+        page.on("response", onR); const ok = await open(c.target!.href!); page.off("response", onR);
+        const h = norm(await page.locator("h1, h2").first().innerText().catch(() => "")), lost = /not found|404|page doesn.t exist/i.test(h);
+        await record(c, ok && !lost && !(status && status >= 400), [`HTTP ${status ?? "?"}; "${h.slice(0, 50)}"`], !ok ? "it did not open" : lost ? `"${h}"` : `HTTP ${status}`, await page.$("h1, h2"));
+      } else if (c.type === "social_link") {
+        const u = new URL(c.target!.href!);
+        const st = await fetch(u.toString(), { redirect: "follow", headers: { "user-agent": "Mozilla/5.0" } }).then((r) => r.status, () => 0);
+        const root = u.pathname === "/" || u.pathname === "";
+        await record(c, !!st && st < 500 && !root, [`${u.hostname}${u.pathname}: ${st ? `answers ${st}` : "could not be reached"}`], root ? `links to ${u.hostname}'s home page, not the business's profile` : !st ? "could not be reached" : `answers ${st}`);
+      } else if (c.type === "contact_link") {
+        const h = c.target!.href!;
+        const ok = /^tel:/i.test(h) ? /^tel:\+?[\d\s()-]{8,16}$/.test(decodeURIComponent(h)) : /^mailto:[^@\s]+@[^@\s]+\.[a-z]{2,}/i.test(h);
+        await record(c, ok, [`${h.split("?")[0]}${/^mailto:/i.test(h) ? "; opening it hands over to the computer's mail app (Gmail, Outlook), which a browser test cannot open" : ""}`], `malformed: ${h}`);
+      } else if (c.type === "card_opens") {
+        await open(c.page);
+        const href = c.target!.href!, rel = (() => { try { const u = new URL(href); return u.pathname + u.search; } catch { return href; } })();
+        const link = page.locator(`a[href="${href}"], a[href="${rel}"]`).filter({ visible: true }).first(), lh = await link.elementHandle().catch(() => null);
+        const was = page.url();
+        if (await link.count().catch(() => 0)) await link.click({ timeout: 5000 }).catch(() => {}); else await open(href);
+        await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(800);
+        // Opened: the address changed and it is not a "not found" page (a heading is reported, not required).
+        const h = norm(await page.locator("h1, h2, h3").first().innerText().catch(() => ""));
+        const lost = /not found|404|page doesn.t exist/i.test(h);
+        await record(c, page.url() !== was && !lost, [`now on ${new URL(page.url()).pathname}${h ? ` ("${h.slice(0, 50)}")` : ""}`], page.url() === was ? "the card did not open a page" : `"${h}"`, lh);
+      } else if (c.type === "form_validation" || c.type === "email_validation") {
+        await open(c.page);
+        const t = c.target!, field = box(t.field!);
+        if (!(await field.count().catch(() => 0))) { await record(c, "skipped", ["the form is not on the page any more"]); continue; }
+        const container = field.locator("xpath=ancestor-or-self::form[1]").or(field.locator("xpath=ancestor::*[.//button][1]")).first();
+        for (const f of t.fields ?? []) { const b = box(f.hint); if (await b.count().catch(() => 0)) await b.fill("", { timeout: 3000 }).catch(() => {}); }
+        if (c.type === "email_validation") {
+          for (const f of t.fields ?? []) { if (f.hint === t.field) continue; const b = box(f.hint); if (await b.count().catch(() => 0)) await fillResilient(b, value(f.kind), { timeout: 3000 }); }
+          await fillResilient(field, "not-an-email", { timeout: 3000 });
+        }
+        const btn = container.getByRole("button", { name: new RegExp(`^\\s*${(t.submit ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i") }).first().or(page.getByRole("button", { name: t.submit ?? "" }).first()).first();
+        const bh = await btn.elementHandle().catch(() => null), was = page.url();
+        await btn.click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(1500);
+        const msg = await message(), invalid = await anyInvalid(), success = /thank|success|subscribed|sent|saved|welcome/i.test(msg) && !/fail|error|invalid|required/i.test(msg);
+        const refused = invalid || /required|valid|enter|please|missing|empty/i.test(msg);
+        const ok = !success && (refused || page.url() === was);
+        await record(c, ok, [`${invalid ? "the browser marked a field invalid" : "no field marked invalid"}${msg ? `; message "${msg.slice(0, 120)}"` : ""}${page.url() !== was ? `; now on ${new URL(page.url()).pathname}` : ""}`], success ? `it was accepted ("${msg.slice(0, 100)}")` : `it went on without asking for the fields (now on ${new URL(page.url()).pathname})`, bh);
+      } else if (c.type === "profile_shows_account") {
+        await open(c.page);
+        const shown = norm(`${await page.locator("body").innerText().catch(() => "")} ${(await page.locator("input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])).join(" ")}`).toLowerCase();
+        const missing = [x.account?.name && !shown.includes(x.account.name.toLowerCase()) && `the name "${x.account.name}"`, x.account?.email && !shown.includes(x.account.email.toLowerCase()) && `the email ${x.account.email}`].filter(Boolean) as string[];
+        if (!x.account?.email) await record(c, "skipped", ["the run did not sign up or log in with a known account"]);
+        else await record(c, !missing.length, [missing.length ? `not shown: ${missing.join(", ")}` : "the name and email are shown"], `not shown: ${missing.join(", ")}`, await page.$("main, form, body"));
+      } else if (c.type === "profile_saves") {
+        await open(c.page);
+        const typed: { hint: string; v: string; label: string }[] = [];
+        for (const f of c.target?.fields ?? []) { const b = box(f.hint); if (!(await b.count().catch(() => 0))) continue; const tag = await b.evaluate((e) => e.tagName).catch(() => ""); if (tag === "SELECT") continue; const v = value(f.kind); if ((await fillResilient(b, v, { timeout: 3000 })).ok) typed.push({ hint: f.hint, v, label: f.label }); }
+        const btn = page.getByRole("button", { name: new RegExp(c.target?.submit ?? "save|update", "i") }).filter({ visible: true }).first(), bh = await btn.elementHandle().catch(() => null);
+        await btn.click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(2000);
+        const msg = await message();
+        await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {}); await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(800);
+        const lost: string[] = [];
+        for (const t of typed) { const now = await box(t.hint).inputValue().catch(() => ""); if (now.replace(/\s/g, "") !== t.v.replace(/\s/g, "")) lost.push(`${t.label} ("${now || "empty"}")`); }
+        if (!typed.length) await record(c, "skipped", ["none of the profile's extra fields could be filled"]);
+        else await record(c, !lost.length, [`filled ${typed.map((t) => t.label).join(", ")}${msg ? `; message "${msg.slice(0, 100)}"` : ""}; after a reload: ${lost.length ? `lost ${lost.join(", ")}` : "all kept"}`], `after saving and reloading, these were lost: ${lost.join(", ")}`, bh);
+      }
+    } catch (e) { results.push({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [`could not be run: ${(e as Error).message.split("\n")[0].slice(0, 140)}`] }); }
+  }
+  return { results, findings };
+}
+
+/** Writes site-map.md / .json and test-cases.md / .json next to the run's report (when the run did a walk-through). */
+export function writeSurveyFiles(dir: string, s: import("./graph.ts").ExploreGraph["survey"]) {
+  if (!s) return [];
+  fs.mkdirSync(dir, { recursive: true });
+  const written: string[] = [];
+  if (s.siteMap) { fs.writeFileSync(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); fs.writeFileSync(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
+  if (s.cases.length) { fs.writeFileSync(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); fs.writeFileSync(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource)); written.push("test-cases.md", "test-cases.json"); }
+  return written;
+}

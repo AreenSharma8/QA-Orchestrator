@@ -525,7 +525,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           isStopped: () => stopped || Date.now() > inp.deadline - 60_000,
           maxMinutes: Math.max(2, Math.floor((inp.deadline - Date.now()) / 60_000) - 2),
           log: (l) => step(`Explore · ${l}`, /check\(s\) failed/.test(l) ? "fail" : "info"),
-          classifier: knowledge?.classifier,
+          classifier: knowledge?.classifier, survey: true,
           signIn: inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
           data: new TestData(), evidenceDir: path.join(dir, "evidence"),
           onProgress: (pg) => { try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
@@ -536,12 +536,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         fs.writeFileSync(path.join(dir, "report.md"), R.reportMarkdown(report));
         fs.writeFileSync(path.join(dir, "decisions.jsonl"), R.decisions(g));
         fs.writeFileSync(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
+        const { writeSurveyFiles } = await import("./explore/survey.ts");
+        if (writeSurveyFiles(dir, g.survey).length) step(`Explore · walk-through: ${g.survey!.siteMap?.pages.length ?? 0} page(s) in the site map; ${g.survey!.results.filter((r) => r.result === "pass").length} of ${g.survey!.cases.length} test case(s) passed`, g.survey!.results.some((r) => r.result === "fail") ? "warn" : "pass");
         if (K) { try { const r = await L.recordRun(K, g, { workspaceId: inp.workspaceId ?? "", startedAt }); step(`Explore · knowledge: run saved to the database (${r.verified} verified label(s) learnt)`); } catch (e) { step(`Explore · knowledge: could not save the run (${(e as Error).message.slice(0, 120)})`, "warn"); } finally { await K.close().catch(() => {}); } }
         fs.rmSync(path.join(dir, "report.partial.md"), { force: true }); // the full report replaces it
         for (const f of g.findings ?? []) {
           const shot = f.screenshot ? path.relative(inp.outDir, f.screenshot).split(path.sep).join("/") : undefined;
           const title = f.playbook === "site" && f.check === "login_gate" ? `Opens without signing in: ${f.elementName}`
             : f.playbook === "journey" ? `Journey · ${(f.description ?? f.check).slice(0, 70)}: ${(f.actual ?? "").slice(0, 70)}`
+            : f.playbook === "test_case" ? `Test case ${(f.description ?? f.check).slice(0, 80)}: ${(f.actual ?? "").slice(0, 70)}`
+            : f.playbook === "survey" ? `Sign-up · ${(f.description ?? f.check).slice(0, 60)}: ${(f.actual ?? "").slice(0, 80)}`
             : `Explore: ${f.playbook}/${f.check} failed on "${(f.elementName ?? "").slice(0, 60)}"`;
           await defect(f.kind === "fail"
             ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}) }

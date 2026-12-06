@@ -5,6 +5,7 @@ import { clock, fmtMs } from "@/lib/format";
 import { shortUrl, statusClass, type Live } from "./live";
 import { GridPreview, GridView } from "./grid-view";
 import { useResource } from "./states";
+import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
 import type { GridSettings } from "@/lib/api";
 
 const STAGES = ["Intake", "Plan", "Act", "Verify", "Report"] as const;
@@ -66,6 +67,7 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
   const gridSettings = useResource<GridSettings>(session ? null : "/settings/grid");
   const img = running && live.frame ? `data:image/jpeg;base64,${live.frame}` : run?.final ? `/api/sessions/${session!.id}/files/final.png` : live.frame ? `data:image/jpeg;base64,${live.frame}` : undefined;
   const showRun = !!session && (running || !!run);
+  const { ready: pdfReady, markDownloaded: markPdf } = usePdfReady(session?.id, !!run && !running);
   return (
     <section className="flex min-h-0 flex-1 flex-col border-r border-line">
       <div className="pane-title"><span className="flex items-center gap-2"><span className="step">2</span>Live browser</span>
@@ -105,7 +107,9 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
             <div className="absolute bottom-3 left-3 right-3 flex items-center gap-3 rounded-md bg-ink/90 px-3 py-2 text-xs text-fg">
               <span className={`badge ${run.outcome === "completed" ? "bg-emerald-50 text-emerald-700" : "bg-crimson/80 text-white"}`}>{run.outcome.replace("_", " ")}</span>
               <span>{run.pages.length} pages · {run.requests} requests · {run.defects} defects · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
-              <a className="ml-auto text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/report.pdf`}>Full report (PDF)</a>
+              <a className="relative ml-auto pr-1 text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/report.pdf`} onClick={markPdf} title={pdfReady ? "The report is ready to download" : undefined}>
+                Full report (PDF){pdfReady && <span className={PDF_DOT} role="status" aria-label="The report is ready to download" />}
+              </a>
               {run.har && <a className="text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/har`}>Download HAR</a>}
             </div>
           )}

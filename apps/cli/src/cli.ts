@@ -219,7 +219,7 @@ async function main() {
     // --replay <run folder>: the same actions as that run, in order, with its seed and playbooks.
     const replayOf = f.replay ? JSON.parse(fs.readFileSync(path.join(String(f.replay), "graph.json"), "utf8")) as import("@qa/runner/explore/graph.ts").ExploreGraph : undefined;
     const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? (f.url ? String(f.url) : replayOf?.startUrl ?? "");
-    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>] [--sign-in signup|account --login-email e --login-password-env VAR]");
+    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>] [--sign-in signup|account --login-email e --login-password-env VAR] [--survey]");
     const orders = String(f.orders ?? "off");
     // --sign-in signup: the run makes its own test account and logs in with it; --sign-in account: a test account,
     // --login-email <email> --login-password-env <VAR> (the password is read from that environment variable, never typed here).
@@ -270,7 +270,7 @@ async function main() {
       process.on("SIGINT", () => { if (stopRequested) process.exit(130); stopRequested = true; console.log("\nstopping: finishing the current step, then writing the reports (Ctrl+C again to quit now)"); });
       const partial = (pg: import("@qa/runner/explore/graph.ts").ExploreGraph) => { const rp = R.buildReport(pg); fs.writeFileSync(path.join(outDir, "report.partial.json"), JSON.stringify(rp, null, 2)); fs.writeFileSync(path.join(outDir, "report.partial.md"), R.reportMarkdown(rp)); };
       const g = await exploreGraph(page, url, { isStopped: () => stopRequested, onProgress: partial, maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), classifier,
-        playbooks, data, evidenceDir: path.join(outDir, "evidence"), orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf, signIn,
+        playbooks, data, evidenceDir: path.join(outDir, "evidence"), survey: !!f.survey, orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf, signIn,
         ...(replayOf ? { maxSteps: num("max-steps") ?? replayOf.edges.length + 1 } : {}) });
       fs.writeFileSync(path.join(outDir, "graph.json"), JSON.stringify(g, null, 2));
       fs.writeFileSync(path.join(outDir, "graph.md"), toMarkdown(g));
@@ -278,6 +278,7 @@ async function main() {
       fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
       fs.writeFileSync(path.join(outDir, "report.md"), R.reportMarkdown(report));
       fs.writeFileSync(path.join(outDir, "decisions.jsonl"), R.decisions(g));
+      const surveyFiles = (await import("@qa/runner/explore/survey.ts")).writeSurveyFiles(outDir, g.survey);
       for (const f of ["report.partial.json", "report.partial.md"]) fs.rmSync(path.join(outDir, f), { force: true }); // the full report replaces it
       const c = coverage(g);
       console.log(`\n${g.states.length} state(s), ${g.edges.length} action(s), coverage ${c.percent}% (${c.acted}/${c.controls - c.blocked}; ${c.blocked} blocked, ${c.needsData} need form data, ${c.skipped} skipped); stopped: ${g.stoppedBecause}`);
@@ -292,7 +293,8 @@ async function main() {
         console.log(`knowledge: run ${r.runId} saved; learnt ${r.verified} verified label(s), ${r.unverified} unverified (not reused)${r.keptHuman ? `; ${r.keptHuman} label(s) set by people kept` : ""}`);
         await K.close();
       }
-      console.log(`written: ${["report.md", "report.json", "decisions.jsonl", "graph.json", "graph.md"].map((x) => path.relative(process.cwd(), path.join(outDir, x))).join(", ")}`);
+      if (g.survey) console.log(`walk-through: ${g.survey.siteMap?.pages.length ?? 0} page(s) in the site map; test cases: ${g.survey.results.filter((r) => r.result === "pass").length} pass, ${g.survey.results.filter((r) => r.result === "fail").length} fail of ${g.survey.cases.length} (${g.survey.caseSource})`);
+      console.log(`written: ${["report.md", "report.json", "decisions.jsonl", "graph.json", "graph.md", ...surveyFiles].map((x) => path.relative(process.cwd(), path.join(outDir, x))).join(", ")}`);
     } finally { await browser.close(); }
   } else if (cmd === "knowledge") {
     // The knowledge store: what explore runs learnt per site, people's corrections, and the dataset export.

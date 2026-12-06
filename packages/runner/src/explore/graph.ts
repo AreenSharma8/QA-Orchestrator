@@ -101,6 +101,8 @@ export interface ExploreGraph {
   logout?: { step?: number; note: string };
   /** The site profile used (playbooks/sites/<host>.yaml), its login-gate checks and its journey, step by step. */
   site?: { file: string; loginGate: JourneyResult[]; journey: JourneyResult[] };
+  /** The walk-through (survey.ts): the sign-up watched in the network and console, the site map, the test cases and their results. */
+  survey?: { siteMap?: import("./survey.ts").SiteMap; signUp: JourneyResult[]; cases: import("./survey.ts").TestCase[]; caseSource: string; results: JourneyResult[] };
   /** Signing in before exploring: how (a new account made by the run, or a test account), as whom, and whether it worked. */
   signIn?: { mode: "signup" | "account"; email: string; ok: boolean; note: string; steps: string[] };
   /** Step 6: when this run replayed an earlier one, step by step what matched. */

@@ -12,7 +12,8 @@ import { enumerate, locate, type Enumeration, type Interactable } from "./enumer
 import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, StateNode } from "./graph.ts";
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
-import { checkLoginGate, loadSiteProfile, runJourney, type JourneyResult, type SiteProfile } from "./journey.ts";
+import { checkLoginGate, loadSiteProfile, runJourney, SITE_DIR, type JourneyResult, type SiteProfile } from "./journey.ts";
+import { checkSignUp, generateCases, loadCases, runCases, startTrace, surveySite } from "./survey.ts";
 import { TestData, kindOf } from "./data.ts";
 import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, loadPlaybooks, suggestPlaybooks, textPatterns, type AssertionResult, type Counter, type Playbook } from "./playbook.ts";
 
@@ -80,6 +81,11 @@ export interface ExploreOptions {
   site?: SiteProfile | false;
   /** At most this many states of one page (filters, slides, opened panels) are explored as separate states (default 3). */
   maxVariantsPerPage?: number;
+  /**
+   * The walk-through before testing (survey.ts): sign-up watched in the network and console, every page opened and its
+   * contents recorded (the site map), test cases written from it, then run. Off unless set; a site profile can turn it off.
+   */
+  survey?: boolean;
   /** Called with the run so far after every action and journey step (to write a partial report that survives a stop). */
   onProgress?: (g: ExploreGraph) => void;
   /** Step 6. Replay an earlier run: the same actions on the same elements, in order (use the same data seed). */
@@ -472,11 +478,14 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
 
   let journey: JourneyResult[] = [];
+  let surveyOut: ExploreGraph["survey"];
   /** The run so far, as a graph marked "running": for the partial report written after every step. */
   const progress = () => { if (!o.onProgress) return; try { o.onProgress({ start: [...states.keys()][0] ?? "", startUrl, states: [...states.values()], edges, stoppedBecause: "running", budget, steps: step, ms: Date.now() - t0, log, findings: [...findings],
-    ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}) }); } catch { /* a progress write must never stop the run */ } };
+    ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}) }); } catch { /* a progress write must never stop the run */ } };
 
   // ---- signing in before exploring ----
+  const doSurvey = !!o.survey && !o.replay && site?.survey !== false;
+  let signUpChecks: JourneyResult[] = [];
   let signIn: ExploreGraph["signIn"];
   let journeyAccount: { name?: string; email?: string } | undefined;
   if (o.signIn && !o.replay) {
@@ -519,7 +528,11 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         // Sign-up page: from here, or through the sign-in page's "create account" link.
         let s = find(["signup_submit"]);
         if (!s) { const l = find(["signup_link"]); if (!l) await toLoginForm(); const l2 = find(["signup_link"]); if (l2 && (await go(l2, "opened the sign-up page"))) s = find(["signup_submit"]); }
-        if (s) { await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`); } else note("no sign-up form was found");
+        if (s) {
+          const tr = doSurvey ? startTrace(page) : undefined;
+          await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
+          if (tr) { await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); const c = checkSignUp(tr.stop(), acct, page.url()); signUpChecks = c.results; findings.push(...c.findings); for (const r of c.results) say(`sign-up (network and console) · ${r.name}: ${r.result} (${r.details.join("; ").slice(0, 160)})`); }
+        } else note("no sign-up form was found");
       };
       const logIn = async () => { if (await toLoginForm()) await submit(find(["login_submit"])!, "logged in with the test account"); else note("no sign-in form was found"); };
       if (o.signIn.mode === "signup" || given?.signup === "first") await signUp();
@@ -543,13 +556,32 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
   if (signIn?.ok) await reanchor();
 
-  // ---- the site's journey (after signing in, before exploring the rest) ----
+  // ---- the walk-through: the site map, then test cases written from it, then run (before the journey) ----
   let journeyNode: StateNode | undefined;
+  /** A page opened by the walk-through or the journey: a state of the graph, with its controls. */
+  const recordPage = async (why: string) => { try { const ea = await eagerOf(); const q = await capture(false); const r = await register(q.e, q.fp, 1, undefined, ea.id); journeyNode = r.node; if (r.isNew) say(`graph: ${new URL(r.node.url).pathname} (${r.node.elements.length} control(s)) — ${why}`); } catch { /* the graph must never stop the run */ } };
+  if (doSurvey && (!site?.requireSignIn?.length || signIn?.ok)) {
+    const origin = new URL(startUrl).origin, host = new URL(startUrl).hostname;
+    say("walk-through: opening every page once and recording what is on it");
+    const siteMap = await surveySite(page, { origin, paths: site?.requireSignIn, say, deadline: t0 + budget.maxMs, onPage: recordPage });
+    const reviewed = loadCases(host, SITE_DIR);
+    const cases = reviewed ?? generateCases(siteMap);
+    say(`test cases: ${cases.length} ${reviewed ? `from ${host}.cases.json (reviewed)` : "written from the site map"}`);
+    surveyOut = { siteMap, signUp: signUpChecks, cases, caseSource: reviewed ? `${host}.cases.json (reviewed)` : "generated from the site map", results: [] };
+    const so = surveyOut;
+    const r = await runCases(page, cases, { origin, data, account: journeyAccount, evidenceDir: o.evidenceDir, say, deadline: t0 + budget.maxMs, isStopped: o.isStopped, onStep: (res) => { so.results = res; progress(); } });
+    so.results = r.results; findings.push(...r.findings);
+    here = "";
+    if (signIn?.ok) await reanchor();
+  } else if (signUpChecks.length) surveyOut = { signUp: signUpChecks, cases: [], caseSource: "", results: [] };
+  if (o.survey && !doSurvey) say("walk-through: off for this site (survey: false in its profile)");
+
+  // ---- the site's journey (after signing in, before exploring the rest) ----
   if (site?.journey.length) {
     say(`journey: ${site.journey.length} step(s) from ${path.basename(site.file)}`);
     const j = await runJourney(site, { page, origin: new URL(startUrl).origin, data, evidenceDir: o.evidenceDir, say, deadline: t0 + budget.maxMs, orders, siteScripts: () => siteScripts, siteJson: () => siteJson, state: {}, allowPopups: (on) => { keepPopups = on; }, signedIn: signIn ? signIn.ok : undefined, account: journeyAccount,
       // Every page the journey opens is a state of the graph (its controls listed); the controls it used are marked.
-      onPage: async (why) => { try { const ea = await eagerOf(); const q = await capture(false); const r = await register(q.e, q.fp, 1, undefined, ea.id); journeyNode = r.node; if (r.isNew) say(`graph: ${new URL(r.node.url).pathname} (${r.node.elements.length} control(s)) — ${why}`); } catch { /* the graph must never stop the journey */ } },
+      onPage: recordPage,
       onUse: (name, why) => { const n = journeyNode; if (!n) return; const k = name.toLowerCase(); const rec = n.elements.find((e) => e.name.toLowerCase() === k) ?? n.elements.find((e) => k.length > 3 && e.name.toLowerCase().includes(k)); if (rec && (rec.status === "untried" || rec.status === "skipped")) { rec.status = "acted"; rec.reason = `used by the journey (${why})`; } },
       isStopped: o.isStopped, onStep: (results) => { journey = results; progress(); } });
     journey = j.results; findings.push(...j.findings);
@@ -647,5 +679,5 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
     playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
     ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
-    ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
+    ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
 }

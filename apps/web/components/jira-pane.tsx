@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type TestSession } from "@/lib/api";
 import { shortUrl, type Live } from "./live";
+import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
 
 export interface Draft {
   id: string; session_id: string; defect_id: string; summary: string; description: string; priority: string; labels: string[];
@@ -28,7 +29,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   /** One PDF with every defect, the security findings and the UI review; pending edits are saved first. */
   async function downloadRunPdf() {
     if (!session) return; setBusy(true); setMsg("");
-    try { if (dirty) await save(); window.location.href = `/api/sessions/${session.id}/report.pdf`; setTimeout(() => load(), 6000); }
+    try { if (dirty) await save(); markDownloaded(); window.location.href = `/api/sessions/${session.id}/report.pdf`; setTimeout(() => load(), 6000); }
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
   async function analyse() {
@@ -37,6 +38,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
   const done = !!session && FINAL.includes(session.state);
+  const { ready: pdfReady, markDownloaded } = usePdfReady(session?.id, done);
   const load = useCallback(async () => {
     if (!session || !done) { setDrafts([]); return; }
     let d = await api<Draft[]>(`/sessions/${session.id}/drafts`).catch(() => []);
@@ -113,7 +115,10 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
           <div className="flex gap-2">
             {cur && cur.status !== "exported" && <button className="btn-ghost" disabled={busy} title="Rewrite sections 7-8 with the AI model" onClick={analyse}>Analyse with AI</button>}
             {dirty && <button className="btn-ghost" disabled={busy} onClick={() => save().then(() => setMsg("Saved")).catch((e) => setMsg(e.message))}>Save draft</button>}
-            <button className="btn-primary flex-1" disabled={busy || !session} onClick={downloadRunPdf}>{busy ? "Working…" : "Download full report (PDF)"}</button>
+            <button className="btn-primary relative flex-1" disabled={busy || !session} onClick={downloadRunPdf} title={pdfReady ? "The report is ready to download" : undefined}>
+              {busy ? "Working…" : "Download full report (PDF)"}
+              {pdfReady && <span className={PDF_DOT} role="status" aria-label="The report is ready to download" />}
+            </button>
           </div>
           <div className="flex items-center gap-2 text-[11px]">
             {cur && <button className="text-muted underline hover:text-fg" disabled={busy} onClick={downloadPdf}>Only this defect (PDF)</button>}

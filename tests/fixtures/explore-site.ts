@@ -54,6 +54,8 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
   const orders: { id: number; item: string; status: string; payment: boolean; paymentMethod: string; date: number }[] = [];
   // The gated shop (/gate/*): users who signed up, and signed-in sessions (cookie "gs").
   const users = new Map<string, string>(), sessions = new Set<string>();
+  // The journey shop's profile: the name given at sign-up, the session's account, and the extra details saved later.
+  const names = new Map<string, string>(), sessUser = new Map<string, string>(), profiles = new Map<string, { phone?: string; address?: string }>();
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url!, "http://x");
     hits.set(u.pathname, (hits.get(u.pathname) ?? 0) + 1);
@@ -65,8 +67,8 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
       const b = body ? JSON.parse(body) as Record<string, string> : {};
       const header = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/home">Home</a><a href="/gate/collection">Collection</a><a href="/gate/cart">Cart (0)</a>${signedIn ? `<a href="/gate/logout">Log out</a>` : `<a href="/gate/login">Login</a>`}</header>`;
       switch (u.pathname) {
-        case "/gate/api/signup": if (!b.email || !b.password || !b.name) return json({ error: "All fields are required" }, 400); if (users.has(b.email)) return json({ error: "Email already registered" }, 409); users.set(b.email, b.password); hits.set("SIGNED UP", (hits.get("SIGNED UP") ?? 0) + 1); return json({ ok: true });
-        case "/gate/api/login": { if (users.get(b.email) !== b.password) return json({ error: "Invalid email or password" }, 401); const id = Math.random().toString(36).slice(2); sessions.add(id); return json({ ok: true }, 200, { "set-cookie": `gs=${id}; Path=/; HttpOnly` }); }
+        case "/gate/api/signup": if (!b.email || !b.password || !b.name) return json({ error: "All fields are required" }, 400); if (users.has(b.email)) return json({ error: "Email already registered" }, 409); users.set(b.email, b.password); names.set(b.email, b.name); hits.set("SIGNED UP", (hits.get("SIGNED UP") ?? 0) + 1); return json({ ok: true });
+        case "/gate/api/login": { if (users.get(b.email) !== b.password) return json({ error: "Invalid email or password" }, 401); const id = Math.random().toString(36).slice(2); sessions.add(id); sessUser.set(id, b.email); return json({ ok: true }, 200, { "set-cookie": `gs=${id}; Path=/; HttpOnly` }); }
         case "/gate/logout": if (sid) sessions.delete(sid); hits.set("GATE LOGGED OUT", 1); return html("", 302, { location: "/gate/login", "set-cookie": "gs=; Path=/; Max-Age=0" });
         case "/gate/login": return html(`<!doctype html><title>Kana</title>${header}<main>
           <div id="toast" style="position:fixed;top:10px;right:10px"></div>
@@ -82,6 +84,7 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
         case "/gate/api/order": { const o = { id: orders.length + 1, item: b.item, status: "Order Placed", payment: false, paymentMethod: b.method, date: Date.now() }; orders.push(o); return json({ success: true, order: o }); }
         case "/gate/api/verify": { const o = orders.find((x) => x.id === Number(b.id)); if (o && !settings.verifyBroken) o.payment = true; return json({ success: !!o && !settings.verifyBroken }); }
         case "/gate/api/orders": return json({ success: true, orders });
+        case "/gate/api/profile": { const em = sid ? sessUser.get(sid) : undefined; if (!em) return json({ error: "Sign in" }, 401); profiles.set(em, { phone: b.phone, address: b.address }); return json({ success: true, message: "Profile saved" }); }
         // A page that forgot to require signing in (the login gate must report it).
         case "/gate/open": return html(`<!doctype html><title>Kana</title>${header}<h1>Shipping information</h1><p>We ship across India.</p>`);
         default:
@@ -89,12 +92,18 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
           // The journey shop (/gate/k/*): sections, filters, sorting, sizes, a bag kept in localStorage, a footer.
           if (u.pathname.startsWith("/gate/k/")) {
             const P = [{ n: "Men Cotton Shirt", c: "Men", p: 799 }, { n: "Women Silk Saree", c: "Women", p: 2499 }, { n: "Kids Party Frock", c: "Kids", p: 599 }, { n: "Women Printed Kurti", c: "Women", p: 1299 }];
-            const kh = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/k/home">Home</a><a href="/gate/k/collection">Collection</a><a href="/gate/k/cart" id="bag">Bag <span id="badge">0</span></a></header>
+            const kh = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/k/home">Home</a><a href="/gate/k/collection">Collection</a><a href="/gate/k/cart" id="bag">Bag <span id="badge">0</span></a><a href="/gate/k/profile">Profile</a></header>
               <script>addEventListener('DOMContentLoaded',()=>{badge.textContent=JSON.parse(localStorage.bag||'[]').length})</script>`;
-            const card = (i: number) => `<a href="/gate/k/product/${i}" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc">${P[i].n} ₹${P[i].p}</a>`;
+            const card = (i: number) => `<a href="/gate/k/product/${i}" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="${P[i].n}" width="1" height="1">${P[i].n} ₹${P[i].p}</a>`;
             const foot = `<footer style="padding:10px"><a href="/gate/k/collection">Collection</a> <a href="/gate/k/missing">Shipping Information</a> <a href="tel:+916357281811">+91 6357281811</a> <a href="mailto:kanabykavya@gmail.com">kanabykavya@gmail.com</a></footer>`;
             const k = u.pathname.slice("/gate/k".length);
-            if (k === "/home") return html(`<!doctype html><title>Kana</title>${kh}<h1>Welcome</h1><section><h2>Latest Collection</h2>${card(0)}${card(1)}${card(2)}</section><section><h2>Best Seller</h2>${card(3)}${card(1)}</section>${foot}`);
+            if (k === "/home") return html(`<!doctype html><title>Kana</title>${kh}<h1>Welcome</h1><section><h2>Latest Collection</h2>${card(0)}${card(1)}${card(2)}</section><section><h2>Best Seller</h2>${card(3)}${card(1)}</section>
+              <section><h2>Newsletter</h2><form onsubmit="event.preventDefault();nl.textContent='Thank you for subscribing'"><input type="email" name="newsletter" placeholder="Your email" required><button>Subscribe</button></form><p id="nl" role="status"></p></section>${foot}`);
+            if (k === "/profile") { const em = sid ? sessUser.get(sid) ?? "" : "", pr = profiles.get(em) ?? {}; return html(`<!doctype html><title>Kana</title>${kh}<h1>My Profile</h1>
+              <form onsubmit="event.preventDefault();fetch('/gate/api/profile',{method:'POST',body:JSON.stringify({phone:ph.value,address:ad.value})}).then(r=>r.json()).then(j=>msg.textContent=j.message||j.error)">
+              <label>Full name <input name="name" value="${names.get(em) ?? ""}"></label> <label>Email <input type="email" name="email" value="${em}" readonly></label>
+              <label>Mobile number <input type="tel" name="phone" id="ph" value="${pr.phone ?? ""}"></label> <label>Address <input name="address" id="ad" value="${pr.address ?? ""}"></label>
+              <button>Save changes</button></form><p id="msg" role="status"></p>${foot}`); }
             if (k === "/collection") return html(`<!doctype html><title>Kana</title>${kh}<h1>All collections</h1>
               <div><label><input type="checkbox" value="Men"> Men</label> <label><input type="checkbox" value="Women"> Women</label> <label><input type="checkbox" value="Kids"> Kids</label></div>
               <select id="sort"><option>Relevant</option><option>Price: Low to High</option><option>Price: High to Low</option></select><div id="list"></div>

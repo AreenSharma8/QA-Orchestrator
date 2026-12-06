@@ -24,6 +24,7 @@ export interface Report {
   graph: { mermaid: string };
   replay?: ExploreGraph["replay"];
   site?: ExploreGraph["site"];
+  survey?: { signUp: import("./journey.ts").JourneyResult[]; caseSource: string; cases: number; results: import("./journey.ts").JourneyResult[]; pages: { path: string; kind: string; sentTo?: string; cards: number; forms: number; links: number }[]; profile?: { path: string; fields: string[]; beyondSignUp: string[] }; checkout?: { path: string; fields: string[]; payments: string[] } };
 }
 
 const failedOf = (e: Edge) => (e.assertions ?? []).filter((a) => !a.pass);
@@ -58,6 +59,7 @@ export function buildReport(g: ExploreGraph): Report {
     run: { startUrl: g.startUrl, ms: g.ms, stoppedBecause: g.stoppedBecause, steps: g.steps, playbooks: g.playbooks, data: g.data, logout: g.logout, signIn: g.signIn },
     summary: { pages: pages.length, elements: total, failedChecks: findings.filter((f) => f.kind === "fail").length, absent: findings.filter((f) => f.kind === "absent").length, coverage: coverage(g) },
     ai: g.ai, labels: g.labels, findings, capabilities: g.capabilities ?? [], pages, graph: { mermaid: toMermaid(g) }, ...(g.replay ? { replay: g.replay } : {}), ...(g.site ? { site: g.site } : {}),
+    ...(g.survey ? { survey: { signUp: g.survey.signUp, caseSource: g.survey.caseSource, cases: g.survey.cases.length, results: g.survey.results, pages: (g.survey.siteMap?.pages ?? []).map((p) => ({ path: p.path, kind: p.kind, ...(p.sentTo ? { sentTo: p.sentTo } : {}), cards: p.cardGroups.reduce((n, c) => n + c.count, 0), forms: p.forms.length, links: p.links.length })), ...(g.survey.siteMap?.profile ? { profile: g.survey.siteMap.profile } : {}), ...(g.survey.siteMap?.checkout ? { checkout: g.survey.siteMap.checkout } : {}) } } : {}),
   };
 }
 
@@ -77,6 +79,16 @@ export function reportMarkdown(r: Report): string {
   out.push("## Failed checks", "");
   if (!fails.length) out.push("None.", "");
   else { out.push("| Step | Check | Element | Expected | Actual | Evidence |", "|---|---|---|---|---|---|"); for (const f of fails) out.push(`| ${f.step} | ${f.playbook}/${f.check} | ${esc(f.elementName ?? "")} | ${esc(f.expected ?? "")} | ${esc(f.actual ?? "").slice(0, 200)} | ${f.screenshot ? `[screenshot](evidence/${f.screenshot.split(/[\\/]/).pop()})` : "—"} ${f.url ? `<${f.url}>` : ""} |`); out.push(""); }
+  if (r.survey) {
+    const srow = (j: { name: string; result: string; details: string[]; screenshot?: string }) => `| ${esc(j.name)} | **${j.result}** | ${esc(j.details.join("; ")).slice(0, 400)} | ${j.screenshot ? `[screenshot](evidence/${j.screenshot.split(/[\\/]/).pop()})` : "—"} |`;
+    if (r.survey.signUp.length) { out.push("## Sign-up, with the network and console watched", "", "| Check | Result | What happened | Evidence |", "|---|---|---|---|"); for (const j of r.survey.signUp) out.push(srow(j)); out.push(""); }
+    if (r.survey.pages.length) {
+      out.push("## Walk-through (site map)", "", `Every page opened once and scrolled; the full list of what is on each page is in [site-map.md](site-map.md).${r.survey.profile ? ` Profile (${r.survey.profile.path}) asks for: ${r.survey.profile.fields.join(", ")}${r.survey.profile.beyondSignUp.length ? `; beyond the sign-up: ${r.survey.profile.beyondSignUp.join(", ")}` : ""}.` : ""}${r.survey.checkout ? ` Checkout (${r.survey.checkout.path}) asks for: ${r.survey.checkout.fields.join(", ")}; payment options: ${r.survey.checkout.payments.join(", ") || "none seen"}.` : ""}`, "", "| Page | Kind | Cards | Forms | Links |", "|---|---|---|---|---|");
+      for (const p of r.survey.pages) out.push(`| ${esc(p.path)}${p.sentTo ? ` → ${esc(p.sentTo)}` : ""} | ${p.kind} | ${p.cards} | ${p.forms} | ${p.links} |`);
+      out.push("");
+    }
+    if (r.survey.cases) { const pass = r.survey.results.filter((x) => x.result === "pass").length, fail = r.survey.results.filter((x) => x.result === "fail").length; out.push(`## Test cases (${r.survey.cases}, ${r.survey.caseSource}): ${pass} pass, ${fail} fail`, "", "Steps and expectations for each case are in [test-cases.md](test-cases.md).", "", "| Test case | Result | Details | Evidence |", "|---|---|---|---|"); for (const j of r.survey.results) out.push(srow(j)); out.push(""); }
+  }
   if (r.site) {
     const row = (j: { name: string; result: string; details: string[]; screenshot?: string }) => `| ${esc(j.name)} | **${j.result}** | ${esc(j.details.join("; ")).slice(0, 400)} | ${j.screenshot ? `[screenshot](evidence/${j.screenshot.split(/[\\/]/).pop()})` : "—"} |`;
     if (r.site.loginGate.length) { out.push(`## Login gate (${r.site.file})`, "", "Each page opened while signed out must send the visitor to sign in.", "", "| Page | Result | What happened | Evidence |", "|---|---|---|---|"); for (const j of r.site.loginGate) out.push(row(j)); out.push(""); }
