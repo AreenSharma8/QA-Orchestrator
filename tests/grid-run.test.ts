@@ -5,7 +5,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { GridCell } from "@qa/core/events.ts";
-import { dockerAvailable } from "@qa/runner/executor.ts";
+import { chromium, firefox, webkit } from "playwright";
+import { DockerRunner } from "@qa/runner/isolation/docker.ts";
+
+// The grid needs all three engines; the Docker tier also needs the runner image. Without them the tests say why and
+// skip (CI installs Chromium only and builds no image), like the visual grid tests.
+const engines = await Promise.all([chromium, firefox, webkit].map((b) => b.launch().then((x) => x.close().then(() => true), () => false)));
+const noEngines = engines.every(Boolean) ? false : "Firefox and WebKit are not installed (npx playwright install firefox webkit)";
+const dockerTier = await new DockerRunner().available().catch((e: Error) => ({ ok: false, reason: e.message }));
+const noDocker = noEngines || (dockerTier.ok ? false : `Docker tier not available: ${dockerTier.reason}`);
 
 /**
  * The cross-browser grid of a web run: every browser x screen size at the same time, each in its own sandbox, issues
@@ -35,7 +43,7 @@ async function grid(isolation: "local" | "docker", browsers: string[], viewports
   return { res, outDir, events };
 }
 
-test("grid, local tier: every browser x size, issues attributed to their cell, browser-only errors named", { timeout: 600_000 }, async () => {
+test("grid, local tier: every browser x size, issues attributed to their cell, browser-only errors named", { timeout: 600_000, skip: noEngines }, async () => {
   const { res, outDir, events } = await grid("local", ["chromium", "firefox", "webkit"], ["desktop", "phone"]);
   try {
     assert.equal(res.isolation, "local");
@@ -62,7 +70,7 @@ test("grid, local tier: every browser x size, issues attributed to their cell, b
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
-test("grid, Docker tier: each cell in its own hardened container, run at the same time, removed afterwards", { timeout: 600_000, skip: dockerAvailable() ? false : "Docker is not available" }, async () => {
+test("grid, Docker tier: each cell in its own hardened container, run at the same time, removed afterwards", { timeout: 600_000, skip: noDocker }, async () => {
   const t0 = Date.now();
   const { res, outDir } = await grid("docker", ["chromium", "firefox", "webkit"], ["phone"]);
   try {
