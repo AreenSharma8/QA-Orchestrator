@@ -13,7 +13,12 @@ import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, StateNode } from "./graph.ts";
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
 import { checkLoginGate, loadSiteProfile, runJourney, SITE_DIR, type JourneyResult, type SiteProfile } from "./journey.ts";
-import { checkSignUp, generateCases, loadCases, runCases, startTrace, surveySite } from "./survey.ts";
+import { caseRunner, checkSignUp, loadCases, startTrace, walkthrough, type PreviousPage, type WalkResult } from "./survey.ts";
+import { Manager, type ManagerStats } from "./manager.ts";
+import { verifyFinding, type VerificationLabel } from "./verify.ts";
+import { writeRegressionTests, type RegressionResult } from "./regress.ts";
+import { laneAvailable } from "./lane.ts";
+import { parsePlan, type PlanItem } from "./plan.ts";
 import { TestData, kindOf } from "./data.ts";
 import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, loadPlaybooks, suggestPlaybooks, textPatterns, type AssertionResult, type Counter, type Playbook } from "./playbook.ts";
 
@@ -86,6 +91,25 @@ export interface ExploreOptions {
    * contents recorded (the site map), test cases written from it, then run. Off unless set; a site profile can turn it off.
    */
   survey?: boolean;
+  /**
+   * WICE: a fresh browser context for parallel worker lanes and for verification, created by the caller with the same
+   * scope blocking as the run's own (signed in when given the run's storage state). Without it the run uses one lane.
+   */
+  openContext?: (o: { storageState?: unknown }) => Promise<{ page: Page; close: () => Promise<void> }>;
+  /** Worker lanes (concurrent browsers), default 4 when openContext is given. */
+  workers?: number;
+  /** Pages recorded by earlier runs on this site (the knowledge store): unchanged ones are reused, not inspected again. */
+  previousPages?: PreviousPage[];
+  /** A test plan the user supplied (plan.ts parsePlan): its cases run first; unmatched ones are reported as blocked. */
+  plan?: PlanItem[];
+  /** The walk-through's page limit (default 40). */
+  maxPages?: number;
+  /** Time for verifying findings and writing regression tests, after the main budget (default 180 s). */
+  verifyMs?: number;
+  /** Where regression test files are written (default: next to the evidence folder). */
+  regressionDir?: string;
+  /** The manager's lanes and queue, as they change (the live agent view). */
+  onAgents?: (s: ManagerStats) => void;
   /** Called with the run so far after every action and journey step (to write a partial report that survives a stop). */
   onProgress?: (g: ExploreGraph) => void;
   /** Step 6. Replay an earlier run: the same actions on the same elements, in order (use the same data seed). */
@@ -208,12 +232,29 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   let budgetSpent = false;
   const overBudget = () => { if (o.maxAiUsd === undefined) return undefined; const c = aiCost([...aiLog, ...(classifier?.aiLog ?? [])]); if (c.usd >= o.maxAiUsd) { budgetSpent = true; return `the AI budget of $${o.maxAiUsd} is spent ($${c.usd})`; } return undefined; };
   classifier?.gate(overBudget);
-  const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"], eager?: string): Promise<{ node: StateNode; isNew: boolean }> => {
+  /** Labels a state's controls. A label can only add a block (an icon-only logout), never lift one. */
+  const applyLabels = async (e: Enumeration, fp: Fingerprint, elements: ElementRecord[], noModel = false) => {
+    if (!classifier) return;
+    const labels = await classifier.classify(e.elements, { url: e.url, title: e.title, onSite, signal: o.signal, state: fp.id, noModel }, (x) => keyOf(x, e.url));
+    for (const rec of elements) {
+      const l = labels.get(rec.id); if (!l) continue;
+      Object.assign(rec, { intent: l.intent, confidence: l.confidence, intentSource: l.source, intentReason: l.reason });
+      if (!BLOCKED_INTENTS.has(l.intent) || rec.status === "blocked" || rec.status === "covered" || rec.order) continue;
+      if (l.intent === "logout" && logoutAtEnd) { rec.status = "blocked"; rec.reason = LOGOUT_LATER; continue; }
+      if ((l.intent === "place_order" || l.intent === "payment") && orders !== "off") { rec.order = true; continue; }
+      rec.status = "blocked"; rec.reason = `classified as ${l.intent} (${l.source}: ${l.reason})`;
+    }
+  };
+  // States read by the walk-through's lanes, labelled by rules only: the model labels them when the run first acts there.
+  const labelsLater = new Map<string, { e: Enumeration; fp: Fingerprint }>();
+  const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"], eager?: string, deferLabels = false): Promise<{ node: StateNode; isNew: boolean }> => {
     let known = states.get(fp.id);
     // One more variant of a page that already has enough (a filter ticked, a slide moved): treated as that page.
     if (!known) { const same = [...states.values()].filter((s) => s.normUrl === fp.url); if (same.length >= (o.maxVariantsPerPage ?? 3)) { known = same[0]; say(`state ${fp.id}: another variant of ${new URL(e.url).pathname}, explored as ${known.id} (limit ${o.maxVariantsPerPage ?? 3} per page)`); } }
     if (known) {
       known.visits++;
+      const later = labelsLater.get(known.id);
+      if (later && !deferLabels) { labelsLater.delete(known.id); await applyLabels(later.e, later.fp, known.elements.filter((r) => r.intentSource !== "rule" && r.intentSource !== "human" && r.intentSource !== "verified")); }
       // A shorter way here: the state is that much shallower, and controls held back by the depth limit become available.
       if (depth < known.depth) {
         known.depth = depth; if (parent) known.parent = parent;
@@ -228,18 +269,9 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if ((rec.status === "untried" || rec.reason?.startsWith("deeper than")) && acted.has(key)) { rec.status = "covered"; rec.reason = `acted on in ${acted.get(key)}`; }
       return rec;
     });
-    // Step 3: an intent for every element. A label can only add a block (an icon-only logout), never lift one.
-    if (classifier) {
-      const labels = await classifier.classify(e.elements, { url: e.url, title: e.title, onSite, signal: o.signal, state: fp.id }, (x) => keyOf(x, e.url));
-      for (const rec of elements) {
-        const l = labels.get(rec.id); if (!l) continue;
-        Object.assign(rec, { intent: l.intent, confidence: l.confidence, intentSource: l.source, intentReason: l.reason });
-        if (!BLOCKED_INTENTS.has(l.intent) || rec.status === "blocked" || rec.status === "covered" || rec.order) continue;
-        if (l.intent === "logout" && logoutAtEnd) { rec.status = "blocked"; rec.reason = LOGOUT_LATER; continue; }
-        if ((l.intent === "place_order" || l.intent === "payment") && orders !== "off") { rec.order = true; continue; }
-        rec.status = "blocked"; rec.reason = `classified as ${l.intent} (${l.source}: ${l.reason})`;
-      }
-    }
+    // Step 3: an intent for every element (rules and stored labels only for a walk-through page; the model comes later).
+    await applyLabels(e, fp, elements, deferLabels);
+    if (deferLabels && classifier) labelsLater.set(fp.id, { e, fp });
     // Order: controls that usually stay on the page first (a submit fills its own form), then fields left over, links last.
     const rank = (r: ElementRecord) => (r.href ? 2 : r.field ? 1 : 0);
     elements.sort((a, b) => rank(a) - rank(b));
@@ -523,6 +555,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     };
     const signedIn = () => { const e = cur()?.elements ?? []; return !e.some((x) => x.intent === "field_password" || x.type === "password") && (e.some((x) => ["logout", "account_link"].includes(x.intent ?? "") || /log ?out|sign ?out|my account|profile/i.test(x.name)) || !/log-?in|sign-?in|auth/i.test(page.url())); };
     const toLoginForm = async () => { if (find(["login_submit"])) return true; const l = find(["login_link"]) ?? find(["account_link"]); return l ? (await go(l, "opened the sign-in page")) && !!find(["login_submit"]) : false; };
+    let formFound = false; // a sign-up or sign-in form was really submitted (a site without one is not "signed in")
     try {
       const signUp = async () => {
         // Sign-up page: from here, or through the sign-in page's "create account" link.
@@ -530,20 +563,22 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         if (!s) { const l = find(["signup_link"]); if (!l) await toLoginForm(); const l2 = find(["signup_link"]); if (l2 && (await go(l2, "opened the sign-up page"))) s = find(["signup_submit"]); }
         if (s) {
           const tr = doSurvey ? startTrace(page) : undefined;
-          await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
+          formFound = true; await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
           if (tr) { await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); const c = checkSignUp(tr.stop(), acct, page.url()); signUpChecks = c.results; findings.push(...c.findings); for (const r of c.results) say(`sign-up (network and console) · ${r.name}: ${r.result} (${r.details.join("; ").slice(0, 160)})`); }
         } else note("no sign-up form was found");
       };
-      const logIn = async () => { if (await toLoginForm()) await submit(find(["login_submit"])!, "logged in with the test account"); else note("no sign-in form was found"); };
+      const logIn = async () => { if (await toLoginForm()) { formFound = true; await submit(find(["login_submit"])!, "logged in with the test account"); } else note("no sign-in form was found"); };
       if (o.signIn.mode === "signup" || given?.signup === "first") await signUp();
       if (!signedIn()) await logIn();
       if (!signedIn() && given?.signup === "if_missing") { note("logging in did not work: creating the account, then logging in"); await signUp(); if (!signedIn()) await logIn(); }
       // Confirmed through a page that needs signing in (from the site profile): it must open, not send us to sign in.
-      let ok = signedIn();
+      // Without a form, only a session that is already signed in counts (a log-out or account link on the page).
+      const accountShown = () => (cur()?.elements ?? []).some((x) => ["logout", "account_link"].includes(x.intent ?? "") || /log ?out|sign ?out/i.test(x.name));
+      let ok = (formFound || accountShown()) && signedIn();
       const gated = site?.requireSignIn?.find((p) => !/login|signin/i.test(p));
       if (gated && (await open(new URL(gated, startUrl).toString()))) ok = !/\/(login|signin|sign-in)\b/i.test(new URL(page.url()).pathname) && !(await page.locator("input[type=password]").filter({ visible: true }).count().catch(() => 0));
-      note(ok ? `signed in as ${acct.email}` : "the sign-in did not seem to work (a password field is still on the page)");
-      signIn = { mode: o.signIn.mode, email: acct.email, ok, note: ok ? `signed in as ${acct.email}${o.signIn.mode === "signup" ? " (an account the run created)" : ""}` : "could not sign in; the run explored what is reachable without it", steps };
+      note(ok ? `signed in as ${acct.email}` : !formFound && !accountShown() ? "the site has no sign-up or sign-in form: the run tests it signed out" : "the sign-in did not seem to work (a password field is still on the page)");
+      signIn = { mode: o.signIn.mode, email: acct.email, ok, note: ok ? `signed in as ${acct.email}${o.signIn.mode === "signup" ? " (an account the run created)" : ""}` : !formFound && !accountShown() ? "no sign-up or sign-in form on this site: tested signed out" : "could not sign in; the run explored what is reachable without it", steps };
     } catch (e) { signIn = { mode: o.signIn.mode, email: acct.email, ok: false, note: `sign-in failed: ${(e as Error).message.slice(0, 160)}`, steps }; }
   }
 
@@ -558,19 +593,45 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
 
   // ---- the walk-through: the site map, then test cases written from it, then run (before the journey) ----
   let journeyNode: StateNode | undefined;
-  /** A page opened by the walk-through or the journey: a state of the graph, with its controls. */
-  const recordPage = async (why: string) => { try { const ea = await eagerOf(); const q = await capture(false); const r = await register(q.e, q.fp, 1, undefined, ea.id); journeyNode = r.node; if (r.isNew) say(`graph: ${new URL(r.node.url).pathname} (${r.node.elements.length} control(s)) — ${why}`); } catch { /* the graph must never stop the run */ } };
+  /** A page opened by the walk-through or the journey (on any lane): a state of the graph, with its controls. */
+  const recordPage = async (why: string, on: Page = page) => {
+    try {
+      let r: { node: StateNode; isNew: boolean };
+      if (on === page) { const ea = await eagerOf(); const q = await capture(false); r = await register(q.e, q.fp, 1, undefined, ea.id, why.startsWith("the walk-through")); journeyNode = r.node; }
+      else { const e = await enumerate(on, { expand: false, scroll: false }); r = await register(e, fingerprint(e), 1, undefined, undefined, true); }
+      if (r.isNew) say(`graph: ${new URL(r.node.url).pathname} (${r.node.elements.length} control(s)) — ${why}`);
+    } catch { /* the graph must never stop the run */ }
+  };
+  // Worker lanes: fresh contexts from the caller (same scope blocking), signed in with the run's own state.
+  let laneState: unknown;
+  const stateNow = async () => (laneState ??= await page.context().storageState().catch(() => undefined));
+  const lanes = o.openContext ? Math.max(1, o.workers ?? 4) : 1;
+  const openLane = o.openContext ? async () => o.openContext!({ storageState: await stateNow() }) : undefined;
+  let walk: WalkResult | undefined, managerStats: ManagerStats | undefined;
   if (doSurvey && (!site?.requireSignIn?.length || signIn?.ok)) {
     const origin = new URL(startUrl).origin, host = new URL(startUrl).hostname;
-    say("walk-through: opening every page once and recording what is on it");
-    const siteMap = await surveySite(page, { origin, paths: site?.requireSignIn, say, deadline: t0 + budget.maxMs, onPage: recordPage });
+    const tw = Date.now(), deadline = t0 + budget.maxMs * (site?.journey.length ? 0.55 : 0.85);
+    say(`walk-through: ${lanes} lane(s); pages from the site profile, the sitemap and the links found, each inspected once; tests start as each page is read`);
+    // A reviewed list of cases for this site (playbooks/sites/<host>.cases.json) is run as a supplied test plan.
     const reviewed = loadCases(host, SITE_DIR);
-    const cases = reviewed ?? generateCases(siteMap);
-    say(`test cases: ${cases.length} ${reviewed ? `from ${host}.cases.json (reviewed)` : "written from the site map"}`);
-    surveyOut = { siteMap, signUp: signUpChecks, cases, caseSource: reviewed ? `${host}.cases.json (reviewed)` : "generated from the site map", results: [] };
+    // A plan file kept with the site profile (playbooks/sites/<host>.plan.csv|json|yaml|md|txt) is followed by every run.
+    const planFile = ["csv", "json", "yaml", "yml", "md", "txt"].map((e) => path.join(SITE_DIR, `${host.replace(/^www\./, "")}.plan.${e}`)).find((f2) => fs.existsSync(f2));
+    const sitePlan = planFile ? parsePlan(planFile) : [];
+    if (planFile) say(`test plan: ${sitePlan.length} item(s) from ${path.basename(planFile)}`);
+    const plan = [...(o.plan ?? []), ...sitePlan, ...(reviewed ?? []).map((c) => ({ title: c.title, page: c.page, steps: c.steps, expected: c.expected, type: c.type, target: c.target, priority: c.priority }))];
+    const runner = caseRunner({ origin, data, account: journeyAccount, evidenceDir: o.evidenceDir, say, deadline, isStopped: o.isStopped, onStep: (res) => { if (surveyOut) surveyOut.results = res; progress(); } });
+    surveyOut = { signUp: signUpChecks, cases: [], caseSource: reviewed ? `generated from the site map, plus ${host}.cases.json (reviewed)` : o.plan?.length ? "generated from the site map, plus the supplied test plan" : "generated from the site map", results: [] };
     const so = surveyOut;
-    const r = await runCases(page, cases, { origin, data, account: journeyAccount, evidenceDir: o.evidenceDir, say, deadline: t0 + budget.maxMs, isStopped: o.isStopped, onStep: (res) => { so.results = res; progress(); } });
-    so.results = r.results; findings.push(...r.findings);
+    const mgr = new Manager({ main: page, lanes, deadline, openLane, say, isStopped: o.isStopped, maxTasks: 2000, onChange: (s) => { managerStats = s; o.onAgents?.(s); } });
+    try {
+      walk = await walkthrough({ origin, paths: site?.requireSignIn, maxPages: o.maxPages, say, deadline, manager: mgr, runner, signedIn: !!signIn?.ok, plan, laneAvailable: laneAvailable(),
+        previous: o.previousPages ? new Map(o.previousPages.map((x) => [x.path, x])) : undefined, evidenceDir: o.evidenceDir, onPage: recordPage,
+        onMap: (m, cases) => { so.siteMap = m; so.cases = cases; progress(); } });
+    } finally { await mgr.close(); }
+    so.siteMap = walk.map; so.cases = walk.cases; so.results = walk.results; so.blocked = walk.blocked; so.pagesToSave = walk.pagesToSave;
+    so.agents = { ...mgr.stats(), laneCount: lanes, ms: Date.now() - tw };
+    findings.push(...walk.findings);
+    say(`walk-through done in ${Math.round((Date.now() - tw) / 1000)} s: ${walk.map.pages.length} page(s), ${walk.cases.length} test case(s), ${walk.results.filter((x) => x.result === "pass").length} pass, ${walk.results.filter((x) => x.result === "fail").length} fail${walk.blocked.length ? `, ${walk.blocked.length} plan item(s) blocked` : ""}`);
     here = "";
     if (signIn?.ok) await reanchor();
   } else if (signUpChecks.length) surveyOut = { signUp: signUpChecks, cases: [], caseSource: "", results: [] };
@@ -628,6 +689,59 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     }
   }
 
+  // ---- WICE: independent verification of every finding, then regression tests for the confirmed ones ----
+  // Before logging out: both re-use the run's signed-in session in fresh browser contexts.
+  let verification: ExploreGraph["verification"], regression: RegressionResult[] = [];
+  if (findings.length && !recorded) {
+    const tv = Date.now(), vDeadline = Date.now() + (o.verifyMs ?? 180_000);
+    const elementOf = (f: Finding) => (f.state ? states.get(f.state)?.elements.find((e) => e.id === f.element) : undefined);
+    for (const f of findings) {
+      if (f.oracle) continue; // test cases and accessibility findings carry their own
+      if (f.kind === "absent") { f.oracle = "subjective"; f.verifyNote = "expected content for this kind of site: a judgment, not a measured fact"; continue; }
+      if (f.playbook === "site" && f.check === "login_gate" && f.url) { f.oracle = "objective"; f.recheck = { kind: "gate", url: f.url }; continue; }
+      if (f.playbook === "site" && f.check === "unpaid_order_placed") { f.oracle = "objective"; f.verifyNote = "the site's own order data says unpaid; re-running would place another order"; continue; }
+      if (f.playbook === "survey") { f.oracle = "objective"; f.verifyNote = "re-running a sign-up would create another account"; continue; }
+      if (f.playbook === "journey") { f.oracle = "objective"; f.verifyNote = f.check === "layout" ? "a layout check at one screen size: not re-run" : "a journey step: re-running needs the whole journey (sign-up, cart, checkout)"; continue; }
+      if (f.playbook === "core" && /no_http_error|no_uncaught_error/.test(f.check)) {
+        f.oracle = "objective"; const st = f.state ? states.get(f.state) : undefined, el = elementOf(f);
+        if (st && el && f.element) f.recheck = { kind: "action", url: st.url, element: f.element, name: el.name, role: el.role, check: f.check === "no_http_error" ? "http" : "console" };
+        else f.verifyNote = "the control that caused it is not known";
+        continue;
+      }
+      f.oracle = "subjective"; f.verifyNote = "a check of what the page should show after an action: a judgment, not a measured fact";
+    }
+    const runner2 = caseRunner({ origin: new URL(startUrl).origin, data, account: journeyAccount, say: () => {}, deadline: vDeadline });
+    const vx = {
+      openContext: async (signedIn: boolean) => {
+        if (o.openContext) return o.openContext({ storageState: signedIn ? await stateNow() : undefined });
+        if (!signedIn) throw new Error("no signed-out browser context available");
+        const pg = await page.context().newPage(); return { page: pg, close: () => pg.close() };
+      },
+      rerunCase: (pg: Page, c: import("./survey.ts").TestCase) => runner2.runOne(pg, c, true),
+    };
+    const todo = findings.filter((f) => f.kind === "fail" || f.oracle);
+    say(`verification: re-running ${todo.filter((f) => f.recheck).length} finding(s) in fresh browsers (${todo.filter((f) => !f.recheck).length} cannot be re-run)`);
+    const vm = new Manager({ main: page, lanes: o.openContext ? lanes : 1, deadline: vDeadline, openLane, say, onChange: (s) => o.onAgents?.(s) });
+    for (const [i, f] of todo.entries()) {
+      if (!f.recheck) { f.verification = await verifyFinding(f, vx); continue; }
+      vm.submit({ id: `verify:${i}`, kind: "verify", label: `verify ${f.description?.slice(0, 60) ?? f.check}`, priority: f.oracle === "objective" ? 60 : 30, run: async () => { f.verification = await verifyFinding(f, vx); } });
+    }
+    await vm.drain(); await vm.close();
+    for (const f of todo) f.verification ??= { label: "unverified", note: "the verification time ran out before it was re-run", at: new Date().toISOString(), ms: 0 };
+    const count = (l: VerificationLabel) => todo.filter((f) => f.verification?.label === l).length;
+    verification = { confirmed: count("confirmed"), suspected: count("suspected"), not_reproduced: count("not_reproduced"), unverified: count("unverified"), ms: Date.now() - tv };
+    say(`verification: ${verification.confirmed} confirmed, ${verification.suspected} suspected, ${verification.not_reproduced} not reproduced, ${verification.unverified} unverified (${Math.round(verification.ms / 1000)} s)`);
+    // Regression tests: one standalone Playwright test per confirmed bug that has an objective re-run.
+    const confirmed = todo.filter((f) => f.verification?.label === "confirmed" && f.recheck).slice(0, 15);
+    if (confirmed.length && Date.now() < vDeadline + 120_000) {
+      const tr = Date.now(), origin = new URL(startUrl).origin;
+      const bugs = confirmed.map((f, i) => ({ id: f.recheck!.kind === "case" ? f.recheck!.case.id : `${f.playbook}-${f.check}-${i + 1}`.replace(/[^\w-]+/g, "_"), title: f.description ?? f.check, origin, signedIn: !!signIn?.ok && f.recheck!.kind !== "gate", recheck: f.recheck! }));
+      regression = await writeRegressionTests(bugs, { outDir: o.regressionDir ?? path.join(path.dirname(o.evidenceDir ?? path.join(process.cwd(), "runs", "x")), "regression"), storageState: signIn?.ok ? await stateNow() : undefined });
+      for (const [i, f] of confirmed.entries()) { const r = regression.find((x) => x.id === bugs[i].id); if (r) f.regression = { file: r.file, note: r.note }; }
+      say(`regression tests: ${regression.filter((r) => r.kept).length} of ${bugs.length} written (each fails now, for its bug's reason) in ${Math.round((Date.now() - tr) / 1000)} s`);
+    }
+  }
+
   // ---- step 6: log out once, at the very end (logging out earlier would end the test account's session) ----
   let logout: ExploreGraph["logout"];
   const later = [...states.values()].flatMap((s) => s.elements.filter((r) => r.status === "blocked" && r.reason === LOGOUT_LATER).map((r) => ({ node: s, rec: r })));
@@ -675,9 +789,15 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const source = chosen ? "set" : suggestion ? "model" : names.length ? "detected" : "none";
   const applied = chosen ?? allPlaybooks.filter((p) => names.includes(p.name));
   const caps = capabilities(applied, reached);
-  for (const c of caps.filter((x) => x.status === "absent")) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached` });
+  // Missing content is reported only for playbooks the site clearly matches (two thirds of their features found, at
+  // least two), and always as a judgment: verification labels it "suspected", never "confirmed".
+  const sure = new Set(applied.filter((p) => { const r = caps.filter((c) => c.playbook === p.name), present = r.filter((c) => c.status === "present").length; return chosen || (present >= 2 && present * 2 >= r.length); }).map((p) => p.name));
+  for (const c of caps.filter((x) => x.status === "absent" && sure.has(x.playbook))) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached`,
+    oracle: "subjective", verification: { label: "suspected", note: "expected content for this kind of site: a judgment, not a measured fact", at: new Date().toISOString(), ms: 0 } });
+  if (verification) verification.suspected += findings.filter((f) => f.kind === "absent").length;
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
     playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
     ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
-    ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}) };
+    ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}),
+    ...(verification ? { verification } : {}), ...(regression.length ? { regression } : {}) };
 }

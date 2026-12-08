@@ -219,7 +219,7 @@ async function main() {
     // --replay <run folder>: the same actions as that run, in order, with its seed and playbooks.
     const replayOf = f.replay ? JSON.parse(fs.readFileSync(path.join(String(f.replay), "graph.json"), "utf8")) as import("@qa/runner/explore/graph.ts").ExploreGraph : undefined;
     const url = rest.find((x) => !x.startsWith("--") && /^https?:\/\//.test(x)) ?? (f.url ? String(f.url) : replayOf?.startUrl ?? "");
-    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>] [--sign-in signup|account --login-email e --login-password-env VAR] [--survey]");
+    if (!url) throw new Error("usage: qa explore <url> --authorized-by <text> [--allow-private] [--out dir] [--max-steps 200] [--max-depth 6] [--max-minutes 15] [--playbook auth,ecommerce] [--seed n] [--locale en_IN] [--no-fill] [--no-ai] [--no-learn] [--workspace id] [--orders off|cod|test|auto] [--no-logout] [--max-ai-usd n] [--replay <run folder>] [--sign-in signup|account --login-email e --login-password-env VAR] [--survey] [--workers 4] [--max-pages 40] [--plan <file.csv|json|yaml|md|txt>]");
     const orders = String(f.orders ?? "off");
     // --sign-in signup: the run makes its own test account and logs in with it; --sign-in account: a test account,
     // --login-email <email> --login-password-env <VAR> (the password is read from that environment variable, never typed here).
@@ -270,7 +270,12 @@ async function main() {
       process.on("SIGINT", () => { if (stopRequested) process.exit(130); stopRequested = true; console.log("\nstopping: finishing the current step, then writing the reports (Ctrl+C again to quit now)"); });
       const partial = (pg: import("@qa/runner/explore/graph.ts").ExploreGraph) => { const rp = R.buildReport(pg); fs.writeFileSync(path.join(outDir, "report.partial.json"), JSON.stringify(rp, null, 2)); fs.writeFileSync(path.join(outDir, "report.partial.md"), R.reportMarkdown(rp)); };
       const g = await exploreGraph(page, url, { isStopped: () => stopRequested, onProgress: partial, maxSteps: num("max-steps"), maxDepth: num("max-depth"), maxMinutes: num("max-minutes"), log: (l) => console.log(l), classifier,
-        playbooks, data, evidenceDir: path.join(outDir, "evidence"), survey: !!f.survey, orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf, signIn,
+        playbooks, data, evidenceDir: path.join(outDir, "evidence"), survey: !!f.survey || !!f.plan,
+        // WICE: worker lanes in fresh contexts with the same scope blocking; a supplied test plan; pages known from earlier runs.
+        openContext: async (oc: { storageState?: unknown }) => { const c = await browser.newContext({ viewport: { width: 1366, height: 850 }, acceptDownloads: false, ...(oc.storageState ? { storageState: oc.storageState as never } : {}) }); await c.route("**/*", (r) => { try { assertInScope(r.request().url(), scope); return r.continue(); } catch { return r.abort("blockedbyclient"); } }); return { page: await c.newPage(), close: () => c.close() }; },
+        workers: num("workers"), maxPages: num("max-pages"), regressionDir: path.join(outDir, "regression"),
+        plan: f.plan ? (await import("@qa/runner/explore/plan.ts")).parsePlan(path.resolve(String(f.plan))) : undefined,
+        previousPages: K ? (await K.pages(workspaceId, L.siteOf(url))).map((x) => ({ path: x.path, pageId: x.pageId, fingerprint: x.fingerprint, inventory: x.inventory as import("@qa/runner/explore/survey.ts").PageInventory, results: x.results as Record<string, string> | undefined, since: x.updatedAt, runId: x.runId })) : undefined, orders: orders as "off" | "cod" | "test" | "auto", logoutAtEnd: !f["no-logout"], maxAiUsd: num("max-ai-usd"), replay: replayOf, signIn,
         ...(replayOf ? { maxSteps: num("max-steps") ?? replayOf.edges.length + 1 } : {}) });
       fs.writeFileSync(path.join(outDir, "graph.json"), JSON.stringify(g, null, 2));
       fs.writeFileSync(path.join(outDir, "graph.md"), toMarkdown(g));
@@ -290,6 +295,7 @@ async function main() {
       if (g.labels) console.log(`labels: ${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}`);
       if (K) {
         const r = await L.recordRun(K, g, { workspaceId, startedAt });
+        if (g.survey?.pagesToSave?.length) await K.savePages(workspaceId, L.siteOf(url), g.survey.pagesToSave.map((x) => ({ ...x, runId: r.runId })));
         console.log(`knowledge: run ${r.runId} saved; learnt ${r.verified} verified label(s), ${r.unverified} unverified (not reused)${r.keptHuman ? `; ${r.keptHuman} label(s) set by people kept` : ""}`);
         await K.close();
       }

@@ -87,12 +87,16 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const dataUrl = (rel?: string) => (rel && fs.existsSync(path.join(dir, rel)) ? `data:image/png;base64,${fs.readFileSync(path.join(dir, rel)).toString("base64")}` : undefined);
   const security: PdfSecurity | undefined = sec ? { findings: sec.findings, zapNote: sec.zap.note, checked: sec.checked } : undefined;
   const uiPages: PdfUiPage[] = ui.map((p) => ({ label: p.label, url: p.url, desktop: dataUrl(p.desktopShot), mobile: dataUrl(p.mobileShot), checks: p.checks, suggestions: p.suggestions, suggestionsBy: p.suggestionsBy }));
-  const issues = drafts.map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
+  // WICE: confirmed bugs (and defects from checks that need no verification) are the report's defects; findings
+  // labelled suspected, not reproduced or unverified get their own section.
+  const isOther = (x?: Defect) => !!x?.verification && x.verification !== "confirmed";
+  const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
+  const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "" }));
   const run = s.run ?? {};
   const latest = (await runsOf(sid))[0];
   const timeline = latest ? await runTimeline(latest.id) : [];
   const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
-    environment: (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined }, { security, ui: uiPages, timeline });
+    environment: (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined }, { security, ui: uiPages, timeline, others });
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, file = path.join(dir, "reports", name);
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);

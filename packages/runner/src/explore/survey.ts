@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Page, Request } from "playwright";
@@ -8,6 +9,12 @@ import { scrollOnce } from "./enumerate.ts";
 import { kindOf, type TestData } from "./data.ts";
 import type { Finding } from "./graph.ts";
 import type { JourneyResult } from "./journey.ts";
+import { normUrl } from "./fingerprint.ts";
+import { runAxe, type A11yViolation } from "./a11y.ts";
+import type { Manager } from "./manager.ts";
+import { decide, featureOf, oracleFor, priorityOf, mapPlan, readablePlan, type Decision, type Oracle, type OracleKind, type PlanItem } from "./plan.ts";
+import type { Recheck } from "./verify.ts";
+import { runGoal } from "./lane.ts";
 
 /**
  * The walk-through a manual tester does before testing, then the test cases it leads to:
@@ -88,6 +95,13 @@ export function checkSignUp(trace: Live, acct: { email: string; password: string
 export interface Field { label: string; type: string; name?: string; required: boolean; kind: string; filled: boolean; hint: string }
 export interface PageInventory {
   path: string; url: string; kind: string; title: string; status?: number; sentTo?: string; consoleErrors: string[];
+  /** WICE: the page's id (PAGE_001…), its structural fingerprint, its template (pages that share one URL pattern), whether
+   *  only a light check was made (a template already inspected twice), reuse of an unchanged page's last inventory. */
+  pageId?: string; fingerprint?: string; template?: string; light?: boolean; reused?: { since: string; runId?: string };
+  /** axe-core on this page: the rules broken (shared ones are reported once, on the first page they appear on). */
+  a11y?: { violations: number; rules: string[]; ms: number; error?: string };
+  /** Shared components on this page (ids in SiteMap.components). */
+  components?: string[];
   headings: string[];
   cardGroups: { heading: string; count: number; examples: { name: string; href: string }[] }[];
   forms: { heading: string; fields: Field[]; submit: string[] }[];
@@ -101,6 +115,15 @@ export interface SiteMap {
   origin: string; when: string; pages: PageInventory[];
   profile?: { path: string; fields: string[]; beyondSignUp: string[] };
   checkout?: { path: string; fields: string[]; payments: string[] };
+  /** WICE: shared components (header, footer, a form reused across pages), stored once with the pages they appear on. */
+  components?: { id: string; kind: string; label: string; fingerprint: string; pages: string[] }[];
+  /** Relationships: page → page (NAVIGATES_TO), page → component (CONTAINS). */
+  edges?: { from: string; rel: "NAVIGATES_TO" | "CONTAINS"; to: string }[];
+  /** URL patterns with several pages (e.g. /product/:id): which were inspected in depth, how many got a light check. */
+  templates?: { pattern: string; pages: number; inspected: string[]; light: number }[];
+  /** Where the pages came from, and what could not be discovered or inspected. */
+  sources?: { sitemap: number; links: number; profile: number; plan: number };
+  gaps?: string[];
 }
 
 const shim = (page: Page) => page.evaluate("window.__name = window.__name || function (x) { return x; }").catch(() => {});
@@ -256,8 +279,15 @@ export function siteMapMarkdown(m: SiteMap): string {
 
 // ---------------- 3. test cases from the map ----------------
 
-export type CaseType = "page_opens" | "link_works" | "social_link" | "contact_link" | "card_opens" | "form_validation" | "email_validation" | "profile_shows_account" | "profile_saves";
-export interface TestCase { id: string; page: string; type: CaseType; title: string; steps: string[]; expected: string; target?: { href?: string; field?: string; submit?: string; fields?: { hint: string; kind: string; label: string }[] } }
+export type CaseType = "page_opens" | "link_works" | "social_link" | "contact_link" | "card_opens" | "form_validation" | "email_validation" | "profile_shows_account" | "profile_saves" | "a11y" | "goal";
+export interface TestCase {
+  id: string; page: string; type: CaseType; title: string; steps: string[]; expected: string;
+  target?: { href?: string; text?: string; field?: string; submit?: string; fields?: { hint: string; kind: string; label: string }[]; rule?: string };
+  /** WICE planning: the page's id, the oracle that decides it, its risk priority, its feature, where it came from, and
+   *  the decision taken about it (EXECUTE / SKIP / DEFER / REINSPECT / BLOCK / ESCALATE). */
+  pageId?: string; oracle?: Oracle; priority?: number; feature?: string; source?: "generated" | "plan" | "suggested"; givenPriority?: number;
+  impact?: "critical" | "serious" | "moderate" | "minor"; decision?: Decision;
+}
 
 /** A reviewed list of cases for this site (playbooks/sites/<host>.cases.json) is used instead of generating one. */
 export function loadCases(host: string, dir: string): TestCase[] | undefined {
@@ -271,43 +301,249 @@ export function loadCases(host: string, dir: string): TestCase[] | undefined {
 const RISKY = /pay|place ?order|buy|delete|remove|log ?out|sign ?out|checkout|confirm order/i;
 const AUTH = /log ?in|sign ?in|sign ?up|register|create account|password/i;
 
-export function generateCases(m: SiteMap): TestCase[] {
-  const cases: TestCase[] = []; let n = 0;
-  const add = (c: Omit<TestCase, "id">) => cases.push({ id: `TC-${String(++n).padStart(3, "0")}`, ...c });
-  const pathOf = (h: string) => { try { return new URL(h).pathname; } catch { return h; } };
-  for (const p of m.pages) add({ page: p.path, type: "page_opens", title: `${p.path} opens for a signed-in user`, steps: [`Open ${p.path}`], expected: "the page opens (below HTTP 400), is not sent to sign-in, and logs no console errors" });
-  const seenLink = new Set<string>(), seenSocial = new Set<string>(), seenContact = new Set<string>(), seenCards = new Set<string>();
-  for (const p of m.pages) for (const l of p.links) {
-    if (seenLink.size >= 40) break;
-    const lp = pathOf(l.href); let same = false; try { same = new URL(l.href).origin === new URL(m.origin).origin; } catch { /* not a URL */ }
-    if (!same || SKIP.test(lp) || seenLink.has(lp)) continue; seenLink.add(lp);
-    add({ page: p.path, type: "link_works", title: `"${l.text || lp}" (${l.region}${l.group ? ` · ${l.group}` : ""}) opens ${lp}`, steps: [`On ${p.path}, follow "${l.text || lp}"`], expected: "a page that opens and is not a 'not found' page", target: { href: l.href } });
-  }
-  for (const p of m.pages) for (const s of p.social) if (!seenSocial.has(s.href)) { seenSocial.add(s.href); add({ page: p.path, type: "social_link", title: `${s.network} link reaches the business's profile`, steps: [`Follow the ${s.network} icon`], expected: "the profile page (not the network's home page), answering below 400", target: { href: s.href } }); }
-  for (const p of m.pages) for (const c of p.contact) if (!seenContact.has(c.href)) { seenContact.add(c.href); add({ page: p.path, type: "contact_link", title: `${c.kind === "phone" ? "Phone" : "Email"} link ${c.value} is well formed`, steps: [`Read the ${c.kind} link`], expected: c.kind === "phone" ? "tel: with a dialable number" : "mailto: with a valid address", target: { href: c.href } }); }
-  for (const p of m.pages) for (const g of p.cardGroups) { const k = `${p.path}|${g.heading}`; const e = g.examples[0]; if (!e || seenCards.has(k) || seenCards.size >= 10) continue; seenCards.add(k); add({ page: p.path, type: "card_opens", title: `A card${g.heading ? ` in "${g.heading}"` : ""} on ${p.path} opens its page ("${e.name}")`, steps: [`On ${p.path}, click "${e.name}"`], expected: "its own page opens (not a 'not found' page)", target: { href: e.href } }); }
-  let forms = 0;
-  for (const p of m.pages) {
-    if (p.sentTo || p.kind === "profile" || p.kind === "checkout") continue;
-    for (const f of p.forms) {
-      if (forms >= 10) break;
+/**
+ * Writes test cases page by page (so a page's cases can run as soon as it is inspected), with one set of "already seen"
+ * memories for the whole run: a link, social link, contact link or card group is tested once for the site.
+ */
+export class CaseFactory {
+  private n = 0;
+  private seenLink = new Set<string>(); private seenSocial = new Set<string>(); private seenContact = new Set<string>(); private seenCards = new Set<string>();
+  private forms = 0; private profileDone = false;
+  constructor(private origin: string, private signUpKinds = new Set(["name", "first_name", "last_name", "email", "password"])) {}
+  nextId() { return `TC-${String(++this.n).padStart(3, "0")}`; }
+  forPage(p: PageInventory, signedIn = true): TestCase[] {
+    const cases: TestCase[] = [];
+    const add = (c: Omit<TestCase, "id">) => cases.push({ id: this.nextId(), pageId: p.pageId, ...c });
+    const pathOf = (h: string) => { try { return new URL(h).pathname; } catch { return h; } };
+    // A page that answers 404 exists only because a link points to it: that link's own case reports it (not twice).
+    if (p.status !== 404) add({ page: p.path, type: "page_opens", title: `${p.path} opens${signedIn ? " for a signed-in user" : ""}`, steps: [`Open ${p.path}`], expected: "the page opens (below HTTP 400), is not sent to sign-in, and logs no console errors" });
+    if (p.light || p.sentTo) return cases; // a light check (a template page already inspected twice) or a page that sent us elsewhere
+    for (const l of p.links) {
+      if (this.seenLink.size >= 60) break;
+      const lp = pathOf(l.href); let same = false; try { same = new URL(l.href).origin === new URL(this.origin).origin; } catch { /* not a URL */ }
+      if (!same || SKIP.test(lp) || this.seenLink.has(lp)) continue; this.seenLink.add(lp);
+      add({ page: p.path, type: "link_works", title: `"${l.text || lp}" (${l.region}${l.group ? ` · ${l.group}` : ""}) opens ${lp}`, steps: [`On ${p.path}, follow "${l.text || lp}"`], expected: "a page that opens and is not a 'not found' page", target: { href: l.href, ...(l.text ? { text: l.text } : {}) } });
+    }
+    for (const x of p.social) if (!this.seenSocial.has(x.href)) { this.seenSocial.add(x.href); add({ page: p.path, type: "social_link", title: `${x.network} link reaches the business's profile`, steps: [`Follow the ${x.network} icon`], expected: "the profile page (not the network's home page), answering below 400", target: { href: x.href } }); }
+    for (const c of p.contact) if (!this.seenContact.has(c.href)) { this.seenContact.add(c.href); add({ page: p.path, type: "contact_link", title: `${c.kind === "phone" ? "Phone" : "Email"} link ${c.value} is well formed`, steps: [`Read the ${c.kind} link`], expected: c.kind === "phone" ? "tel: with a dialable number" : "mailto: with a valid address", target: { href: c.href } }); }
+    for (const g of p.cardGroups) { const k = `${p.template ?? p.path}|${g.heading}`; const e = g.examples[0]; if (!e || this.seenCards.has(k) || this.seenCards.size >= 15) continue; this.seenCards.add(k); add({ page: p.path, type: "card_opens", title: `A card${g.heading ? ` in "${g.heading}"` : ""} on ${p.path} opens its page ("${e.name}")`, steps: [`On ${p.path}, click "${e.name}"`], expected: "its own page opens (not a 'not found' page)", target: { href: e.href } }); }
+    if (p.kind !== "profile" && p.kind !== "checkout") for (const f of p.forms) {
+      if (this.forms >= 15) break;
       const submit = f.submit[0], labels = f.fields.map((x) => x.label).join(" ");
       if (!submit || RISKY.test(submit) || AUTH.test(`${submit} ${labels}`) || f.fields.every((x) => /search/i.test(`${x.type} ${x.label}`)) || f.fields.some((x) => x.type === "password")) continue;
       const first = f.fields.find((x) => x.hint); if (!first) continue;
-      forms++;
+      this.forms++;
       const tgt = { field: first.hint, submit, fields: f.fields.filter((x) => x.hint).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) };
       add({ page: p.path, type: "form_validation", title: `"${f.heading || submit}" form on ${p.path} refuses an empty submit`, steps: [`Leave ${f.fields.map((x) => x.label).join(", ")} empty`, `Click "${submit}"`], expected: "a message or the browser asks for the missing fields; nothing is sent", target: tgt });
       const email = f.fields.find((x) => x.kind === "email" || x.type === "email");
       if (email) add({ page: p.path, type: "email_validation", title: `"${f.heading || submit}" form on ${p.path} refuses an invalid email`, steps: [`Type "not-an-email" in ${email.label}`, "Fill the other fields", `Click "${submit}"`], expected: "the email is refused (a message, or the browser marks it invalid)", target: { ...tgt, field: email.hint } });
     }
+    // The profile: the first account page with fields (the profile itself or a page under it, e.g. /profile/security).
+    if (p.kind === "profile" && !this.profileDone && p.forms.some((f) => f.fields.some((y) => y.kind !== "search"))) {
+      this.profileDone = true;
+      add({ page: p.path, type: "profile_shows_account", title: "The profile shows the account's name and email", steps: [`Open ${p.path}`], expected: "the name and email used at sign-up are shown" });
+      const beyond = p.forms.flatMap((f) => f.fields).filter((f) => !this.signUpKinds.has(f.kind) && f.type !== "password").map((f) => f.label);
+      const f = p.forms.find((x) => x.submit.some((y) => /save|update|submit|edit/i.test(y)));
+      if (f && beyond.length) add({ page: p.path, type: "profile_saves", title: `The profile saves ${beyond.join(", ")}`, steps: [`Fill ${beyond.join(", ")}`, `Click "${f.submit.find((y) => /save|update|submit|edit/i.test(y))}"`, "Reload the page"], expected: "the values are still there after a reload", target: { submit: f.submit.find((y) => /save|update|submit|edit/i.test(y)), fields: f.fields.filter((x) => x.hint && !this.signUpKinds.has(x.kind)).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) } });
+    }
+    return cases;
   }
-  if (m.profile) {
-    add({ page: m.profile.path, type: "profile_shows_account", title: "The profile shows the account's name and email", steps: [`Open ${m.profile.path}`], expected: "the name and email used at sign-up are shown" });
-    const prof = m.pages.find((x) => x.path === m.profile!.path)!;
-    const f = prof.forms.find((x) => x.submit.some((s) => /save|update|submit|edit/i.test(s)));
-    if (f && m.profile.beyondSignUp.length) add({ page: m.profile.path, type: "profile_saves", title: `The profile saves ${m.profile.beyondSignUp.join(", ")}`, steps: [`Fill ${m.profile.beyondSignUp.join(", ")}`, `Click "${f.submit.find((s) => /save|update|submit|edit/i.test(s))}"`, "Reload the page"], expected: "the values are still there after a reload", target: { submit: f.submit.find((s) => /save|update|submit|edit/i.test(s)), fields: f.fields.filter((x) => x.hint && !["name", "first_name", "last_name", "email", "password"].includes(x.kind)).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) } });
+}
+
+/** All cases for a finished site map at once (the sequential form). */
+export function generateCases(m: SiteMap): TestCase[] {
+  const f = new CaseFactory(m.origin);
+  return m.pages.flatMap((p) => f.forPage(p));
+}
+
+/** Same-origin page paths listed in robots.txt's sitemaps and /sitemap.xml (sitemap indexes followed, at most 5 files). */
+export async function sitemapRoutes(origin: string, max = 500): Promise<string[]> {
+  const o = new URL(origin).origin, out = new Set<string>(), seen = new Set<string>();
+  const get = async (u: string) => { try { const r = await fetch(u, { signal: AbortSignal.timeout(8000), headers: { "user-agent": "qa-orchestrator/0.1" } }); return r.ok ? await r.text() : ""; } catch { return ""; } };
+  const robots = await get(`${o}/robots.txt`);
+  const queue = [...new Set([...[...robots.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1]), `${o}/sitemap.xml`])];
+  while (queue.length && seen.size < 5 && out.size < max) {
+    const u = queue.shift()!; if (seen.has(u)) continue; seen.add(u);
+    const xml = await get(u); if (!/<(urlset|sitemapindex)\b/i.test(xml)) continue;
+    for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
+      const loc = m[1].replace(/&amp;/g, "&");
+      if (/<sitemapindex\b/i.test(xml)) { if (/\.xml(\.gz)?($|\?)/i.test(loc)) queue.push(loc); continue; }
+      try { const x = new URL(loc); if (x.origin === o) out.add(x.pathname.replace(/\/+$/, "") || "/"); } catch { /* not a URL */ }
+      if (out.size >= max) break;
+    }
   }
-  return cases;
+  return [...out];
+}
+
+/** A page's structural fingerprint: title, headings, link targets, form fields and card groups (not their counts). */
+export function pageFingerprint(inv: Pick<PageInventory, "title" | "headings" | "links" | "forms" | "cardGroups">): string {
+  const pathOf = (h: string) => { try { return new URL(h).pathname; } catch { return h; } };
+  const shape = { t: inv.title, h: inv.headings, l: [...new Set(inv.links.map((l) => `${l.region}:${pathOf(l.href)}`))].sort(), f: inv.forms.map((f) => f.fields.map((x) => `${x.type}:${x.label}`).join(",")), c: inv.cardGroups.map((g) => g.heading) };
+  return crypto.createHash("sha1").update(JSON.stringify(shape)).digest("hex").slice(0, 16);
+}
+
+/** A previously recorded page (from the knowledge store): reused while its fingerprint is unchanged. */
+export interface PreviousPage { path: string; pageId: string; fingerprint: string; inventory: PageInventory; results?: Record<string, string>; since: string; runId?: string }
+export const caseKey = (c: Pick<TestCase, "type" | "page" | "target">) => `${c.type}|${c.page}|${c.target?.href ?? c.target?.field ?? c.target?.rule ?? ""}`;
+
+export interface WalkResult { map: SiteMap; cases: TestCase[]; results: JourneyResult[]; findings: (Finding & { oracle?: OracleKind; recheck?: Recheck })[]; blocked: { item: PlanItem; reason: string }[]; pagesToSave: { path: string; pageId: string; fingerprint: string; inventory: PageInventory; results: Record<string, string> }[] }
+
+/**
+ * The walk-through as a pipeline on the manager's lanes (WICE sections 3, 6, 7, 8, 9, 10): pages from the sitemap, the
+ * site profile and the links found, each inspected once (read-only; scrolled once only when it was not seen unchanged
+ * before; axe-core run), its test cases written and queued at once, while discovery goes on. A URL pattern with many
+ * pages (/product/:id) gets two inspected in depth and a light check for the rest. Unchanged pages reuse their last
+ * inventory, and their cases that passed then are skipped unless critical. Plan items run first.
+ */
+export async function walkthrough(o: {
+  origin: string; paths?: string[]; maxPages?: number; say: (l: string) => void; deadline: number; manager: Manager;
+  runner: ReturnType<typeof caseRunner>; signedIn: boolean; previous?: Map<string, PreviousPage>; plan?: PlanItem[]; laneAvailable?: boolean;
+  evidenceDir?: string; onPage?: (why: string, page: Page) => Promise<void>; onMap?: (m: SiteMap, cases: TestCase[]) => void;
+}): Promise<WalkResult> {
+  const map: SiteMap = { origin: o.origin, when: new Date().toISOString(), pages: [], components: [], edges: [], templates: [], sources: { sitemap: 0, links: 0, profile: 0, plan: 0 }, gaps: [] };
+  const cases: TestCase[] = [], factory = new CaseFactory(o.origin), max = o.maxPages ?? 40, pageIds = new Map<string, string>();
+  const known = new Set<string>(), byTemplate = new Map<string, { inspected: string[]; light: number; pages: number }>();
+  // One finding per axe rule for the whole site: a rule broken by a shared theme or layout on every page is one issue,
+  // listed with the pages it appears on (a tester files it once), not one bug per page.
+  const a11yByRule = new Map<string, { first: string; pages: string[]; finding: Finding; caseId: string }>();
+  const pagesToSave: WalkResult["pagesToSave"] = [];
+  let shots = 0, idN = 0;
+  const norm = (u: string) => { try { const x = new URL(u, o.origin); return x.origin === new URL(o.origin).origin ? x.pathname.replace(/\/+$/, "") || "/" : undefined; } catch { return undefined; } };
+  const idOf = (p: string) => { if (!pageIds.has(p)) pageIds.set(p, `PAGE_${String(++idN).padStart(3, "0")}`); return pageIds.get(p)!; };
+  const templateOf = (p: string) => { const n = normUrl(new URL(p, o.origin).toString()); const pat = new URL(n.replace(/:id/g, "__id__")).pathname.replace(/__id__/g, ":id"); return pat.includes(":id") ? pat : undefined; };
+  const history = (path: string) => (o.previous?.get(path)?.results ? Object.values(o.previous.get(path)!.results!).filter((r) => r === "fail").length : 0);
+
+  const queueCase = (c: TestCase, page?: PageInventory) => {
+    c.oracle ??= oracleFor(c.type); c.feature ??= featureOf(page, c.type); c.source ??= "generated";
+    c.priority = priorityOf(c, page, history(c.page));
+    const prev = page && o.previous?.get(page.path);
+    c.decision = decide(c, { unchanged: page?.reused && prev?.results?.[caseKey(c)] ? { since: prev.since, passed: prev.results[caseKey(c)] === "pass" } : undefined, changed: !!prev && !page?.reused, laneAvailable: o.laneAvailable });
+    cases.push(c);
+    if (c.decision.outcome === "EXECUTE" || c.decision.outcome === "REINSPECT")
+      o.manager.submit({ id: `test:${c.id}`, kind: c.type === "goal" ? "goal" : "test", label: `${c.id} ${c.title}`.slice(0, 80), priority: c.priority, run: async (pg) => { await o.runner.runOne(pg, c); } });
+    else o.runner.record({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [`${c.decision.outcome}: ${c.decision.reason}`] });
+  };
+
+  const inspect = async (page: Page, p: string, light: boolean) => {
+    const errs: string[] = [], onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 160)); };
+    let status: number | undefined; const onResp = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+    page.on("console", onC); page.on("response", onResp);
+    const g = await gotoResilient(page, new URL(p, o.origin).toString());
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    await observePage(page).catch(() => {});
+    const now = norm(page.url()) ?? page.url(), pageId = idOf(p);
+    // First view (no scrolling): its fingerprint decides whether the page changed since it was last recorded.
+    let inv = await inventory(page).catch(() => undefined);
+    const fp = inv ? pageFingerprint(inv) : "";
+    const prev = o.previous?.get(p), unchanged = !!prev && !!inv && prev.fingerprint === fp && now === p;
+    let a11y: { violations: A11yViolation[]; ms: number; error?: string } | undefined;
+    if (inv && !light && !unchanged) { await scrollOnce(page); inv = (await inventory(page).catch(() => undefined)) ?? inv; a11y = await runAxe(page); }
+    // An unchanged page is not scanned again, but the rules it broke last time are re-checked (a targeted axe pass):
+    // a known issue stays reported until it is fixed, instead of disappearing because the page was reused.
+    else if (unchanged && prev?.inventory.a11y?.rules?.length) a11y = await runAxe(page, { rules: prev.inventory.a11y.rules });
+    page.off("response", onResp); page.off("console", onC);
+    if (inv) for (const f of inv.forms) for (const x of f.fields) x.kind = kindOf({ type: x.type, name: x.label, attrs: { name: x.name ?? "", placeholder: x.label } });
+    if (g.error || !inv) { map.pages.push({ path: p, url: page.url(), kind: "info", title: "", status, consoleErrors: errs, headings: [], cardGroups: [], forms: [], links: [], social: [], contact: [], buttons: [], images: { total: 0, noAlt: 0 }, pageId, ...(now !== p ? { sentTo: now } : {}) }); map.gaps!.push(`${p}: could not be opened${g.error ? ` (${g.error})` : ""}`); return; }
+    const base = unchanged ? { ...prev!.inventory } : inv;
+    const kind = kindFor(now === p ? p : now, base);
+    const entry: PageInventory = { ...base, path: p, url: page.url(), kind, status, consoleErrors: [...new Set(errs)].slice(0, 8), pageId, fingerprint: fp, ...(now !== p ? { sentTo: now } : {}),
+      ...(light ? { light: true } : {}), ...(templateOf(p) ? { template: templateOf(p) } : {}), ...(unchanged ? { reused: { since: prev!.since, runId: prev!.runId } } : {}) };
+    // Shared components: the header and the footer, by their links; a form that appears on several pages.
+    entry.components = [];
+    const comp = (kindC: string, label: string, sig: string) => {
+      if (!sig) return; const fpC = crypto.createHash("sha1").update(sig).digest("hex").slice(0, 12), id = `${kindC}:${fpC}`;
+      let c = map.components!.find((x) => x.id === id); if (!c) { c = { id, kind: kindC, label, fingerprint: fpC, pages: [] }; map.components!.push(c); }
+      if (!c.pages.includes(pageId)) c.pages.push(pageId); entry.components!.push(id); map.edges!.push({ from: pageId, rel: "CONTAINS", to: id });
+    };
+    comp("header", "Header / navigation", entry.links.filter((l) => l.region === "header").map((l) => l.text).sort().join("|"));
+    comp("footer", "Footer", entry.links.filter((l) => l.region === "footer").map((l) => `${l.group}:${l.text}`).sort().join("|"));
+    for (const f of entry.forms) if (f.fields.length) comp("form", `Form: ${f.heading || f.submit[0] || f.fields.map((x) => x.label).join(", ")}`.slice(0, 60), f.fields.map((x) => `${x.type}:${x.label}`).join("|") + `|${f.submit.join(",")}`);
+    for (const l of entry.links) { const t = norm(l.href); if (t && t !== p) map.edges!.push({ from: pageId, rel: "NAVIGATES_TO", to: idOf(t) }); }
+    if (a11y && !a11y.error) entry.a11y = { violations: a11y.violations.length, rules: a11y.violations.map((v) => v.rule), ms: a11y.ms };
+    else if (a11y?.error) { entry.a11y = { violations: 0, rules: [], ms: a11y.ms, error: a11y.error }; map.gaps!.push(`${p}: axe-core could not run (${a11y.error})`); }
+    else if (unchanged && prev?.inventory.a11y) entry.a11y = prev.inventory.a11y;
+    map.pages.push(entry);
+    if (entry.template) { const t = byTemplate.get(entry.template) ?? { inspected: [], light: 0, pages: 0 }; t.pages++; if (light) t.light++; else t.inspected.push(p); byTemplate.set(entry.template, t); }
+    await o.onPage?.(`the walk-through (${kind} page${light ? ", light check" : ""}${unchanged ? ", unchanged since the last run" : ""})`, page);
+    o.say(`walk-through · ${pageId} ${p}${now !== p ? ` (sent to ${now})` : ""}${light ? " [light]" : ""}${unchanged ? " [unchanged: reused]" : ""}: ${entry.cardGroups.reduce((n, c) => n + c.count, 0)} card(s), ${entry.forms.length} form(s), ${entry.links.length} link(s)${entry.a11y ? `, ${entry.a11y.violations} accessibility rule(s) broken` : ""}`);
+    o.onMap?.(map, cases);
+    // Its test cases, queued now (testing starts while discovery goes on).
+    for (const c of factory.forPage(entry, o.signedIn)) queueCase(c, entry);
+    // Supplied plan items that name this page run first.
+    if (o.plan?.length) { const named = o.plan.filter((it) => it.page && (norm(it.page) ?? it.page) === p); if (named.length) { const r = mapPlan(named, { ...map, pages: [entry] }, 9000 + cases.length); for (const c of r.cases) { c.id = factory.nextId(); queueCase(c, entry); } o.plan = o.plan.filter((it) => !named.includes(it)); map.sources!.plan += named.length; } }
+    // Accessibility: one case per rule broken, decided now; a violation in a shared component is reported once.
+    for (const v of a11y?.violations ?? []) {
+      const seen = a11yByRule.get(v.rule);
+      if (seen) {
+        seen.pages.push(p);
+        seen.finding.actual = `${seen.first}; the same rule is broken on ${seen.pages.length} more page(s): ${seen.pages.slice(0, 8).join(", ")}${seen.pages.length > 8 ? ", …" : ""}`;
+        o.runner.record({ step: "a11y", name: `${seen.caseId} ${v.rule} also on ${p}`, result: "fail", details: [`${v.nodes.length} element(s): ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`, `the same issue as ${seen.caseId}`], url: page.url() });
+        continue;
+      }
+      const c: TestCase = { id: factory.nextId(), page: p, pageId, type: "a11y", title: `${v.rule} (${v.impact}) on ${p}: ${v.help}`, steps: [`Open ${p}`, "Run axe-core"], expected: `no violation of ${v.rule}`, target: { rule: v.rule }, impact: v.impact };
+      c.oracle = oracleFor("a11y"); c.feature = "Accessibility"; c.source = "generated"; c.priority = priorityOf(c, entry); c.decision = { outcome: "EXECUTE", reason: "checked during the page's inspection" };
+      cases.push(c);
+      let shot: string | undefined;
+      if (o.evidenceDir) { fs.mkdirSync(o.evidenceDir, { recursive: true }); shot = path.join(o.evidenceDir, `a11y-${++shots}.png`); const el = await page.$(v.nodes[0]?.target ?? "body").catch(() => null); await annotatedScreenshot(page, shot, `${v.rule} (${v.impact}): ${v.help}`.slice(0, 150), el).catch(() => {}); if (!fs.existsSync(shot)) shot = undefined; }
+      o.runner.record({ step: "a11y", name: `${c.id} ${c.title}`, result: "fail", details: [`${v.nodes.length} element(s): ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`, `WCAG ${v.wcag.join(", ") || "-"}`, v.helpUrl], url: page.url(), ...(shot ? { screenshot: shot } : {}) });
+      const finding: Finding = { kind: "fail", playbook: "a11y", check: v.rule, description: `${c.id} ${v.help}`, expected: c.expected, actual: `${v.nodes.length} element(s) break ${v.rule} (${v.impact}) on ${p}`, url: page.url(), screenshot: shot, elementName: v.nodes[0]?.target ?? p,
+        oracle: "objective", recheck: { kind: "a11y", url: page.url(), rule: v.rule } };
+      o.runner.findings.push(finding);
+      a11yByRule.set(v.rule, { first: finding.actual!, pages: [], finding, caseId: c.id });
+    }
+    pagesToSave.push({ path: p, pageId, fingerprint: fp, inventory: entry, results: {} });
+    if (now !== p || light) return;
+    // Next pages: header and footer links, the profile from any menu, an account hub's own pages, one item page.
+    for (const l of entry.links.filter((x) => x.region !== "main" || /profile|account|orders?|cart|checkout/i.test(x.href))) push(l.href, l.region === "header" ? 70 : 50, "links");
+    if (kind === "profile") for (const g2 of entry.cardGroups) for (const e of g2.examples) push(e.href, 75, "profile");
+    else { const c = entry.cardGroups[0]?.examples[0]; if (c) push(c.href, 55, "links"); }
+  };
+
+  const push = (u: string, priority: number, source: "sitemap" | "links" | "profile" | "plan") => {
+    const p = norm(u); if (!p || known.has(p) || SKIP.test(p)) return;
+    if (known.size >= max) { map.gaps!.push(`${p}: not inspected (the page limit of ${max} was reached)`); return; }
+    known.add(p); idOf(p); map.sources![source]++;
+    // A URL pattern with many pages: the first two are inspected in depth, the rest get a light check.
+    const tpl = templateOf(p), t = tpl ? (byTemplate.get(tpl) ?? { inspected: [], light: 0, pages: 0 }) : undefined;
+    const queuedOfTpl = tpl ? [...known].filter((k) => templateOf(k) === tpl).length : 0;
+    const light = !!tpl && queuedOfTpl > 2;
+    if (t && tpl) byTemplate.set(tpl, t);
+    o.manager.submit({ id: `inspect:${p}`, kind: light ? "light" : "inspect", label: `${light ? "light check" : "inspect"} ${p}`, priority: light ? Math.min(priority, 20) : priority, run: (pg) => inspect(pg, p, light) });
+  };
+
+  // Discovery sources: the site profile's pages (or the root), then the sitemap; links are added as pages are read.
+  const start = o.paths?.length ? o.paths : ["/"];
+  for (const [i, p] of start.entries()) push(p, 90 - Math.min(i, 10), "links");
+  for (const p of await sitemapRoutes(o.origin)) push(p, 40, "sitemap");
+  await o.manager.drain();
+  // Plan items that named no page: matched by their words, then run; those that match nothing are reported as blocked.
+  let blocked: WalkResult["blocked"] = [];
+  if (o.plan?.length) {
+    const r = mapPlan(o.plan, map, 0); blocked = r.blocked; map.sources!.plan += r.cases.length;
+    for (const c of r.cases) { c.id = factory.nextId(); queueCase(c, map.pages.find((x) => x.path === c.page)); }
+    await o.manager.drain();
+  }
+  // Whatever the time or task budget did not reach is reported as deferred (never as passed).
+  for (const t of o.manager.deferred) {
+    if (t.kind === "inspect" || t.kind === "light") { map.gaps!.push(`${t.label.replace(/^(inspect|light check) /, "")}: not inspected (the run's time ran out)`); continue; }
+    const c = cases.find((x) => `test:${x.id}` === t.id); if (!c) continue;
+    c.decision = { outcome: "DEFER", reason: "the run's time or task budget ended before it started" };
+    o.runner.record({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [`DEFER: ${c.decision.reason}`] });
+  }
+  map.templates = [...byTemplate.entries()].filter(([, t]) => t.pages > 1).map(([pattern, t]) => ({ pattern, pages: t.pages, inspected: t.inspected.slice(0, 2), light: t.light }));
+  // Order pages by their ids; the profile and checkout summaries.
+  map.pages.sort((a, b) => (a.pageId ?? "").localeCompare(b.pageId ?? ""));
+  const signUpKinds = new Set(["name", "first_name", "last_name", "email", "password"]);
+  const prof = map.pages.find((x) => x.kind === "profile" && !x.sentTo && x.forms.some((f) => f.fields.some((y) => y.kind !== "search")));
+  if (prof) { const fields = prof.forms.flatMap((f) => f.fields); map.profile = { path: prof.path, fields: fields.map((f) => f.label), beyondSignUp: fields.filter((f) => !signUpKinds.has(f.kind) && f.type !== "password").map((f) => f.label) }; }
+  const co = map.pages.find((x) => x.kind === "checkout" && !x.sentTo);
+  if (co) map.checkout = { path: co.path, fields: co.forms.flatMap((f) => f.fields.map((x) => x.label)), payments: paymentsOf(co) };
+  // What to remember for the next run: each page's fingerprint and inventory, and its cases' results.
+  const byName = new Map(o.runner.results.map((r) => [r.name.split(" ")[0], r.result]));
+  for (const ps of pagesToSave) for (const c of cases.filter((x) => x.page === ps.path)) { const r = byName.get(c.id); if (r === "pass" || r === "fail") ps.results[caseKey(c)] = r; }
+  // An unchanged page keeps the results its skipped cases had before.
+  for (const ps of pagesToSave) { const prev = o.previous?.get(ps.path); if (prev?.results && ps.inventory.reused) for (const [k, v] of Object.entries(prev.results)) ps.results[k] ??= v; }
+  return { map, cases, results: o.runner.results, findings: o.runner.findings, blocked, pagesToSave };
 }
 
 export function casesMarkdown(cases: TestCase[], results: JourneyResult[] = [], source = "generated from the site map"): string {
@@ -320,19 +556,29 @@ export function casesMarkdown(cases: TestCase[], results: JourneyResult[] = [], 
 
 // ---------------- 4. running the cases ----------------
 
-export async function runCases(page: Page, cases: TestCase[], x: { origin: string; data?: TestData; account?: { name?: string; email?: string }; evidenceDir?: string; say: (l: string) => void; deadline: number; isStopped?: () => boolean; onStep?: (r: JourneyResult[]) => void }): Promise<{ results: JourneyResult[]; findings: Finding[] }> {
-  const results: JourneyResult[] = [], findings: Finding[] = []; let shots = 0;
+export interface CaseContext { origin: string; data?: TestData; account?: { name?: string; email?: string }; evidenceDir?: string; say: (l: string) => void; deadline: number; isStopped?: () => boolean; onStep?: (r: JourneyResult[]) => void }
+/**
+ * Runs test cases one at a time on any page (each worker lane its own): results and findings are shared by all lanes.
+ * `dry` re-runs a case without recording it (independent verification): it only says whether it failed again.
+ */
+export function caseRunner(x: CaseContext) {
+  const results: JourneyResult[] = [], findings: (Finding & { oracle?: OracleKind; recheck?: Recheck })[] = []; let shots = 0;
   const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  async function runOne(page: Page, c: TestCase, dry = false): Promise<{ result: JourneyResult; failed: boolean; detail: string }> {
+  let out: { result: JourneyResult; failed: boolean; detail: string } | undefined;
   const open = async (p: string) => { const g = await gotoResilient(page, new URL(p, x.origin).toString()); await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {}); await observePage(page).catch(() => {}); return !g.error; };
   const record = async (c: TestCase, ok: boolean | "skipped", details: string[], actual?: string, target?: import("playwright").ElementHandle | null) => {
     const r: JourneyResult = { step: c.type, name: `${c.id} ${c.title}`, result: ok === "skipped" ? "skipped" : ok ? "pass" : "fail", details, url: page.url() };
+    out = { result: r, failed: ok === false, detail: ok === false ? actual ?? details.join("; ") : details.join("; ") };
+    if (dry) return;
     if (ok === false && x.evidenceDir) {
       fs.mkdirSync(x.evidenceDir, { recursive: true });
       const f = path.join(x.evidenceDir, `case-${++shots}.png`);
       await annotatedScreenshot(page, f, `${c.id}: ${actual ?? c.expected}`.slice(0, 150), target ?? null).catch(() => {});
       if (fs.existsSync(f)) r.screenshot = f;
     }
-    if (ok === false) findings.push({ kind: "fail", playbook: "test_case", check: c.type, description: `${c.id} ${c.title}`, expected: c.expected, actual: actual ?? details.join("; "), url: page.url(), screenshot: r.screenshot, elementName: c.title });
+    if (ok === false) findings.push({ kind: "fail", playbook: "test_case", check: c.type, description: `${c.id} ${c.title}`, expected: c.expected, actual: actual ?? details.join("; "), url: page.url(), screenshot: r.screenshot, elementName: c.title,
+      oracle: (c.oracle ?? oracleFor(c.type)).kind, ...(c.type === "goal" ? { verifyNote: "the Browser Use agent's judgment: needs a person to confirm" } : { recheck: c.type === "social_link" ? { kind: "link", href: c.target!.href! } : { kind: "case", case: c } }) });
     results.push(r); x.onStep?.(results);
     x.say(`test case · ${c.id} ${c.title}: ${r.result}${ok === false && actual ? ` — ${actual}` : ""}`);
   };
@@ -340,8 +586,7 @@ export async function runCases(page: Page, cases: TestCase[], x: { origin: strin
   const value = (kind: string) => kind === "email" && x.account?.email ? x.account.email : kind === "name" && x.account?.name ? x.account.name : x.data?.value(kind as never) ?? "Test";
   const message = async () => norm(await page.locator('[role=alert], [aria-live], [class*="toast" i], [class*="error" i], [class*="invalid" i], [class*="message" i]').filter({ visible: true }).allInnerTexts().then((t) => t.join(" | ")).catch(() => ""));
   const anyInvalid = async () => page.evaluate(() => Array.from(document.querySelectorAll("input, select, textarea")).some((el) => !(el as HTMLInputElement).checkValidity())).catch(() => false);
-  for (const c of cases) {
-    if (x.isStopped?.() || x.deadline - Date.now() < 30_000) { results.push({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [x.isStopped?.() ? "the run was stopped" : "the run's time ran out"] }); continue; }
+  {
     try {
       if (c.type === "page_opens") {
         const errs: string[] = []; const onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 140)); };
@@ -379,7 +624,7 @@ export async function runCases(page: Page, cases: TestCase[], x: { origin: strin
       } else if (c.type === "form_validation" || c.type === "email_validation") {
         await open(c.page);
         const t = c.target!, field = box(t.field!);
-        if (!(await field.count().catch(() => 0))) { await record(c, "skipped", ["the form is not on the page any more"]); continue; }
+        if (!(await field.count().catch(() => 0))) { await record(c, "skipped", ["the form is not on the page any more"]); return out!; }
         const container = field.locator("xpath=ancestor-or-self::form[1]").or(field.locator("xpath=ancestor::*[.//button][1]")).first();
         for (const f of t.fields ?? []) { const b = box(f.hint); if (await b.count().catch(() => 0)) await b.fill("", { timeout: 3000 }).catch(() => {}); }
         if (c.type === "email_validation") {
@@ -411,10 +656,35 @@ export async function runCases(page: Page, cases: TestCase[], x: { origin: strin
         for (const t of typed) { const now = await box(t.hint).inputValue().catch(() => ""); if (now.replace(/\s/g, "") !== t.v.replace(/\s/g, "")) lost.push(`${t.label} ("${now || "empty"}")`); }
         if (!typed.length) await record(c, "skipped", ["none of the profile's extra fields could be filled"]);
         else await record(c, !lost.length, [`filled ${typed.map((t) => t.label).join(", ")}${msg ? `; message "${msg.slice(0, 100)}"` : ""}; after a reload: ${lost.length ? `lost ${lost.join(", ")}` : "all kept"}`], `after saving and reloading, these were lost: ${lost.join(", ")}`, bh);
+      } else if (c.type === "goal") {
+        // A free-text goal (a supplied plan item): the Browser Use lane carries it out in its own browser, on this site only.
+        const host = new URL(x.origin).hostname;
+        const g = await runGoal(`${c.title}${c.steps.length && c.steps[0] !== c.title ? `. Steps: ${c.steps.join("; ")}` : ""}. Expected: ${c.expected}`,
+          { startUrl: new URL(c.page, x.origin).toString(), allowedDomains: [host, `*.${host.replace(/^www\./, "")}`], maxSteps: 15, timeoutS: Math.max(60, Math.min(300, (x.deadline - Date.now()) / 1000 - 30)), storageState: await page.context().storageState().catch(() => undefined) });
+        if (!g.ok) await record(c, "skipped", [`the Browser Use lane did not run: ${g.error ?? "unknown"}`]);
+        else await record(c, g.success === true, [`Browser Use: ${g.steps} step(s), ${g.seconds} s${g.result ? `; report: "${norm(g.result).slice(0, 200)}"` : ""}${g.errors.length ? `; errors: ${g.errors.slice(0, 2).join(" | ").slice(0, 160)}` : ""}`],
+          `the Browser Use agent did not reach the goal${g.result ? `: "${norm(g.result).slice(0, 160)}"` : ""}`);
+      } else if (c.type === "a11y") {
+        // Accessibility cases are decided during the page's inspection (axe-core); here only when run again by themselves.
+        await open(c.page);
+        const a = await runAxe(page, { rules: [c.target?.rule ?? ""] });
+        await record(c, !a.violations.length, [a.error ? `axe-core: ${a.error}` : `axe-core rule ${c.target?.rule}: ${a.violations.length ? `${a.violations[0].nodes.length} element(s)` : "no violation"}`], `axe-core rule ${c.target?.rule} is broken`);
       }
-    } catch (e) { results.push({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [`could not be run: ${(e as Error).message.split("\n")[0].slice(0, 140)}`] }); }
+    } catch (e) { const r: JourneyResult = { step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [`could not be run: ${(e as Error).message.split("\n")[0].slice(0, 140)}`] }; out = { result: r, failed: false, detail: r.details[0] }; if (!dry) { results.push(r); x.onStep?.(results); } }
   }
-  return { results, findings };
+  return out ?? { result: { step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: ["not run"] }, failed: false, detail: "not run" };
+  }
+  return { runOne, results, findings, record: (r: JourneyResult) => { results.push(r); x.onStep?.(results); } };
+}
+
+/** Runs cases in order on one page (the sequential form, kept for callers without workers). */
+export async function runCases(page: Page, cases: TestCase[], x: CaseContext): Promise<{ results: JourneyResult[]; findings: Finding[] }> {
+  const r = caseRunner(x);
+  for (const c of cases) {
+    if (x.isStopped?.() || x.deadline - Date.now() < 30_000) { r.record({ step: c.type, name: `${c.id} ${c.title}`, result: "skipped", details: [x.isStopped?.() ? "the run was stopped" : "the run's time ran out"] }); continue; }
+    await r.runOne(page, c);
+  }
+  return { results: r.results, findings: r.findings };
 }
 
 /** Writes site-map.md / .json and test-cases.md / .json next to the run's report (when the run did a walk-through). */
@@ -423,6 +693,11 @@ export function writeSurveyFiles(dir: string, s: import("./graph.ts").ExploreGra
   fs.mkdirSync(dir, { recursive: true });
   const written: string[] = [];
   if (s.siteMap) { fs.writeFileSync(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); fs.writeFileSync(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
-  if (s.cases.length) { fs.writeFileSync(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); fs.writeFileSync(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource)); written.push("test-cases.md", "test-cases.json"); }
+  if (s.cases.length) {
+    fs.writeFileSync(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); fs.writeFileSync(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource));
+    fs.writeFileSync(path.join(dir, "test-plan.md"), readablePlan(s.cases, s.results, { site: s.siteMap?.origin ?? "", signedInAs: s.signUp.length ? "the run's account" : undefined, source: s.caseSource }));
+    written.push("test-plan.md", "test-cases.md", "test-cases.json");
+  }
+  if (s.blocked?.length) { fs.writeFileSync(path.join(dir, "plan-blocked.json"), JSON.stringify(s.blocked, null, 2)); written.push("plan-blocked.json"); }
   return written;
 }

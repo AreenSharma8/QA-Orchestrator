@@ -78,6 +78,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
           {drafts.map((d) => (
             <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>
               {d.defect_id}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
+              {(() => { const v = live.defects.find((x) => x.id === d.defect_id)?.verification; return v ? <span className={`ml-1 ${v === "confirmed" ? "text-crimson" : v === "suspected" ? "text-amber-700" : "text-subtle"}`} title={live.defects.find((x) => x.id === d.defect_id)?.verificationNote}>· {v.replace("_", " ")}</span> : null; })()}
             </button>
           ))}
         </div>

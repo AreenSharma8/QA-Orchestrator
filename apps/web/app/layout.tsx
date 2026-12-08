@@ -1,4 +1,5 @@
 import "./globals.css";
+import "@xyflow/react/dist/style.css";
 import type { Metadata, Viewport } from "next";
 import { Geist_Mono, Sora } from "next/font/google";
 

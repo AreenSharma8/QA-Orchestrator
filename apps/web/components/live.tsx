@@ -1,13 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { Defect, GridCell, NetEntry, Step, TestSession } from "@/lib/api";
+import type { AgentsView, Defect, GridCell, NetEntry, Step, TestSession, WiceProgress } from "@/lib/api";
 
 export type Phase = "plan" | "act" | "verify" | "report";
 /** A streamed AI chat reply as it arrives (text so far, current status). */
 export interface LiveReply { text: string; status?: string; done?: boolean }
 /** The model call in progress during a run ("AI is thinking about step 3"). */
 export interface LiveAi { label: string; since: number }
-export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase; replies: Record<number, LiveReply>; ai?: LiveAi; grid: Record<string, GridCell> }
+export interface Live { frame?: string; url?: string; steps: Step[]; network: NetEntry[]; defects: Defect[]; connected: boolean; flash?: Defect; phase?: Phase; replies: Record<number, LiveReply>; ai?: LiveAi; grid: Record<string, GridCell>; wice?: WiceProgress; agents?: AgentsView }
 
 /** Subscribes to the session's server-sent event stream (snapshot first, then live frames, requests, steps and defects). */
 export function useLive(session: TestSession | undefined, onState: () => void): Live {
@@ -43,6 +43,9 @@ export function useLive(session: TestSession | undefined, onState: () => void): 
     on<{ phase: Phase }>("phase", (d) => setLive((l) => ({ ...l, phase: d.phase })));
     // cross-browser grid: one event per cell change (queued, starting, running, done); the latest wins
     on<{ cell: GridCell }>("grid", (d) => setLive((l) => ({ ...l, grid: { ...l.grid, [d.cell.id]: { ...l.grid[d.cell.id], ...d.cell } } })));
+    // WICE: the walk-through's counters and the manager's lanes (latest wins)
+    on<{ progress: WiceProgress }>("wice", (d) => setLive((l) => ({ ...l, wice: d.progress })));
+    on<{ agents: AgentsView }>("agents", (d) => setLive((l) => ({ ...l, agents: d.agents })));
     return () => es.close();
   }, [sid]);
   return live;

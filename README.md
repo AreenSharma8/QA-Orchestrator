@@ -18,6 +18,9 @@ An AI-assisted QA tool that tests a website the way a careful manual tester woul
    - **Site map.** Every page is opened once and scrolled, and what is on it is recorded: headings, groups of cards (and under which heading), forms with each field (label, type, required), header links, footer links by group (Quick Links, Help & Support…), social and contact links, buttons, images without alt text, console errors. It notes what the profile asks for beyond the sign-up (mobile number, address…) and what checkout asks for, including the payment options. Saved as `site-map.md` / `site-map.json`.
    - **Test cases** written from the map: each page opens for a signed-in user; each link works; social links reach the business's profile; phone and email links are well formed; a card opens its page; forms refuse an empty submit and an invalid email; the profile shows the account's name and email and keeps what is saved after a reload. Saved as `test-cases.md` / `test-cases.json`.
    - **Testing.** Each case runs and is reported pass or fail, with an annotated screenshot for each failure.
+   - **In parallel.** A manager runs the walk-through in several lanes (4 by default), each its own signed-in browser. Tests for a page start as soon as that page is inspected; pages come from `sitemap.xml` as well as links. Pages built from one template (`/product/:id`) are inspected in depth twice, the rest get a light check. Each page also gets an **axe-core** accessibility check.
+   - **Only what changed.** Each page's fingerprint is stored. On the next run an unchanged page is reused, a changed page is inspected again, and low-risk cases that passed on an unchanged page are skipped (listed as skipped, never as passed).
+   - **Following your test plan.** Put a plan in `playbooks/sites/<host>.plan.csv` (or `.json`, `.yaml`, `.md`, `.txt`), or pass `--plan <file>`. Its items run first; an item that names a page the site does not have is reported as blocked. Items without a rule become goals for the Browser Use lane (see below). The readable plan (Arrange / Act / Assert by feature) is saved as `test-plan.md`.
    - **Reviewing the cases.** Copy `test-cases.json` to `playbooks/sites/<host>.cases.json` and edit it (remove, add or reword cases); later runs use that list instead of generating one. Forms that pay, place orders, delete or log out are never submitted by these cases.
 6. **The journey.** For a site with a profile (see [Site profiles](#site-profiles-the-journey)), it follows the walk a person would take, for example:
    - Open each page once, scroll it, list its controls, and check its layout on a phone and on a desktop (nothing wider than the screen, no controls on top of each other).
@@ -29,14 +32,18 @@ An AI-assisted QA tool that tests a website the way a careful manual tester woul
    - Check the orders page, Track order and Need help, every footer link, the profile menu, then log out.
 7. **Exploring the rest.** On any site (with or without a profile) it can act on every link, button, tab, menu and form once, including hidden ones (hover menus, three-dot menus, shadow DOM, iframes). Each control is labeled with what it does (login, add to cart, filter, logout…) by rules first, the model only when needed, and lessons from earlier runs.
 8. **Checks after every action.** HTTP errors, console errors, error messages on screen, pages that do not open, and site-specific rules (playbooks for sign-up, login and shops).
-9. **Cross-browser grid.** The pages the run visited are opened in Chromium, Firefox and WebKit at several screen sizes at the same time, each in its own sandbox.
-10. **Results.** Defects, reports and the state graph are saved, and what the run learned about the site is stored for the next run.
+9. **Verification.** Every finding is tried again in a fresh browser before it is reported. **Confirmed** means it happened again and the check is objective (an HTTP status, a lost value, an axe rule); **suspected** means the check is a judgement (layout, the model, Browser Use); **not reproduced** means it did not happen again (flaky); **unverified** means it could not be re-run or time ran out. Only confirmed bugs are listed as bugs; the rest are in their own section of the report and PDF.
+   **Regression tests.** Each confirmed bug gets a Playwright test (`explore/regression/bug-*.spec.ts`), kept only if it fails on the site for that bug's reason, so it passes once the bug is fixed.
+10. **Cross-browser grid.** The pages the run visited are opened in Chromium, Firefox and WebKit at several screen sizes at the same time, each in its own sandbox.
+11. **Results.** Defects, reports and the state graph are saved, and what the run learned about the site is stored for the next run.
 
 **What you get**
 
 | Result | Where |
 |---|---|
 | Live view of the browser, every step, network calls with payloads | Web app, while the run is going |
+| Coverage (pages found, inspected, reused, tests, findings by label, gaps) and the manager with its lanes | Web app → **Coverage** and **Agents** tabs, updated live |
+| `test-plan.md`, coverage ledger, `regression/bug-*.spec.ts` | next to the report; also served by the API |
 | Each defect with an annotated screenshot, expected vs actual, steps, network and console evidence | Web app → **Bug report** tab |
 | One PDF with every defect, the security findings and the UI review | **Download full report (PDF)**. A red dot on the button means a new report is ready; it goes away once you download it. |
 | Jira tickets | **Push to Jira** (Settings → Jira) |
@@ -108,13 +115,33 @@ QA_VAULT_KEY=<the 64 characters printed above>
 QA_WEB_RUN_LIMIT_S=1800
 ```
 
-Then the AI model (`QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`; examples are in `.env.example`) and check it:
+Then the AI model (`QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`; examples are in `.env.example`). The recommended setup is OpenCode Go with DeepSeek V4.1 Flash and thinking set per task:
+
+```ini
+QA_LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1
+QA_LLM_MODEL=deepseek-v4.1-flash
+QA_LLM_REASONING_EFFORT=auto
+OPENCODE_API_KEY=<your OpenCode key>
+```
+
+Check it:
 
 ```powershell
 npm run ai:check
 ```
 
 `.env` is git-ignored: never commit it. `QA_WEB_RUN_LIMIT_S=1800` gives a run 30 minutes, which a full journey with sign-up and payment needs.
+
+### 4b. Browser Use lane (optional)
+
+Open-ended test plan items ("complete the enquiry form") run in [Browser Use](https://github.com/browser-use/browser-use), driven by the same model. It needs Python 3.12 and [uv](https://docs.astral.sh/uv/):
+
+```powershell
+uv venv ai/.venv --python 3.12
+uv pip install --python ai/.venv browser-use
+```
+
+Without it, those items are reported as blocked. Its verdicts are never confirmed bugs on their own (they are suspected). `QA_BROWSER_USE=0` turns it off.
 
 ### 5. Build the sandbox image and check the code
 
@@ -159,7 +186,7 @@ Explore a site from the terminal (reports go to `runs/explore-<time>/`):
 npx tsx apps/cli/src/cli.ts explore https://your-site.example --authorized-by "Owner of your-site.example" --sign-in signup --orders test --max-minutes 25
 ```
 
-Add `--survey` for the walk-through (site map, test cases, testing; the web app always does it). Useful options: `--sign-in account --login-email <email> --login-password-env <VARIABLE>` (log in with your account; the password is read from that environment variable), `--orders off|cod|test|auto`, `--no-ai`, `--no-logout`, `--max-steps`, `--max-depth`, `--replay <run folder>`. Ctrl+C stops at the next step and still writes the reports. `qa knowledge sites | labels <domain> | label … | export` shows and corrects what was learned.
+Add `--survey` for the walk-through (site map, test cases, testing; the web app always does it). Useful options: `--sign-in account --login-email <email> --login-password-env <VARIABLE>` (log in with your account; the password is read from that environment variable), `--orders off|cod|test|auto`, `--no-ai`, `--no-logout`, `--max-steps`, `--max-depth`, `--replay <run folder>`, `--workers <n>` (parallel lanes), `--max-pages <n>`, `--plan <file>` (follow a test plan; turns the walk-through on). Ctrl+C stops at the next step and still writes the reports. `qa knowledge sites | labels <domain> | label … | export` shows and corrects what was learned.
 
 Other commands: `run` (repository pipelines), `pr` (only the checks a pull request can affect), `discover` and `catalog` (approved test catalogs), `visual approve` (screenshot baselines), `browsers` (which browsers are usable here). Run `npx tsx apps/cli/src/cli.ts` with no command to see them all.
 
@@ -208,17 +235,27 @@ Each step type is generic: it finds what it needs from the page's structure and 
 $env:TEST_DATABASE_URL="postgres://postgres:qa_local_only@127.0.0.1:15432/qa_test"; npm test
 ```
 
-Tests use their own database (`qa_test`), **never** the dev database `qa`. The explore engine's tests (`tests/explore-*.test.ts`) run against a local fixture shop with sign-up, filters, a cart with + and −, and a fake Razorpay window. Tests that need Docker, Redis or installed browsers skip with the reason when those are missing.
+Tests use their own database (`qa_test`), **never** the dev database `qa`. The explore engine's tests (`tests/explore-*.test.ts`) run against a local fixture shop with sign-up, filters, a cart with + and −, and a fake Razorpay window. Tests that need Docker, Redis or installed browsers skip with the reason when those are missing. `tests/wice.test.ts` runs the walk-through on a generated site with seeded bugs (`tests/fixtures/wice-site.ts`).
+
+Benchmark on generated sites of 20 to 160 pages (results in [docs/BENCHMARK.md](docs/BENCHMARK.md); design in [docs/WICE_ARCHITECTURE.md](docs/WICE_ARCHITECTURE.md)):
+
+```powershell
+npx tsx apps/cli/scripts/benchmark.ts --sizes 20,50,100,160 --workers 8 --repeat 3
+```
 
 ## Main settings (`.env`)
 
 | Setting | Purpose |
 |---|---|
 | `QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY` | Vision model (OpenAI-compatible). `QA_LLM_FAST_*` for the optional text model; `QA_LLM_RPM` / `_TPM` / `_RPD` for free-tier limits |
+| `QA_LLM_REASONING_EFFORT=auto`, `QA_LLM_EFFORT_LEVELS` | Thinking set per call from how hard the task is (simple, normal, hard → `low,high,max` by default); any other value is sent on every call |
+| `OPENCODE_API_KEY` | The key for OpenCode Go (`QA_LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1`, `QA_LLM_MODEL=deepseek-v4.1-flash`) |
 | `DATABASE_URL`, `REDIS_URL`, `QA_VAULT_KEY`, `APP_ORIGIN` | Web app database, queue and live stream, vault key, UI origin |
 | `QA_WEB_RUN_LIMIT_S` | Time limit per web run (default 900; 1800 recommended for full journeys) |
 | `QA_PRODUCTION_HOSTS` | Production sites every run refuses |
 | `QA_TEST_PHONE`, `QA_RAZORPAY_TEST_*` | Phone number for delivery forms and Razorpay; test card values |
+| `QA_WORKERS`, `QA_SURVEY_MAX_PAGES` | Parallel lanes in the walk-through (default 4); pages it inspects (default 40) |
+| `QA_BROWSER_USE`, `QA_BROWSER_USE_PYTHON` | `0` turns the Browser Use lane off; its Python (default `ai/.venv`) |
 | `QA_KNOWLEDGE_DB` | Knowledge file for command-line runs without `DATABASE_URL` (SQLite) |
 | `QA_SIGNUP=off` | Turn self-service sign-up off (invites only) |
 | `QA_GRID=0` | Turn the cross-browser grid off for every workspace |
@@ -244,7 +281,8 @@ Tests use their own database (`qa_test`), **never** the dev database `qa`. The e
 | `apps/api/` | Fastify API: accounts, workspaces, SSO, vault, intake, chat, runs and live stream, schedules, Jira, PDFs |
 | `apps/worker/` | Run worker: queued runs, the cross-browser grid, alerts, recovery of stalled runs |
 | `apps/cli/` | Command line: `explore`, `knowledge`, `run`, `pr`, `discover`, `catalog`, `visual`, `browsers`, `serve`, `worker` |
-| `packages/runner/src/explore/` | The explore engine: listing controls, page fingerprints, the state graph, labeling, test data, playbooks, site journeys, learning, reports |
+| `packages/runner/src/explore/` | The explore engine: listing controls, page fingerprints, the state graph, labeling, test data, playbooks, site journeys, learning, reports; the walk-through manager, axe checks, verification, regression tests, test plans |
+| `ai/browser_use_lane.py` | The Browser Use lane (Python) |
 | `packages/runner/` | Browser runs, AI agent, resilient navigation, browser targets, cross-browser grid, sandboxes, annotated screenshots |
 | `packages/core/` | Domain model: scope and production guard, action policy, run states, redaction, scoring |
 | `packages/data/` | Postgres migrations and stores (including the knowledge store), Redis queue, vault, evidence storage |

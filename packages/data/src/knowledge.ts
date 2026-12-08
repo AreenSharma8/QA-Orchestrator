@@ -35,6 +35,8 @@ export interface Correction { workspaceId: string; domain: string; elementKey: s
 export interface SiteSummary { domain: string; labels: number; human: number; verified: number; unverified: number; runs: number; lastRun?: string }
 export interface ExportRow { domain: string; source: "verified" | "human"; intent: string; element: { key: string; name: string; role: string; tag: string; href: string; region: string }; url?: string; action?: string; run?: string; at: string }
 
+/** A page as the walk-through last recorded it (WICE): reused while its fingerprint is unchanged. */
+export interface StoredPage { path: string; pageId: string; fingerprint: string; inventory: unknown; results?: unknown; runId?: string; updatedAt: string }
 export interface KnowledgeStore {
   readonly kind: "postgres" | "sqlite";
   readonly where: string;
@@ -50,6 +52,10 @@ export interface KnowledgeStore {
   uncorrect(workspaceId: string, domain: string, elementKey: string, by: string): Promise<boolean>;
   corrections(workspaceId: string, domain?: string): Promise<Correction[]>;
   sites(workspaceId: string): Promise<SiteSummary[]>;
+  /** The pages of a site as last recorded, for reuse while unchanged (WICE incremental scanning). */
+  pages(workspaceId: string, domain: string): Promise<StoredPage[]>;
+  /** Records (or replaces) pages with their fingerprints, inventories and results. */
+  savePages(workspaceId: string, domain: string, pages: Omit<StoredPage, "updatedAt">[]): Promise<void>;
   /** Verified and human-confirmed knowledge only, as rows for a JSONL dataset. */
   exportRows(workspaceId: string, domain?: string): Promise<ExportRow[]>;
   close(): Promise<void>;
@@ -60,9 +66,9 @@ type Q = (sql: string, p?: unknown[]) => Promise<Record<string, unknown>[]>;
 /** q runs one statement; tx runs fn in a transaction with its own q (so concurrent callers never share one). */
 interface Sql { kind: "postgres" | "sqlite"; where: string; q: Q; tx<T>(fn: (q: Q) => Promise<T>): Promise<T>; close(): Promise<void> }
 
-const MIGRATION = new URL("../migrations/0008_knowledge.sql", import.meta.url);
-/** The SQLite form of the Postgres tables: the same file with the types SQLite lacks swapped for ones it has. */
-export const sqliteSchema = () => fs.readFileSync(MIGRATION, "utf8").replace(/\bjsonb\b/g, "text").replace(/\btimestamptz\b/g, "text").replace(/\bboolean\b/g, "integer");
+const MIGRATIONS = ["0008_knowledge.sql", "0009_kn_pages.sql"].map((f) => new URL(`../migrations/${f}`, import.meta.url));
+/** The SQLite form of the Postgres tables: the same files with the types SQLite lacks swapped for ones it has. */
+export const sqliteSchema = () => MIGRATIONS.map((m) => fs.readFileSync(m, "utf8")).join("\n").replace(/\bjsonb\b/g, "text").replace(/\btimestamptz\b/g, "text").replace(/\bboolean\b/g, "integer");
 
 async function postgresSql(): Promise<Sql> {
   await migrate();
@@ -184,6 +190,21 @@ function store(s: Sql): KnowledgeStore {
       for (const l of (await s.q(`SELECT ${LABEL_COLS} FROM app_kn_labels WHERE workspace_id=$1 ${dq} AND source='human' ORDER BY element_key`, p)).map(label))
         rows.push({ domain: l.domain, source: "human", intent: l.intent, element: { key: l.elementKey, name: l.name, role: l.role, tag: l.tag, href: l.hrefPath, region: l.region }, at: l.updatedAt });
       return rows;
+    },
+    async pages(ws, domain) {
+      const parse = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
+      return (await s.q("SELECT path, page_id, fingerprint, inventory, results, run_id, updated_at FROM app_kn_pages WHERE workspace_id=$1 AND domain=$2 ORDER BY page_id", [ws, domain]))
+        .map((r) => ({ path: String(r.path), pageId: String(r.page_id), fingerprint: String(r.fingerprint), inventory: parse(r.inventory), results: r.results === null ? undefined : parse(r.results), runId: (r.run_id as string | null) ?? undefined, updatedAt: iso(r.updated_at)! }));
+    },
+    async savePages(ws, domain, pages) {
+      const now = new Date().toISOString();
+      await s.tx(async (t) => {
+        for (const p of pages) {
+          await t("DELETE FROM app_kn_pages WHERE workspace_id=$1 AND domain=$2 AND path=$3", [ws, domain, p.path]);
+          await t("INSERT INTO app_kn_pages(workspace_id, domain, path, page_id, fingerprint, inventory, results, run_id, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            [ws, domain, p.path, p.pageId, p.fingerprint, JSON.stringify(p.inventory), json(p.results), p.runId ?? null, now]);
+        }
+      });
     },
     close: () => s.close(),
   };

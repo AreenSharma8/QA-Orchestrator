@@ -102,7 +102,15 @@ export interface ExploreGraph {
   /** The site profile used (playbooks/sites/<host>.yaml), its login-gate checks and its journey, step by step. */
   site?: { file: string; loginGate: JourneyResult[]; journey: JourneyResult[] };
   /** The walk-through (survey.ts): the sign-up watched in the network and console, the site map, the test cases and their results. */
-  survey?: { siteMap?: import("./survey.ts").SiteMap; signUp: JourneyResult[]; cases: import("./survey.ts").TestCase[]; caseSource: string; results: JourneyResult[] };
+  survey?: { siteMap?: import("./survey.ts").SiteMap; signUp: JourneyResult[]; cases: import("./survey.ts").TestCase[]; caseSource: string; results: JourneyResult[];
+    /** WICE: supplied plan items that matched no page; what to remember for the next run; the manager's final stats. */
+    blocked?: { item: import("./plan.ts").PlanItem; reason: string }[];
+    pagesToSave?: import("./survey.ts").WalkResult["pagesToSave"];
+    agents?: import("./manager.ts").ManagerStats & { laneCount: number; ms: number } };
+  /** WICE: how the findings were verified (counts per label) and how long it took. */
+  verification?: { confirmed: number; suspected: number; not_reproduced: number; unverified: number; ms: number };
+  /** WICE: regression test files written for confirmed bugs. */
+  regression?: import("./regress.ts").RegressionResult[];
   /** Signing in before exploring: how (a new account made by the run, or a test account), as whom, and whether it worked. */
   signIn?: { mode: "signup" | "account"; email: string; ok: boolean; note: string; steps: string[] };
   /** Step 6: when this run replayed an earlier one, step by step what matched. */
@@ -119,6 +127,14 @@ export interface Finding {
   expected?: string; actual?: string;
   url?: string; screenshot?: string;
   statesSearched?: number;
+  /** WICE: the kind of rule that produced it, how to re-run it in a fresh browser, and the result of that verification. */
+  oracle?: import("./plan.ts").OracleKind;
+  recheck?: import("./verify.ts").Recheck;
+  /** Why it cannot be re-run, when it cannot. */
+  verifyNote?: string;
+  verification?: import("./verify.ts").Verification;
+  /** The regression test file written for it (confirmed bugs only), or why there is none. */
+  regression?: { file?: string; note: string };
 }
 
 export interface Coverage { controls: number; acted: number; blocked: number; needsData: number; skipped: number; untried: number; percent: number }

@@ -6,6 +6,7 @@ import { shortUrl, statusClass, type Live } from "./live";
 import { GridPreview, GridView } from "./grid-view";
 import { useResource } from "./states";
 import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
+import { AgentsPanel, CoveragePanel } from "./wice-pane";
 import type { GridSettings } from "@/lib/api";
 
 const STAGES = ["Intake", "Plan", "Act", "Verify", "Report"] as const;
@@ -50,7 +51,7 @@ function ProbeCard({ session }: { session: TestSession }) {
 
 export function ViewportPane({ session, live }: { session?: TestSession; live: Live }) {
   const stage = stageOf(session, live.phase), run = session?.run;
-  const [tab, setTab] = useState<"steps" | "agent" | "timing">("steps");
+  const [tab, setTab] = useState<"steps" | "agent" | "timing" | "coverage" | "agents">("steps");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { if (!live.ai) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [live.ai]);
   const steps = live.steps.length ? live.steps : run?.steps ?? [];
@@ -115,7 +116,7 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
           )}
         </div>
         <div className="flex border-t border-line bg-sunken text-[11px]">
-          {([["steps", "Steps"], ["agent", "AI agent"], ["timing", "Timing"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 ${tab === k ? "border-b-2 border-brand text-fg" : "text-muted hover:text-fg"}`}>{l}</button>)}
+          {([["steps", "Steps"], ["coverage", "Coverage"], ["agents", "Agents"], ["agent", "AI agent"], ["timing", "Timing"]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 ${tab === k ? "border-b-2 border-brand text-fg" : "text-muted hover:text-fg"}`}>{l}</button>)}
           {running && live.ai && <span className="ml-auto flex items-center gap-1.5 px-3 text-violet-700" role="status"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400" />AI thinking · {live.ai.label} · <span className="font-mono">{clock(now - live.ai.since)}</span></span>}
         </div>
         {tab === "steps" ? (
@@ -124,7 +125,7 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
             {!steps.length && <p className="text-subtle">Steps appear here as the run proceeds.</p>}
             <div ref={stepsEnd} />
           </div>
-        ) : tab === "agent" ? <AgentPanel agent={run?.agent} running={running} steps={steps} /> : <TimingPanel timing={run?.timing} total={run?.durationMs} running={running} />}
+        ) : tab === "coverage" ? <CoveragePanel session={session} live={live} running={running} /> : tab === "agents" ? <AgentsPanel live={live} /> : tab === "agent" ? <AgentPanel agent={run?.agent} running={running} steps={steps} /> : <TimingPanel timing={run?.timing} total={run?.durationMs} running={running} />}
       </>)}
     </section>
   );

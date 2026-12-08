@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { llmProvider, llmTimeoutMs } from "./llm.ts";
 import { redactText } from "@qa/core/redaction.ts";
 import { estimateTokens, reserve, type QuotaLimits } from "./quota.ts";
@@ -13,15 +14,50 @@ export { closeQuota, usage as quotaUsage } from "./quota.ts";
  *           text-only calls (most agent steps, planning, summaries, chat without screenshots)
  * Without a fast model every call uses the vision tier, as before. A fast-tier call that fails or returns unusable
  * output is asked again once on the vision tier, so a weaker fast model cannot stall a run.
+ *
+ * Thinking: _REASONING_EFFORT=auto sets the model's reasoning effort per call from how hard the task is (complexityOf):
+ * simple / normal / hard map to QA_LLM_EFFORT_LEVELS (default "low,high,max", the levels DeepSeek V4.1 Flash takes).
+ * Any other value (low, high, none...) is sent as it is on every call.
  */
 export type Tier = "fast" | "vision";
 /** One model call: what it was for, how long it took, how many images went with it, which model answered. */
 export interface AiCall { kind: string; ms: number; images: number; ok: boolean; at: string; interrupted?: boolean; model?: string; tier?: Tier; cached?: boolean; fallback?: boolean;
-  /** Tokens sent and received (the provider's count when it gives one, else an estimate of what was sent), for cost. */ tokensIn?: number; tokensOut?: number }
+  /** Tokens sent and received (the provider's count when it gives one, else an estimate of what was sent), for cost. */ tokensIn?: number; tokensOut?: number;
+  /** How hard the task was judged, and the reasoning effort sent for it. */ complexity?: Complexity; effort?: string }
 /** Live status of a model call ("AI is thinking about step 3"), for the panel. */
 export type AiEvent = { state: "start"; label: string; at: string } | { state: "end"; label: string; at: string; ms: number; ok: boolean };
 export interface ImageIn { data: string; type: string }
-export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier; /** Answer size for structured calls (default 500 tokens). */ maxTokens?: number }
+export interface ChatOpts { signal?: AbortSignal; log?: AiCall[]; kind?: string; onAi?: (e: AiEvent) => void; /** Force a tier; default: images → vision, text → fast. */ tier?: Tier; /** Answer size for structured calls (default 500 tokens). */ maxTokens?: number;
+  /** How hard the task is (with effort "auto"); default: judged from the call's kind, its images and its length. */ complexity?: Complexity;
+  /** A conversation id sent to providers that route and cache by session (OpenCode: x-opencode-session). */ session?: string }
+export type Complexity = "simple" | "normal" | "hard";
+/**
+ * How hard a call's task is, when the caller does not say:
+ *   hard    verdicts, root causes, diagnoses; several screenshots; a very long prompt
+ *   simple  labeling, matching, healing a locator, summaries, guessing the site type, chat; or a short text-only prompt
+ *   normal  everything else (an agent step, reading one screenshot, a UI review)
+ */
+export function complexityOf(kind: string, images: number, tokens: number, given?: Complexity): Complexity {
+  if (given) return given;
+  const k = kind.toLowerCase();
+  if (/verdict|root cause|diagnos|judge|^check\b/.test(k) || images >= 2 || tokens > 12_000) return "hard";
+  // An agent step decides what to do on a page: never "simple", however short its prompt.
+  if (/^task\b|agent|ui ideas|review/.test(k)) return "normal";
+  if (/classif|label|heal|match|summary|site type|smoke|chat|plan checks|extract/.test(k) || (!images && tokens < 1500)) return "simple";
+  return "normal";
+}
+/** The reasoning effort for a call: fixed, or (auto) by complexity from QA_LLM_EFFORT_LEVELS ("simple,normal,hard" levels). */
+export function effortFor(setting: string | undefined, c: Complexity): string | undefined {
+  if (!setting || setting.toLowerCase() !== "auto") return setting;
+  const [s, n, h] = (env("QA_LLM_EFFORT_LEVELS") ?? "low,high,max").split(",").map((x) => x.trim());
+  return c === "hard" ? h ?? n ?? s : c === "normal" ? n ?? s : s;
+}
+/** Thinking uses answer tokens: room for it on top of the answer, by effort (an answer is never cut short by reasoning). */
+const thinkRoom = (e?: string) => (!e || /^(none|off|minimal)$/i.test(e) ? 0 : /^low$/i.test(e) ? 2000 : /^(medium|high)$/i.test(e) ? 8000 : 16_000);
+/** One id per process unless a caller gives its own (a run's id): providers use it to keep a conversation on one route. */
+const PROCESS_SESSION = `qa-${randomUUID()}`;
+/** The provider is OpenCode (its host is opencode.ai or a subdomain). */
+const isOpenCode = (base: string) => { try { return /(^|\.)opencode\.ai$/i.test(new URL(base).hostname); } catch { return false; } };
 
 // ---------------- configuration ----------------
 interface TierCfg { tier: Tier; base: string; model: string; key?: string; effort?: string; limits: QuotaLimits }
@@ -36,7 +72,9 @@ const env = (k: string) => process.env[k]?.trim() || undefined;
 function visionCfg(): TierCfg | undefined {
   const base = env("QA_LLM_VISION_BASE_URL") ?? env("QA_LLM_BASE_URL"), model = env("QA_LLM_VISION_MODEL") ?? env("QA_LLM_MODEL");
   if (!base || !model) return undefined;
-  return { tier: "vision", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_VISION_API_KEY") ?? env("QA_LLM_API_KEY"), effort: env("QA_LLM_VISION_REASONING_EFFORT") ?? env("QA_LLM_REASONING_EFFORT"), limits: limitsOf("QA_LLM_VISION", "QA_LLM") };
+  // OpenCode's key may be kept once as OPENCODE_API_KEY instead of being copied into QA_LLM_API_KEY.
+  const opencode = isOpenCode(base) ? env("OPENCODE_API_KEY") : undefined;
+  return { tier: "vision", base: base.replace(/\/$/, ""), model, key: env("QA_LLM_VISION_API_KEY") ?? env("QA_LLM_API_KEY") ?? opencode, effort: env("QA_LLM_VISION_REASONING_EFFORT") ?? env("QA_LLM_REASONING_EFFORT"), limits: limitsOf("QA_LLM_VISION", "QA_LLM") };
 }
 function fastCfg(): TierCfg | undefined {
   const v = visionCfg(), model = env("QA_LLM_FAST_MODEL");
@@ -76,8 +114,12 @@ export function agentModel(): string | undefined {
 }
 /** The in-flight call was stopped on purpose (a tester hint came in, or the user cancelled). */
 export class Interrupted extends Error {}
-const headers = (c: TierCfg) => ({ "content-type": "application/json", ...(c.key ? { authorization: `Bearer ${c.key}` } : {}) });
-const effort = (c: TierCfg) => (c.effort ? { reasoning_effort: c.effort } : {});
+/** The app names itself (OpenCode Go asks clients for their own user agent and a stable session per conversation). */
+export function requestHeaders(base: string, key?: string, session?: string): Record<string, string> {
+  return { "content-type": "application/json", "user-agent": "qa-orchestrator/0.1", ...(key ? { authorization: `Bearer ${key}` } : {}), ...(isOpenCode(base) ? { "x-opencode-session": session ?? PROCESS_SESSION } : {}) };
+}
+const headers = (c: TierCfg, session?: string) => requestHeaders(c.base, c.key, session);
+const effortBody = (e?: string) => (e ? { reasoning_effort: e } : {});
 /** User content with zero or more images (OpenAI format). */
 export const userContent = (text: string, images: ImageIn[]) => (images.length ? [{ type: "text", text }, ...images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.type};base64,${i.data}` } }))] : text);
 /** Waits on the model's call timeout and, if given, the caller's signal (which raises Interrupted). */
@@ -102,13 +144,13 @@ function retryAfter(r: Response): number {
   return Math.min(30_000, Math.max(500, Number.isFinite(ms) ? ms : 5000));
 }
 /** Sends one model request; a short 429/503 answer is waited out and sent once more, a lasting refusal is thrown. */
-async function send(c: TierCfg, body: { messages: { content: unknown }[] }, signal?: AbortSignal): Promise<Response> {
+async function send(c: TierCfg, body: { messages: { content: unknown }[] }, signal?: AbortSignal, session?: string): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     // Free-tier limits: wait for room in the minute; refuse (until midnight Pacific) once the day is used up.
     const q = await reserve(quotaKey(c), c.limits, estimateTokens(body.messages), (ms) => sleep(ms, signal));
     if (!q.ok) throw new ProviderRefused(429, true, `the daily limit of ${q.limit} requests for ${c.model} is used up (free tier); it resets at ${q.resetAt.toLocaleString()} (midnight Pacific time)`, q.resetAt.getTime() - Date.now());
     let r: Response;
-    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), body: JSON.stringify(body), signal: callSignal(signal) }); }
+    try { r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c, session), body: JSON.stringify(body), signal: callSignal(signal) }); }
     catch (e) { if (signal?.aborted) throw new Interrupted("interrupted"); throw new AgentUnavailable(`model not reachable: ${(e as Error).message}`); }
     if (r.status === 429 || r.status === 503 || r.status === 401 || r.status === 402 || r.status === 403) {
       const detail = (await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
@@ -141,8 +183,9 @@ export async function chatJson<T>(system: string, user: string, schema: object, 
   }
 }
 async function callJson<T>(c: TierCfg, system: string, user: string, schema: object, images: ImageIn[], opts: ChatOpts, fallback: boolean): Promise<T> {
+  const cx = complexityOf(opts.kind ?? "model call", images.length, estimateTokens([{ content: system }, { content: user }]), opts.complexity), eff = effortFor(c.effort, cx);
   const body = {
-    model: c.model, temperature: 0, max_tokens: opts.maxTokens ?? 500, ...effort(c),
+    model: c.model, temperature: 0, max_tokens: (opts.maxTokens ?? 500) + thinkRoom(eff), ...effortBody(eff),
     response_format: { type: "json_schema", json_schema: { name: "reply", schema } },
     // The AI exit of central redaction: every registered run secret and known secret pattern is removed from the text.
     messages: [{ role: "system", content: redactText(system) }, { role: "user", content: userContent(redactText(user), images) }],
@@ -151,8 +194,8 @@ async function callJson<T>(c: TierCfg, system: string, user: string, schema: obj
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   let ok = false, usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
   try {
-    const r = await send(c, body, opts.signal);
-    if (!r.ok) { await r.arrayBuffer().catch(() => {}); throw new AgentUnavailable(`model returned HTTP ${r.status}`); }
+    const r = await send(c, body, opts.signal, opts.session);
+    if (!r.ok) { const d = (await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 200); throw new AgentUnavailable(`model returned HTTP ${r.status}${d ? `: ${d}` : ""}`); }
     let j: { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     try { j = (await r.json()) as typeof j; } catch (e) { if (opts.signal?.aborted) throw new Interrupted("interrupted"); throw e; }
     usage = j.usage;
@@ -162,7 +205,7 @@ async function callJson<T>(c: TierCfg, system: string, user: string, schema: obj
   } finally {
     const ms = Date.now() - t0;
     opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(fallback ? { fallback: true } : {}), ...(opts.signal?.aborted ? { interrupted: true } : {}),
-      tokensIn: usage?.prompt_tokens ?? estimateTokens(body.messages), tokensOut: usage?.completion_tokens ?? 0 });
+      tokensIn: usage?.prompt_tokens ?? estimateTokens(body.messages), tokensOut: usage?.completion_tokens ?? 0, complexity: cx, ...(eff ? { effort: eff } : {}) });
     opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
   }
 }
@@ -173,12 +216,13 @@ async function callJson<T>(c: TierCfg, system: string, user: string, schema: obj
  */
 export async function chatStream(system: string, history: { role: "user" | "assistant"; content: string }[], user: string, images: ImageIn[], onDelta: (piece: string) => void, opts: ChatOpts & { maxTokens?: number } = {}): Promise<string> {
   const c = pick(images.length, opts.tier);
-  const body = { model: c.model, temperature: 0.2, max_tokens: opts.maxTokens ?? 700, stream: true, ...effort(c),
+  const cx = complexityOf(opts.kind ?? "chat reply", images.length, estimateTokens([{ content: system }, { content: user }, ...history]), opts.complexity), eff = effortFor(c.effort, cx);
+  const body = { model: c.model, temperature: 0.2, max_tokens: (opts.maxTokens ?? 700) + thinkRoom(eff), stream: true, ...effortBody(eff),
     messages: [{ role: "system", content: redactText(system) }, ...history.map((h) => ({ ...h, content: redactText(h.content) })), { role: "user", content: userContent(redactText(user), images) }] };
   const label = opts.kind ?? "chat reply", t0 = Date.now(); let ok = false, full = "";
   opts.onAi?.({ state: "start", label, at: new Date().toISOString() });
   try {
-    const r = await send(c, body, opts.signal);
+    const r = await send(c, body, opts.signal, opts.session);
     if (!r.ok || !r.body) { await r.arrayBuffer().catch(() => {}); throw new AgentUnavailable(`model returned HTTP ${r.status}`); }
     const dec = new TextDecoder(); let buf = "";
     try {
@@ -198,7 +242,7 @@ export async function chatStream(system: string, history: { role: "user" | "assi
     return full;
   } finally {
     const ms = Date.now() - t0;
-    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, ...(opts.signal?.aborted ? { interrupted: true } : {}) });
+    opts.log?.push({ kind: label, ms, images: images.length, ok, at: new Date(t0).toISOString(), model: c.model, tier: c.tier, complexity: cx, ...(eff ? { effort: eff } : {}), ...(opts.signal?.aborted ? { interrupted: true } : {}) });
     opts.onAi?.({ state: "end", label, at: new Date().toISOString(), ms, ok });
   }
 }
@@ -217,7 +261,7 @@ export async function warmUp(): Promise<number | undefined> {
   const res = await Promise.all(todo.map(async (c) => {
     try {
       const r = await fetch(`${c.base}/chat/completions`, { method: "POST", headers: headers(c), signal: callSignal(),
-        body: JSON.stringify({ model: c.model, max_tokens: 1, ...effort(c), messages: [{ role: "user", content: "ok" }] }) });
+        body: JSON.stringify({ model: c.model, max_tokens: 1, ...effortBody(effortFor(c.effort, "simple")), messages: [{ role: "user", content: "ok" }] }) });
       await r.arrayBuffer(); return r.ok;
     } catch { return false; }
   }));

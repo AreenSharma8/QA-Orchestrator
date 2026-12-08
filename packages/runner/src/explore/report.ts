@@ -24,7 +24,49 @@ export interface Report {
   graph: { mermaid: string };
   replay?: ExploreGraph["replay"];
   site?: ExploreGraph["site"];
-  survey?: { signUp: import("./journey.ts").JourneyResult[]; caseSource: string; cases: number; results: import("./journey.ts").JourneyResult[]; pages: { path: string; kind: string; sentTo?: string; cards: number; forms: number; links: number }[]; profile?: { path: string; fields: string[]; beyondSignUp: string[] }; checkout?: { path: string; fields: string[]; payments: string[] } };
+  survey?: { signUp: import("./journey.ts").JourneyResult[]; caseSource: string; cases: number; results: import("./journey.ts").JourneyResult[]; pages: { path: string; pageId?: string; kind: string; sentTo?: string; cards: number; forms: number; links: number; light?: boolean; reused?: boolean; a11y?: number }[]; profile?: { path: string; fields: string[]; beyondSignUp: string[] }; checkout?: { path: string; fields: string[]; payments: string[] }; blocked?: number; gaps?: string[]; templates?: NonNullable<import("./survey.ts").SiteMap["templates"]>; agents?: { laneCount: number; ms: number; done: number; failed: number; deferred: number } };
+  /** WICE: the coverage ledger (discovery, testing, verification kept apart) and the verification and regression results. */
+  ledger?: Ledger;
+  verification?: ExploreGraph["verification"];
+  regression?: ExploreGraph["regression"];
+}
+
+/**
+ * The coverage ledger (WICE section 17): discovery, test execution and verification counted separately, so discovery
+ * coverage is never shown as test success. Rates are fractions (0–1).
+ */
+export interface Ledger {
+  pages: { discovered: number; inspected: number; light: number; reused: number; notReached: number; failedToOpen: number };
+  elements: { discovered: number; interactive: number; actedOn: number };
+  components: { shared: number; onPages: number };
+  tests: { planned: number; executed: number; passed: number; failed: number; skipped: number; blocked: number; deferred: number; escalated: number; reusedPass: number };
+  accessibility: { pagesChecked: number; violations: Record<"critical" | "serious" | "moderate" | "minor", number> };
+  findings: { total: number; confirmed: number; suspected: number; not_reproduced: number; unverified: number };
+  regression: { written: number; discarded: number };
+  rates: { pageDiscovery: number; execution: number; passRate: number; failureRate: number; confirmedRate: number; accessibilityCoverage: number };
+}
+
+export function ledgerOf(g: ExploreGraph): Ledger {
+  const m = g.survey?.siteMap, pages = m?.pages ?? [], cases = g.survey?.cases ?? [], res = g.survey?.results ?? [];
+  const dec = (o: string) => cases.filter((c) => c.decision?.outcome === o).length;
+  const executed = res.filter((r) => r.result !== "skipped").length, passed = res.filter((r) => r.result === "pass").length, failed = res.filter((r) => r.result === "fail").length;
+  const notReached = (m?.gaps ?? []).filter((x) => /not inspected/.test(x)).length;
+  const els = g.states.flatMap((s) => s.elements);
+  const imp = { critical: 0, serious: 0, moderate: 0, minor: 0 };
+  for (const c of cases.filter((x) => x.type === "a11y")) imp[c.impact ?? "minor"]++;
+  const fl = g.findings ?? [], lab = (l: string) => fl.filter((f) => f.verification?.label === l).length;
+  const checked = pages.filter((p) => p.a11y && !p.a11y.error).length, inspected = pages.filter((p) => !p.sentTo && p.status !== undefined).length;
+  const r = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 1000 : 0);
+  return {
+    pages: { discovered: pages.length + notReached, inspected: pages.filter((p) => !p.light).length, light: pages.filter((p) => p.light).length, reused: pages.filter((p) => p.reused).length, notReached, failedToOpen: (m?.gaps ?? []).filter((x) => /could not be opened/.test(x)).length },
+    elements: { discovered: els.length, interactive: els.filter((e) => /button|link|textbox|checkbox|radio|combobox|menuitem|tab|switch|searchbox|slider/.test(e.role)).length, actedOn: els.filter((e) => e.status === "acted" || e.status === "covered").length },
+    components: { shared: (m?.components ?? []).filter((c) => c.pages.length > 1).length, onPages: (m?.components ?? []).reduce((n, c) => n + c.pages.length, 0) },
+    tests: { planned: cases.length, executed, passed, failed, skipped: res.filter((x) => x.result === "skipped").length, blocked: dec("BLOCK") + (g.survey?.blocked?.length ?? 0), deferred: dec("DEFER"), escalated: dec("ESCALATE"), reusedPass: dec("SKIP") },
+    accessibility: { pagesChecked: checked, violations: imp },
+    findings: { total: fl.length, confirmed: lab("confirmed"), suspected: lab("suspected"), not_reproduced: lab("not_reproduced"), unverified: lab("unverified") },
+    regression: { written: (g.regression ?? []).filter((x) => x.kept).length, discarded: (g.regression ?? []).filter((x) => !x.kept).length },
+    rates: { pageDiscovery: r(inspected, pages.length + notReached), execution: r(executed, cases.length), passRate: r(passed, executed), failureRate: r(failed, executed), confirmedRate: r(lab("confirmed"), fl.length), accessibilityCoverage: r(checked, pages.filter((p) => !p.light).length) },
+  };
 }
 
 const failedOf = (e: Edge) => (e.assertions ?? []).filter((a) => !a.pass);
@@ -59,7 +101,12 @@ export function buildReport(g: ExploreGraph): Report {
     run: { startUrl: g.startUrl, ms: g.ms, stoppedBecause: g.stoppedBecause, steps: g.steps, playbooks: g.playbooks, data: g.data, logout: g.logout, signIn: g.signIn },
     summary: { pages: pages.length, elements: total, failedChecks: findings.filter((f) => f.kind === "fail").length, absent: findings.filter((f) => f.kind === "absent").length, coverage: coverage(g) },
     ai: g.ai, labels: g.labels, findings, capabilities: g.capabilities ?? [], pages, graph: { mermaid: toMermaid(g) }, ...(g.replay ? { replay: g.replay } : {}), ...(g.site ? { site: g.site } : {}),
-    ...(g.survey ? { survey: { signUp: g.survey.signUp, caseSource: g.survey.caseSource, cases: g.survey.cases.length, results: g.survey.results, pages: (g.survey.siteMap?.pages ?? []).map((p) => ({ path: p.path, kind: p.kind, ...(p.sentTo ? { sentTo: p.sentTo } : {}), cards: p.cardGroups.reduce((n, c) => n + c.count, 0), forms: p.forms.length, links: p.links.length })), ...(g.survey.siteMap?.profile ? { profile: g.survey.siteMap.profile } : {}), ...(g.survey.siteMap?.checkout ? { checkout: g.survey.siteMap.checkout } : {}) } } : {}),
+    ...(g.survey ? { survey: { signUp: g.survey.signUp, caseSource: g.survey.caseSource, cases: g.survey.cases.length, results: g.survey.results,
+      pages: (g.survey.siteMap?.pages ?? []).map((p) => ({ path: p.path, pageId: p.pageId, kind: p.kind, ...(p.sentTo ? { sentTo: p.sentTo } : {}), cards: p.cardGroups.reduce((n, c) => n + c.count, 0), forms: p.forms.length, links: p.links.length, ...(p.light ? { light: true } : {}), ...(p.reused ? { reused: true } : {}), ...(p.a11y ? { a11y: p.a11y.violations } : {}) })),
+      ...(g.survey.siteMap?.profile ? { profile: g.survey.siteMap.profile } : {}), ...(g.survey.siteMap?.checkout ? { checkout: g.survey.siteMap.checkout } : {}),
+      ...(g.survey.blocked?.length ? { blocked: g.survey.blocked.length } : {}), ...(g.survey.siteMap?.gaps?.length ? { gaps: g.survey.siteMap.gaps } : {}), ...(g.survey.siteMap?.templates?.length ? { templates: g.survey.siteMap.templates } : {}),
+      ...(g.survey.agents ? { agents: { laneCount: g.survey.agents.laneCount, ms: g.survey.agents.ms, done: g.survey.agents.done, failed: g.survey.agents.failed, deferred: g.survey.agents.deferred } } : {}) } } : {}),
+    ...(g.survey || g.verification ? { ledger: ledgerOf(g) } : {}), ...(g.verification ? { verification: g.verification } : {}), ...(g.regression ? { regression: g.regression } : {}),
   };
 }
 
@@ -75,8 +122,28 @@ export function reportMarkdown(r: Report): string {
   out.push(`**Run:** ${r.run.steps} action(s) in ${Math.round(r.run.ms / 1000)} s; stopped: ${r.run.stoppedBecause}.${r.run.playbooks ? ` Playbooks: ${r.run.playbooks.names.join(", ") || "none"} (${r.run.playbooks.source}).` : ""}${r.run.data ? ` Form data seed ${r.run.data.seed} (${r.run.data.locale}).` : ""}${r.run.signIn ? ` Sign-in: ${r.run.signIn.note}.` : ""}${r.run.logout ? ` Logout: ${r.run.logout.note}.` : ""}`, "");
   if (r.ai) out.push(`**AI:** ${r.ai.calls} model call(s)${r.ai.failed ? ` (${r.ai.failed} failed)` : ""}, ${r.ai.tokensIn} tokens in, ${r.ai.tokensOut} out, cost ${usd(r.ai.usd)}${r.ai.budgetUsd !== undefined ? ` of a ${usd(r.ai.budgetUsd)} budget${r.ai.budgetSpent ? " (spent: the model was not asked after that)" : ""}` : ""}.${r.labels ? ` Labels: ${r.labels.human ?? 0} by people, ${r.labels.verified ?? 0} verified earlier, ${r.labels.rule} by rule, ${r.labels.model} by the model, ${r.labels.unknown} unknown.` : ""}`, "");
   if (r.replay) { const n = (k: string) => r.replay!.steps.filter((x) => x.result === k).length; out.push(`**Replay:** ${r.replay.steps.length} recorded step(s): ${n("same")} the same, ${n("other-checks")} with other check results, ${n("other-state")} led elsewhere, ${n("diverged")} could not be replayed.`, ""); }
-  const fails = r.findings.filter((f) => f.kind === "fail");
-  out.push("## Failed checks", "");
+  if (r.verification) out.push(`**Verified findings:** ${r.verification.confirmed} confirmed, ${r.verification.suspected} suspected, ${r.verification.not_reproduced} not reproduced, ${r.verification.unverified} unverified. Only confirmed findings are bugs; the others are listed separately below.`, "");
+  if (r.ledger) {
+    const l = r.ledger, pct = (x: number) => `${Math.round(x * 100)}%`;
+    out.push("## Coverage ledger", "", "Discovery, testing and verification are counted separately: a page found is not a page tested, and a test run is not a bug confirmed.", "",
+      "| Area | Counts |", "|---|---|",
+      `| Pages | ${l.pages.discovered} discovered, ${l.pages.inspected} inspected in depth, ${l.pages.light} light checks, ${l.pages.reused} reused (unchanged since the last run), ${l.pages.notReached} not reached, ${l.pages.failedToOpen} failed to open (discovery coverage ${pct(l.rates.pageDiscovery)}) |`,
+      `| Elements | ${l.elements.discovered} recorded, ${l.elements.interactive} interactive, ${l.elements.actedOn} acted on or covered |`,
+      `| Shared components | ${l.components.shared} (header, footer, forms reused across pages), on ${l.components.onPages} page(s) |`,
+      `| Test cases | ${l.tests.planned} planned, ${l.tests.executed} executed (${pct(l.rates.execution)}), ${l.tests.passed} passed, ${l.tests.failed} failed, ${l.tests.reusedPass} skipped as unchanged and passing, ${l.tests.deferred} deferred, ${l.tests.blocked} blocked, ${l.tests.escalated} escalated |`,
+      `| Accessibility | ${l.accessibility.pagesChecked} page(s) checked with axe-core (${pct(l.rates.accessibilityCoverage)}); violations: ${l.accessibility.violations.critical} critical, ${l.accessibility.violations.serious} serious, ${l.accessibility.violations.moderate} moderate, ${l.accessibility.violations.minor} minor |`,
+      `| Findings | ${l.findings.total}: ${l.findings.confirmed} confirmed, ${l.findings.suspected} suspected, ${l.findings.not_reproduced} not reproduced, ${l.findings.unverified} unverified (confirmed rate ${pct(l.rates.confirmedRate)}) |`,
+      `| Regression tests | ${l.regression.written} written, ${l.regression.discarded} discarded |`, "");
+  }
+  if (r.regression?.length) { out.push("## Regression tests", "", "Each file fails while its bug exists and passes once it is fixed (`npx playwright test`).", ""); for (const x of r.regression) out.push(`- **${x.id}:** ${x.kept ? `\`regression/${x.file?.split(/[\\/]/).pop()}\` — ${x.note}` : `no test (${x.note})`}`); out.push(""); }
+  const fails = r.findings.filter((f) => f.kind === "fail" && (!f.verification || f.verification.label === "confirmed"));
+  const others = r.findings.filter((f) => f.verification && f.verification.label !== "confirmed");
+  if (others.length) {
+    out.push("## Findings that are not confirmed bugs", "", "| Label | Finding | Why | Evidence |", "|---|---|---|---|");
+    for (const f of others) out.push(`| ${f.verification!.label.replace("_", " ")} | ${esc(f.description ?? `${f.playbook}/${f.check}`)}: ${esc(f.actual ?? "").slice(0, 160)} | ${esc(f.verification!.note).slice(0, 200)} | ${f.screenshot ? `[screenshot](evidence/${f.screenshot.split(/[\\/]/).pop()})` : "—"} |`);
+    out.push("");
+  }
+  out.push(r.verification ? "## Confirmed bugs (failed checks reproduced in a fresh browser)" : "## Failed checks", "");
   if (!fails.length) out.push("None.", "");
   else { out.push("| Step | Check | Element | Expected | Actual | Evidence |", "|---|---|---|---|---|---|"); for (const f of fails) out.push(`| ${f.step} | ${f.playbook}/${f.check} | ${esc(f.elementName ?? "")} | ${esc(f.expected ?? "")} | ${esc(f.actual ?? "").slice(0, 200)} | ${f.screenshot ? `[screenshot](evidence/${f.screenshot.split(/[\\/]/).pop()})` : "—"} ${f.url ? `<${f.url}>` : ""} |`); out.push(""); }
   if (r.survey) {

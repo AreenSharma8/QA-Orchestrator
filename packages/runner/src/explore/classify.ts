@@ -78,7 +78,7 @@ export function ruleLabel(e: Interactable, onSite?: (u: string) => boolean): Lab
   return undefined;
 }
 
-export interface ClassifyContext { url: string; title: string; onSite?: (u: string) => boolean; signal?: AbortSignal; log?: AiCall[]; /** The state's fingerprint, for the freshness of stored labels. */ state?: string }
+export interface ClassifyContext { url: string; title: string; onSite?: (u: string) => boolean; signal?: AbortSignal; log?: AiCall[]; /** The state's fingerprint, for the freshness of stored labels. */ state?: string; /** Rules and stored labels only (the model is asked later, when the page is acted on). */ noModel?: boolean }
 
 /** Classifies elements with rules, a run cache and batched model calls. One instance per run. */
 export class Classifier {
@@ -143,7 +143,7 @@ export class Classifier {
     const size = this.o.batch ?? 40;
     for (let i = 0; i < ask.length; i += size) {
       const chunk = ask.slice(i, i + size);
-      const asked = this.modelOn, got = asked ? await this.ask(chunk, ctx) : undefined;
+      const asked = this.modelOn && !ctx.noModel, got = asked ? await this.ask(chunk, ctx) : undefined;
       for (const e of chunk) {
         const l = got?.get(e.id) ?? { intent: "unknown" as const, confidence: 0, reason: this.whyNone(asked, !!got), source: "none" as const };
         if (l.source === "model") this.cache.set(keyOf(e), l); // "unknown" is not cached: a later page may get a label

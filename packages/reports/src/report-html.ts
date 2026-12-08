@@ -203,7 +203,12 @@ table.uic{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}tabl
  * One document for the whole run: cover with every defect and security finding, the QA Issue Report for each
  * functional defect, then Security findings and the UI & UX review. Images must be data: URLs.
  */
-export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[] } = {}): string {
+/** Findings that are not confirmed bugs (WICE verification): listed in their own section, never as defects. */
+export interface PdfOtherFinding { id: string; title: string; label: "suspected" | "not_reproduced" | "unverified"; note: string }
+const otherHtml = (rows: PdfOtherFinding[]) => `<div class="report"><h1>Findings that are not confirmed bugs</h1>
+  <p>Each finding was re-run in a fresh browser. Only reproduced findings with an objective check (an HTTP status, a console error, an accessibility rule, a saved value) are confirmed bugs, listed above. These are listed separately: <b>suspected</b> ones are judgments that need a person to look, <b>not reproduced</b> ones did not happen again (likely flaky), and <b>unverified</b> ones could not be re-run automatically.</p>
+  <table class="idx"><thead><tr><th>ID</th><th>Finding</th><th>Label</th><th>Why</th></tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r.id)}</b></td><td>${esc(r.title)}</td><td>${esc(r.label.replace("_", " "))}</td><td>${esc(r.note)}</td></tr>`).join("")}</tbody></table></div>`;
+export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[]; others?: PdfOtherFinding[] } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
   const secRows = (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");
   const allHigh = reports.filter((r) => /high/i.test(r.priority ?? "")).length + secRows.filter((f) => f.risk === "High").length;
@@ -224,5 +229,5 @@ export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: {
   const body = parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
     <div class="meta"><span>Type <b>${esc(p.i.type)}</b></span><span>Priority <b>${esc(p.i.priority ?? "-")}</b></span><span>Labels <b>${esc(p.i.labels.join(", ") || "-")}</b></span><span>Reported <b>${esc(p.i.created.replace("T", " ").slice(0, 19))} UTC</b></span></div>
     ${p.card}${p.extra}</div>`).join("");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}${extra.timeline?.length ? `<div class="report">${timelineHtml(extra.timeline)}</div>` : ""}</div></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.others?.length ? otherHtml(extra.others) : ""}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}${extra.timeline?.length ? `<div class="report">${timelineHtml(extra.timeline)}</div>` : ""}</div></html>`;
 }

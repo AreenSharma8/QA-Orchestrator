@@ -521,14 +521,45 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         const knowledge = K ? await L.classifierFor(K, inp.workspaceId ?? "", L.siteOf(inp.target)).catch(() => undefined) : undefined;
         if (knowledge) step(`Explore · knowledge: ${knowledge.known} label(s) known for ${L.siteOf(inp.target)} (${knowledge.human} set by people, ${knowledge.verified} verified)`);
         const startedAt = new Date();
+        // WICE: pages recorded by earlier runs (reused while unchanged), and fresh contexts for the worker lanes and for
+        // verification, with this run's own scope blocking (private hosts, leaving the site).
+        const domain = L.siteOf(inp.target);
+        const previousPages = K ? (await K.pages(inp.workspaceId ?? "", domain).catch(() => [])).map((x) => ({ path: x.path, pageId: x.pageId, fingerprint: x.fingerprint, inventory: x.inventory as import("./explore/survey.ts").PageInventory, results: x.results as Record<string, string> | undefined, since: x.updatedAt, runId: x.runId })) : [];
+        if (previousPages.length) step(`Explore · ${previousPages.length} page(s) known from earlier runs: unchanged ones are reused, not inspected again`);
+        const openContext = async (oc: { storageState?: unknown }) => {
+          const c = await browser.newContext({ viewport: { width: inp.profile.width, height: inp.profile.height }, isMobile: inp.profile.mobile, hasTouch: inp.profile.mobile, locale: "en-US", timezoneId: "UTC", ...(oc.storageState ? { storageState: oc.storageState as never } : {}) });
+          await c.addInitScript(NAME_SHIM);
+          let lp: Page | undefined;
+          await c.route("**/*", (route) => {
+            const r = route.request(); let host = "";
+            try { host = new URL(r.url()).hostname; } catch { return route.continue(); }
+            if (/^(data|blob):/.test(r.url())) return route.continue();
+            if (isPrivateHost(host) && !allowPrivate) return route.abort("blockedbyclient");
+            if (r.isNavigationRequest() && r.frame() === lp?.mainFrame() && !onSite(r.url())) return route.abort("blockedbyclient");
+            return route.continue();
+          });
+          lp = await c.newPage();
+          return { page: lp, close: () => c.close() };
+        };
+        let lastWice = 0;
+        const wice = (pg: import("./explore/graph.ts").ExploreGraph) => {
+          if (Date.now() - lastWice < 1000) return; lastWice = Date.now();
+          const m = pg.survey?.siteMap, res = pg.survey?.results ?? [], cs = pg.survey?.cases ?? [];
+          inp.emit({ type: "wice", progress: { pages: m?.pages.length ?? 0, inspected: m?.pages.filter((p) => !p.light).length ?? 0, light: m?.pages.filter((p) => p.light).length ?? 0, reused: m?.pages.filter((p) => p.reused).length ?? 0,
+            elements: pg.states.reduce((n, s) => n + s.elements.length, 0), components: m?.components?.length ?? 0, cases: cs.length, executed: res.filter((r) => r.result !== "skipped").length,
+            passed: res.filter((r) => r.result === "pass").length, failed: res.filter((r) => r.result === "fail").length, skipped: res.filter((r) => r.result === "skipped").length,
+            deferred: cs.filter((c) => c.decision?.outcome === "DEFER").length, a11y: cs.filter((c) => c.type === "a11y").length, ms: pg.ms } });
+        };
         const g = await exploreGraph(page, inp.target, {
+          openContext, workers: Number(process.env.QA_WORKERS ?? 4), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? 40), regressionDir: path.join(dir, "regression"),
+          onAgents: (a) => inp.emit({ type: "agents", agents: a }),
           isStopped: () => stopped || Date.now() > inp.deadline - 60_000,
           maxMinutes: Math.max(2, Math.floor((inp.deadline - Date.now()) / 60_000) - 2),
           log: (l) => step(`Explore · ${l}`, /check\(s\) failed/.test(l) ? "fail" : "info"),
           classifier: knowledge?.classifier, survey: true,
           signIn: inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
           data: new TestData(), evidenceDir: path.join(dir, "evidence"),
-          onProgress: (pg) => { try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
+          onProgress: (pg) => { wice(pg); try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
         });
         fs.mkdirSync(dir, { recursive: true });
         const report = R.buildReport(g);
@@ -538,7 +569,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         fs.writeFileSync(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
         const { writeSurveyFiles } = await import("./explore/survey.ts");
         if (writeSurveyFiles(dir, g.survey).length) step(`Explore · walk-through: ${g.survey!.siteMap?.pages.length ?? 0} page(s) in the site map; ${g.survey!.results.filter((r) => r.result === "pass").length} of ${g.survey!.cases.length} test case(s) passed`, g.survey!.results.some((r) => r.result === "fail") ? "warn" : "pass");
-        if (K) { try { const r = await L.recordRun(K, g, { workspaceId: inp.workspaceId ?? "", startedAt }); step(`Explore · knowledge: run saved to the database (${r.verified} verified label(s) learnt)`); } catch (e) { step(`Explore · knowledge: could not save the run (${(e as Error).message.slice(0, 120)})`, "warn"); } finally { await K.close().catch(() => {}); } }
+        if (report.ledger) { const l = report.ledger; inp.emit({ type: "wice", progress: { pages: l.pages.discovered, inspected: l.pages.inspected, light: l.pages.light, reused: l.pages.reused, elements: l.elements.discovered, components: l.components.shared, cases: l.tests.planned, executed: l.tests.executed, passed: l.tests.passed, failed: l.tests.failed, skipped: l.tests.skipped, deferred: l.tests.deferred, a11y: l.accessibility.violations.critical + l.accessibility.violations.serious + l.accessibility.violations.moderate + l.accessibility.violations.minor, confirmed: l.findings.confirmed, suspected: l.findings.suspected, notReproduced: l.findings.not_reproduced, unverified: l.findings.unverified, regression: l.regression.written, ms: g.ms } }); }
+        if (K) {
+          try {
+            const r = await L.recordRun(K, g, { workspaceId: inp.workspaceId ?? "", startedAt }); step(`Explore · knowledge: run saved to the database (${r.verified} verified label(s) learnt)`);
+            if (g.survey?.pagesToSave?.length) { await K.savePages(inp.workspaceId ?? "", domain, g.survey.pagesToSave.map((x) => ({ ...x, runId: r.runId }))); step(`Explore · knowledge: ${g.survey.pagesToSave.length} page(s) remembered for the next run (an unchanged page is reused, not inspected again)`); }
+          } catch (e) { step(`Explore · knowledge: could not save the run (${(e as Error).message.slice(0, 120)})`, "warn"); } finally { await K.close().catch(() => {}); }
+        }
         fs.rmSync(path.join(dir, "report.partial.md"), { force: true }); // the full report replaces it
         for (const f of g.findings ?? []) {
           const shot = f.screenshot ? path.relative(inp.outDir, f.screenshot).split(path.sep).join("/") : undefined;
@@ -547,9 +584,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             : f.playbook === "test_case" ? `Test case ${(f.description ?? f.check).slice(0, 80)}: ${(f.actual ?? "").slice(0, 70)}`
             : f.playbook === "survey" ? `Sign-up · ${(f.description ?? f.check).slice(0, 60)}: ${(f.actual ?? "").slice(0, 80)}`
             : `Explore: ${f.playbook}/${f.check} failed on "${(f.elementName ?? "").slice(0, 60)}"`;
+          const v = f.verification, reg = f.regression?.file ? path.relative(inp.outDir, f.regression.file).split(path.sep).join("/") : undefined;
+          const vtext = v ? `\nVerification: ${{ confirmed: "Confirmed", suspected: "Suspected", not_reproduced: "Not reproduced", unverified: "Unverified" }[v.label]} — ${v.note}${reg ? `\nRegression test: ${reg}` : ""}` : "";
+          const extra = { ...(v ? { verification: v.label, verificationNote: v.note } : {}), ...(reg ? { regression: reg } : {}) };
           await defect(f.kind === "fail"
-            ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}) }
-            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.` }, false);
+            ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}${vtext}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}), ...extra }
+            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.${vtext}`, ...extra }, false);
         }
         const c = report.summary;
         step(`Explore · done: ${c.elements.pass} element(s) passed, ${c.elements.fail} failed, ${c.elements.skipped} skipped; ${c.failedChecks} failed check(s), ${c.absent} missing; coverage ${c.coverage.percent}%${g.signIn ? `; ${g.signIn.note}` : ""}`, c.failedChecks ? "fail" : "pass");

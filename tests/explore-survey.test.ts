@@ -69,7 +69,7 @@ test("test cases written from the map and run: pages open, a broken footer link 
 
 test("the files: site-map.md / test-cases.md next to the report; the report has the walk-through sections; a reviewed list is read from <host>.cases.json", () => {
   const dir = path.join(tmp, "out");
-  assert.deepEqual(writeSurveyFiles(dir, g.survey), ["site-map.md", "site-map.json", "test-cases.md", "test-cases.json"]);
+  assert.deepEqual(writeSurveyFiles(dir, g.survey), ["site-map.md", "site-map.json", "test-plan.md", "test-cases.md", "test-cases.json"]);
   const sm = fs.readFileSync(path.join(dir, "site-map.md"), "utf8");
   assert.match(sm, /Beyond the sign-up: \*\*Mobile number, Address\*\*/);
   assert.match(sm, /Footer · .*Shipping Information/);

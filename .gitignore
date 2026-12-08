@@ -28,3 +28,6 @@ apps/web/out/
 
 # explore knowledge store for command-line runs without DATABASE_URL (QA_KNOWLEDGE_DB)
 .qa/
+
+# Browser Use lane (Python virtual environment)
+ai/.venv/

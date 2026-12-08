@@ -273,12 +273,32 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   });
   r.get("/sessions/:id/files/:name", auth(), async (req, reply) => {
     const name = req.params.name;
-    if (!/^(final\.png|D\d{1,3}(-console|-network)?\.png|trace\.zip|console\.log)$/.test(name)) return reply.code(400).send({ error: "bad file name" });
-    const f = path.join(await runDir(req), /^D\d/.test(name) ? "shots" : "", name);
+    // D<n>.png: the live run's shots; other <name>.png: the explore engine's annotated evidence (explore/evidence/).
+    const fixed = /^(final\.png|D\d{1,3}(-console|-network)?\.png|trace\.zip|console\.log)$/.test(name), evidence = !fixed && /^[A-Za-z0-9][\w-]{0,80}\.png$/.test(name);
+    if (!fixed && !evidence) return reply.code(400).send({ error: "bad file name" });
+    const f = path.join(await runDir(req), /^D\d/.test(name) ? "shots" : evidence ? path.join("explore", "evidence") : "", name);
     if (!fs.existsSync(f)) return reply.code(404).send({ error: "not found" });
     reply.header("cache-control", "private, max-age=300");
     if (name === "trace.zip") reply.header("content-disposition", `attachment; filename="${req.params.id}-trace.zip"`);
     return sendFile(reply, f, name.endsWith(".png") ? "image/png" : name.endsWith(".zip") ? "application/zip" : "text/plain; charset=utf-8");
+  });
+
+  // WICE: the walk-through's files (report, site map, test plan, test cases) and the regression tests of confirmed bugs.
+  r.get("/sessions/:id/explore/:name", auth(), async (req, reply) => {
+    const name = req.params.name;
+    if (!/^(report\.json|report\.md|site-map\.(md|json)|test-plan\.md|test-cases\.(md|json)|plan-blocked\.json)$/.test(name)) return reply.code(400).send({ error: "bad file name" });
+    const f = path.join(await runDir(req), "explore", name);
+    if (!fs.existsSync(f)) return reply.code(404).send({ error: "not found" });
+    reply.header("cache-control", "private, no-cache");
+    return sendFile(reply, f, name.endsWith(".json") ? "application/json" : "text/markdown; charset=utf-8");
+  });
+  r.get("/sessions/:id/regression/:name", auth(), async (req, reply) => {
+    const name = req.params.name;
+    if (!/^bug-[\w-]{1,80}\.spec\.ts$/.test(name)) return reply.code(400).send({ error: "bad file name" });
+    const f = path.join(await runDir(req), "explore", "regression", name);
+    if (!fs.existsSync(f)) return reply.code(404).send({ error: "not found" });
+    reply.header("content-disposition", `attachment; filename="${name}"`);
+    return sendFile(reply, f, "text/plain; charset=utf-8");
   });
 
   // ---------- Jira: settings, drafts, push, exported log ----------
