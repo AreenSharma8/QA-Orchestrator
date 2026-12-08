@@ -202,9 +202,13 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   registerSecrets(run.id, [credentials?.username, credentials?.password, ...data.map((d) => d.value)]);
   let summary: RunSummary;
   const deadline = Date.now() + RUN_LIMIT_MS;
+  // Time held back for the cross-browser grid, which runs after the test: without it the test (which explores until its
+  // deadline) leaves the grid nothing, and every cell is skipped with "the run's time limit was reached".
+  const gridOn = await gridSettings(row.workspace_id).then((g) => g.enabled && g.browsers.length > 0 && g.viewports.length > 0).catch(() => false);
+  const gridReserve = gridOn ? Math.min(RUN_LIMIT_MS / 4, Math.max(0, Number(process.env.QA_GRID_RESERVE_S ?? 300)) * 1000) : 0;
   try {
     summary = await liveRun({
-      target: row.target_url, plan, outDir, profile, credentials, data, deadline, workspaceId: row.workspace_id,
+      target: row.target_url, plan, outDir, profile, credentials, data, deadline: deadline - gridReserve, workspaceId: row.workspace_id,
       emit: (e) => live.emit(e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
       hints: async () => {
@@ -234,7 +238,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
   // Cross-browser grid: the visited pages in every chosen browser and screen size at once, each in its own sandbox.
-  if (summary.outcome === "completed" || summary.outcome === "defect_detected") await crossBrowserGrid(run, row, summary, outDir, live, deadline).catch((e) => console.error("[grid]", run.id, e));
+  if (summary.outcome === "completed" || summary.outcome === "defect_detected") await crossBrowserGrid(run, row, summary, outDir, live, Math.max(deadline, Date.now() + gridReserve)).catch((e) => console.error("[grid]", run.id, e));
   await live.flush(); // every live event is stored before the run's final state
   // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
   await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));

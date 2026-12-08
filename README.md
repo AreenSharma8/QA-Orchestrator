@@ -259,6 +259,7 @@ npx tsx apps/cli/scripts/benchmark.ts --sizes 20,50,100,160 --workers 8 --repeat
 | `QA_KNOWLEDGE_DB` | Knowledge file for command-line runs without `DATABASE_URL` (SQLite) |
 | `QA_SIGNUP=off` | Turn self-service sign-up off (invites only) |
 | `QA_GRID=0` | Turn the cross-browser grid off for every workspace |
+| `QA_GRID_RESERVE_S` | Run time kept for the cross-browser grid after the test (default 300 s, at most a quarter of the run); the test stops that much earlier |
 | `QA_SCHEDULER=0`, `QA_SCHEDULE_TICK_S` | Turn monitoring schedules off; how often due schedules are checked |
 | `QA_BROWSER_SERVERS`, `QA_BROWSERSTACK_*`, `QA_LT_*` | Remote browsers and cloud device providers |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Single sign-on |
