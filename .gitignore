@@ -31,3 +31,7 @@ apps/web/out/
 
 # Browser Use lane (Python virtual environment)
 ai/.venv/
+
+# Playwright output and old archives
+test-results/
+*.tar.gz

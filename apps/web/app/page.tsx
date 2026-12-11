@@ -53,7 +53,7 @@ function Workspace({ me }: { me: ReturnType<typeof useMe>["me"] }) {
       <TopBar me={me} active={session ? { url: session.target_url, state: session.state } : undefined} onWorkspaceChange={() => { select(undefined); window.location.reload(); }} />
       <div role="tablist" aria-label="Workspace panes" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line bg-canvas px-3 py-2 xl:hidden">
         {TABS.map(([t, label]) => (
-          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`capsule ${t === "chat" ? "md:hidden" : ""} ${tab === "chat" && t === "browser" ? "md:bg-gradient-to-b md:from-white md:to-[#dcebff] md:text-[#0a2e6e] md:shadow-[inset_0_0_0_1px_rgb(31_124_245/0.35)]" : ""}`}>{label}</button>
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`capsule ${t === "chat" ? "md:hidden" : ""} ${tab === "chat" && t === "browser" ? "md:bg-night md:text-lime" : ""}`}>{label}</button>
         ))}
       </div>
       {sessionError ? (

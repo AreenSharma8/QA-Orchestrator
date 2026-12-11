@@ -11,14 +11,14 @@ import http from "node:http";
  *   - /flaky answers 500 the first two times it is opened               not reproducible
  * `fixed: true` serves the same site without the seeded bugs (a regression test must pass there).
  */
-export interface WiceSite { url: string; close: () => void; settings: { fixed: boolean; slowMs: number; headline: string }; hits: Map<string, number> }
+export interface WiceSite { url: string; close: () => void; settings: { fixed: boolean; slowMs: number; headline: string; /** A new bug for the modified-site benchmark: a gift-card page that answers 503. */ regression?: boolean }; hits: Map<string, number> }
 
 export function startWiceSite(o: { pages?: number } = {}): Promise<WiceSite> {
   const total = Math.max(12, o.pages ?? 30);
   const fixedPages = ["/", "/catalog", "/about", "/contact", "/account", "/login", "/status", "/flaky"];
   const docs = Math.max(2, Math.floor((total - fixedPages.length) / 3));
   const products = Math.max(4, total - fixedPages.length - docs);
-  const settings = { fixed: false, slowMs: 0, headline: "Welcome to Shopwise" };
+  const settings: WiceSite["settings"] = { fixed: false, slowMs: 0, headline: "Welcome to Shopwise", regression: false };
   const hits = new Map<string, number>(), users = new Map<string, { password: string; name: string; phone?: string; address?: string }>(), sessions = new Map<string, string>();
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url!, "http://x"), p = u.pathname.replace(/\/+$/, "") || "/";
@@ -30,7 +30,7 @@ export function startWiceSite(o: { pages?: number } = {}): Promise<WiceSite> {
     if (settings.slowMs) await new Promise((r) => setTimeout(r, settings.slowMs));
     const header = `<header><nav><a href="/">Home</a> <a href="/catalog">Catalogue</a> <a href="/about">About</a> <a href="/contact">Contact</a> <a href="/account">Account</a> <a href="/docs/1">Docs</a></nav></header>`;
     const footer = `<footer><h4>Quick Links</h4><a href="/">Home</a> <a href="/catalog">Catalogue</a> <a href="/docs/1">Docs</a>
-      <h4>Help</h4><a href="/status">Service status</a> <a href="${settings.fixed ? "/about" : "/old-terms"}">Terms</a> <a href="/flaky">Flaky page</a>
+      <h4>Help</h4><a href="/status">Service status</a> <a href="${settings.fixed ? "/about" : "/old-terms"}">Terms</a> <a href="/flaky">Flaky page</a>${settings.regression ? ` <a href="/gift-cards">Gift cards</a>` : ""}
       <h4>Get in touch</h4><a href="tel:+919876543210">+91 98765 43210</a> <a href="mailto:help@shopwise.test">help@shopwise.test</a></footer>`;
     const page = (title: string, main: string) => `<!doctype html><html lang="en"><head><title>${title} · Shopwise</title></head><body>${header}<main><h1>${title}</h1>${main}</main>${footer}</body></html>`;
     const img = (alt: string) => `<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"${settings.fixed || alt ? ` alt="${alt || "photo"}"` : ""}>`;
@@ -61,6 +61,7 @@ export function startWiceSite(o: { pages?: number } = {}): Promise<WiceSite> {
       <label>Full name <input name="name" value="${rec.name}"></label> <label>Email <input type="email" name="email" value="${user}" readonly></label>
       <label>Mobile number <input type="tel" name="phone" id="ph" value="${rec.phone ?? ""}"></label> <label>Address <input name="address" id="ad" value="${rec.address ?? ""}"></label>
       <button>Save changes</button></form><p id="msg" role="status"></p>`)); }
+    if (p === "/gift-cards" && settings.regression) return send(503, page("Gift cards", `<p>Service unavailable</p>`));
     if (p === "/status") return send(settings.fixed ? 200 : 500, page("Service status", `<p>${settings.fixed ? "All systems normal" : "Internal error"}</p>`));
     if (p === "/flaky") return send(!settings.fixed && (hits.get("/flaky") ?? 0) <= 2 ? 500 : 200, page("Flaky page", `<p>Sometimes slow.</p>`));
     const d = /^\/docs\/(\d+)$/.exec(p); if (d && Number(d[1]) <= docs) return send(200, page(`Doc ${d[1]}`, `<article><p>Guide number ${d[1]}.</p>${Number(d[1]) < docs ? `<a href="/docs/${Number(d[1]) + 1}">Next guide</a>` : ""}</article>`));

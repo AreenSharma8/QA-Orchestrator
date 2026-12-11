@@ -8,7 +8,9 @@ export interface Defect { id: string; kind: "http_5xx" | "http_4xx" | "request_f
   /** WICE verification: confirmed (reproduced in a fresh browser, objective check), suspected, not reproduced, unverified. */
   verification?: "confirmed" | "suspected" | "not_reproduced" | "unverified"; verificationNote?: string;
   /** The regression test file written for a confirmed bug (relative to the run folder). */
-  regression?: string }
+  regression?: string;
+  /** Where an explore-engine finding came from (playbook, check, element, axe impact): the defect registry's stable identity. */
+  origin?: { playbook?: string; check?: string; element?: string; rule?: string; impact?: string } }
 /** WICE progress for the dashboard: discovery, testing and verification counted separately. */
 export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
 /** The manager and its worker lanes (the live agent view). */

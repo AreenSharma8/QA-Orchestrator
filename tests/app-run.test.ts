@@ -109,7 +109,8 @@ test("live run: streams frames, network and defects; records a scrubbed HAR and 
   assert.equal(s.run.login, "passed", JSON.stringify(s.run.steps));
   assert.ok(s.run.steps.some((x: { text: string }) => /Did not click "Place order"/.test(x.text)) || !s.run.steps.some((x: { text: string }) => /Place order/.test(x.text)));
   assert.ok(s.run.steps.some((x: { text: string }) => x.text === "Cart shows a total"), "journey reached the cart");
-  assert.match(s.messages.at(-1).body.text, /Run finished with \d+ defects?/);
+  // The chat counts confirmed defects from the registry, and says how many raw findings they came from.
+  assert.match(s.messages.at(-1).body.text, /Run finished across \d+ page\(s\) and \d+ requests: \d+ confirmed defects? in the registry \(\d+ new, \d+ resolved\), from \d+ raw findings?\./);
 
   const net = (await owner.get(`/sessions/${sid}/network`)).json as any[];
   const broken = net.find((n) => n.url.endsWith("/api/broken"));

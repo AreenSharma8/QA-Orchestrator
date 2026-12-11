@@ -19,6 +19,7 @@ import { liveBus, type BusEvent } from "@qa/data/bus.ts";
 import * as R2 from "@qa/data/live.ts";
 import { parseEventId } from "@qa/data/live.ts";
 import { runsDir, workspaceProfile } from "@qa/data/runs.ts";
+import * as REG from "@qa/data/registry.ts";
 import { PROFILES } from "@qa/core/profiles.ts";
 import { cancelReply, MAX_UPLOAD_BYTES, saveUpload, uploadPath, warmModel } from "./assist.ts";
 import { errorHandler, jsonBodies, sendFile } from "./http.ts";
@@ -255,6 +256,23 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   });
   r.get("/sessions/:id/network", auth(), async (req) => readJson(path.join(await runDir(req), "network.json"), []));
   r.get("/sessions/:id/defects", auth(), async (req) => readJson(path.join(await runDir(req), "defects.json"), []));
+  // Defect registry: the one source of truth for unique defects, their permanent ids (BUG-0001), status and severity.
+  r.get("/sessions/:id/registry", auth(), async (req) => (await REG.sessionRegistry(req.user!.workspaceId, req.params.id, await runDir(req))) ?? { counts: null, defects: [] });
+  r.get("/registry", auth(), async (req) => (await db().query(`SELECT project, count(*)::int AS total,
+      count(*) FILTER (WHERE status IN ('OPEN','REOPENED','INTERMITTENT') AND first_party AND severity <> 'INFO' AND category NOT IN ('content','ai','performance'))::int AS active,
+      max(updated_at) AS updated_at FROM app_defect_registry WHERE workspace_id=$1 GROUP BY project ORDER BY max(updated_at) DESC`, [req.user!.workspaceId])).rows);
+  r.get("/registry/:project", auth(), async (req) => { const rows = await REG.projectRegistry(req.user!.workspaceId, req.params.project); return { project: req.params.project, counts: REG.countsOf(rows), defects: rows }; });
+  r.get("/registry/:project/:bug/observations", auth(), async (req) => (await db().query(`SELECT o.session_id, o.observed_at, o.seen, o.covered, o.confidence, o.status, o.status_reason, o.severity, o.defect_ids, o.pages, o.scan_profile
+      FROM app_defect_observations o JOIN app_defect_registry r USING (workspace_id, project, fingerprint) WHERE o.workspace_id=$1 AND o.project=$2 AND r.bug_no=$3 ORDER BY o.observed_at DESC LIMIT 100`,
+      [req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, ""))])).rows);
+  r.patch("/registry/:project/:bug", { ...auth(), ...text("status", "reason") }, async (req, reply) => {
+    const st = String(req.body?.status ?? "");
+    if (!["FALSE_POSITIVE", "WONT_FIX", "AUTO"].includes(st)) return reply.code(400).send({ error: "status must be FALSE_POSITIVE, WONT_FIX or AUTO" });
+    const row = await REG.setManualStatus(req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, "")), st as "FALSE_POSITIVE" | "WONT_FIX" | "AUTO", String(req.body?.reason ?? "").slice(0, 300));
+    if (!row) return reply.code(404).send({ error: "no such defect" });
+    await audit(req.user!.workspaceId, req.user!.id, "registry.status", { project: req.params.project, bug: req.params.bug, status: st });
+    return row;
+  });
   r.get("/sessions/:id/har", auth(), async (req, reply) => {
     const f = path.join(await runDir(req), "network.har");
     if (!fs.existsSync(f)) return reply.code(404).send({ error: "no HAR for this session yet" });
@@ -317,6 +335,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   // one defect, or the whole run with a cover page
   r.get("/drafts/:id/pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.draftPdf(req.user!, req.params.id)));
   r.get("/sessions/:id/report.pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.runPdf(req.user!, req.params.id)));
+  r.get("/sessions/:id/assessment.pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.customerPdf(req.user!, req.params.id)));
   r.post("/drafts/:id/ai", auth(), async (req) => J.aiAnalyseDraft(req.user!, req.params.id));
   r.post("/drafts/:id/push", auth(), async (req) => J.pushDraft(req.user!, req.params.id));
   r.get("/exports", auth(), async (req) => J.exportsLog(req.user!.workspaceId));

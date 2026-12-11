@@ -146,6 +146,7 @@ test("second run: unchanged pages are reused (not inspected again), the changed 
   const reused = m.pages.filter((p) => p.reused).map((p) => p.path);
   assert.ok(reused.includes("/about") && reused.includes("/contact"), `reused: ${reused.join(", ")}`);
   assert.ok(!m.pages.find((p) => p.path === "/")!.reused, "the changed home page");
+  assert.ok(g1.survey!.siteMap!.pages.filter((p) => !p.light).every((p) => p.aria), "each inspected page keeps its ARIA structure hash");
   assert.ok(g2.survey!.cases.some((c) => c.decision?.outcome === "REINSPECT" && c.page === "/"));
   assert.ok(g2.survey!.cases.some((c) => c.decision?.outcome === "SKIP"), "passing low-risk cases on unchanged pages are skipped");
   assert.ok(g2.survey!.cases.filter((c) => c.decision?.outcome === "SKIP").every((c) => (c.priority ?? 0) < 70), "critical cases always run");

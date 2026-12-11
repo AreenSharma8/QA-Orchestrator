@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { gotoResilient, clickResilient, fillResilient } from "../resilient.ts";
 import { annotatedScreenshot, findErrorUi } from "../annotate.ts";
+import { lighthouseAudit, perfFindings, type PerfPage } from "./perf.ts";
 import type { ElementHandle } from "playwright";
 import { observePage } from "./observe.ts";
 import { enumerate, locate, type Enumeration, type Interactable } from "./enumerate.ts";
@@ -91,11 +92,15 @@ export interface ExploreOptions {
    * contents recorded (the site map), test cases written from it, then run. Off unless set; a site profile can turn it off.
    */
   survey?: boolean;
+  /** Testing modules: accessibility (axe-core) and functional test cases in the walk-through (both on by default). */
+  checks?: { a11y?: boolean; functional?: boolean };
   /**
    * WICE: a fresh browser context for parallel worker lanes and for verification, created by the caller with the same
    * scope blocking as the run's own (signed in when given the run's storage state). Without it the run uses one lane.
    */
   openContext?: (o: { storageState?: unknown }) => Promise<{ page: Page; close: () => Promise<void> }>;
+  /** Lighthouse audits of a few key pages before logging out (pages: how many; deadline: when to stop). */
+  lighthouse?: { pages: number; deadline?: number };
   /** Worker lanes (concurrent browsers), default 4 when openContext is given. */
   workers?: number;
   /** Pages recorded by earlier runs on this site (the knowledge store): unchanged ones are reused, not inspected again. */
@@ -321,6 +326,9 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   if (!(await open(startUrl))) throw new Error(`the start page did not open: ${startUrl}`);
   const firstEager = (await eagerOf()).id;
   const first = await capture(true);
+  // The start page as the run first saw it: the evidence for "missing content" findings, which have no element to ring.
+  let startShot: string | undefined;
+  if (o.evidenceDir) { fs.mkdirSync(o.evidenceDir, { recursive: true }); const f = path.join(o.evidenceDir, "start-page.png"); await annotatedScreenshot(page, f, `Start page: ${startUrl}`).catch(() => {}); if (fs.existsSync(f)) startShot = f; }
   const start = (await register(first.e, first.fp, 0, undefined, firstEager)).node;
   here = start.id;
   const suggestion = chosen || o.replay || overBudget() ? undefined : await suggestPlaybooks(allPlaybooks, { url: start.url, title: start.title, elements: start.elements }, { signal: o.signal, log: aiLog });
@@ -564,7 +572,10 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         if (s) {
           const tr = doSurvey ? startTrace(page) : undefined;
           formFound = true; await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
-          if (tr) { await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); const c = checkSignUp(tr.stop(), acct, page.url()); signUpChecks = c.results; findings.push(...c.findings); for (const r of c.results) say(`sign-up (network and console) · ${r.name}: ${r.result} (${r.details.join("; ").slice(0, 160)})`); }
+          if (tr) { await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); const c = checkSignUp(tr.stop(), acct, page.url()); signUpChecks = c.results;
+            // The page right after signing up, as the evidence for any sign-up network or console finding.
+            if (c.findings.length && o.evidenceDir) { const f = path.join(o.evidenceDir, "signup.png"); await annotatedScreenshot(page, f, `After signing up: ${c.findings.map((x) => x.description ?? x.check).join("; ")}`.slice(0, 150)).catch(() => {}); if (fs.existsSync(f)) for (const x of c.findings) x.screenshot ??= f; }
+            findings.push(...c.findings); for (const r of c.results) say(`sign-up (network and console) · ${r.name}: ${r.result} (${r.details.join("; ").slice(0, 160)})`); }
         } else note("no sign-up form was found");
       };
       const logIn = async () => { if (await toLoginForm()) { formFound = true; await submit(find(["login_submit"])!, "logged in with the test account"); } else note("no sign-in form was found"); };
@@ -624,7 +635,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     const so = surveyOut;
     const mgr = new Manager({ main: page, lanes, deadline, openLane, say, isStopped: o.isStopped, maxTasks: 2000, onChange: (s) => { managerStats = s; o.onAgents?.(s); } });
     try {
-      walk = await walkthrough({ origin, paths: site?.requireSignIn, maxPages: o.maxPages, say, deadline, manager: mgr, runner, signedIn: !!signIn?.ok, plan, laneAvailable: laneAvailable(),
+      walk = await walkthrough({ origin, paths: site?.requireSignIn, maxPages: o.maxPages, say, deadline, manager: mgr, runner, signedIn: !!signIn?.ok, plan, laneAvailable: laneAvailable(), checks: o.checks,
         previous: o.previousPages ? new Map(o.previousPages.map((x) => [x.path, x])) : undefined, evidenceDir: o.evidenceDir, onPage: recordPage,
         onMap: (m, cases) => { so.siteMap = m; so.cases = cases; progress(); } });
     } finally { await mgr.close(); }
@@ -742,6 +753,22 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     }
   }
 
+  // ---- Lighthouse: page speed, SEO and best practices of a few key pages, signed in, before logging out ----
+  let perf: PerfPage[] | undefined;
+  if (o.lighthouse && !recorded && o.evidenceDir) {
+    const origin = new URL(startUrl).origin, seen = new Set<string>(), urls: string[] = [];
+    for (const p of [new URL(startUrl).pathname, ...(surveyOut?.siteMap?.pages ?? []).filter((x) => !x.light && (x.status ?? 200) < 400).map((x) => x.path)]) {
+      if (urls.length >= o.lighthouse.pages || seen.has(p) || /\/(login|signin|sign-in|logout)\b/i.test(p)) continue; seen.add(p); urls.push(new URL(p, origin).toString());
+    }
+    const tl = Date.now();
+    perf = await lighthouseAudit(urls, { outDir: o.evidenceDir, storageState: signIn?.ok ? await stateNow() : undefined, deadline: o.lighthouse.deadline, say: (m) => say(m) });
+    for (const { page: p, problems } of perfFindings(perf)) findings.push({ kind: "fail", playbook: "perf", check: "lighthouse", description: `Lighthouse (desktop) on ${p.path}: ${problems.join("; ")}`, expected: "performance, SEO and best practices at least 50; LCP under 4 s, CLS under 0.25, TBT under 600 ms",
+      actual: problems.join("; "), url: p.url, elementName: p.path, ...(p.screenshot ? { screenshot: p.screenshot } : {}), oracle: "subjective",
+      verification: { label: "suspected", note: `${p.runs && p.runs > 1 ? `median of ${p.runs} Lighthouse runs (performance scores ${p.spread} points apart)` : "measured once"}${p.benchmarkIndex ? `, host CPU benchmark ${p.benchmarkIndex}` : ""}: lab measurements vary with the network, the server and the machine's load`, at: new Date().toISOString(), ms: 0 } });
+    if (verification) verification.suspected += perfFindings(perf).length;
+    say(`Lighthouse: ${perf.filter((p) => !p.error).length} of ${urls.length} page(s) audited in ${Math.round((Date.now() - tl) / 1000)} s; ${perfFindings(perf).length} below the "poor" thresholds`);
+  }
+
   // ---- step 6: log out once, at the very end (logging out earlier would end the test account's session) ----
   let logout: ExploreGraph["logout"];
   const later = [...states.values()].flatMap((s) => s.elements.filter((r) => r.status === "blocked" && r.reason === LOGOUT_LATER).map((r) => ({ node: s, rec: r })));
@@ -789,15 +816,17 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const source = chosen ? "set" : suggestion ? "model" : names.length ? "detected" : "none";
   const applied = chosen ?? allPlaybooks.filter((p) => names.includes(p.name));
   const caps = capabilities(applied, reached);
-  // Missing content is reported only for playbooks the site clearly matches (two thirds of their features found, at
-  // least two), and always as a judgment: verification labels it "suspected", never "confirmed".
+  // Missing content is reported only for playbooks the site clearly matches (at least half of their features found, and
+  // at least two), and always as a judgment: verification labels it "suspected", never "confirmed". Its screenshot is the
+  // start page (there is no element to ring for something that is not there).
   const sure = new Set(applied.filter((p) => { const r = caps.filter((c) => c.playbook === p.name), present = r.filter((c) => c.status === "present").length; return chosen || (present >= 2 && present * 2 >= r.length); }).map((p) => p.name));
-  for (const c of caps.filter((x) => x.status === "absent" && sure.has(x.playbook))) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached`,
+  // Content suggestions are part of functional testing: none when that module is not selected.
+  if (o.checks?.functional !== false) for (const c of caps.filter((x) => x.status === "absent" && sure.has(x.playbook))) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached`, ...(startShot ? { screenshot: startShot } : {}),
     oracle: "subjective", verification: { label: "suspected", note: "expected content for this kind of site: a judgment, not a measured fact", at: new Date().toISOString(), ms: 0 } });
   if (verification) verification.suspected += findings.filter((f) => f.kind === "absent").length;
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
     playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
     ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
     ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}),
-    ...(verification ? { verification } : {}), ...(regression.length ? { regression } : {}) };
+    ...(verification ? { verification } : {}), ...(regression.length ? { regression } : {}), ...(perf ? { perf } : {}) };
 }

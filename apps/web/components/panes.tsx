@@ -107,10 +107,11 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
           {run && !running && (
             <div className="absolute bottom-3 left-3 right-3 flex items-center gap-3 rounded-md bg-ink/90 px-3 py-2 text-xs text-fg">
               <span className={`badge ${run.outcome === "completed" ? "bg-emerald-50 text-emerald-700" : "bg-crimson/80 text-white"}`}>{run.outcome.replace("_", " ")}</span>
-              <span>{run.pages.length} pages · {run.requests} requests · {run.defects} defects · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
+              <span>{run.pages.length} pages · {run.requests} requests · {run.defects} findings · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
               <a className="relative ml-auto pr-1 text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/report.pdf`} onClick={markPdf} title={pdfReady ? "The report is ready to download" : undefined}>
                 Full report (PDF){pdfReady && <span className={PDF_DOT} role="status" aria-label="The report is ready to download" />}
               </a>
+              <a className="text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/assessment.pdf`} title="Customer report: verified defects from the registry, coverage, performance, history">Assessment (PDF)</a>
               {run.har && <a className="text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/har`}>Download HAR</a>}
             </div>
           )}

@@ -45,13 +45,20 @@ async function headerChecks(target: string): Promise<SecFinding[]> {
 export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes): SecFinding[] {
   const out: SecFinding[] = [];
   const add = (risk: SecFinding["risk"], title: string, where: string[], description: string, solution: string, cwe?: string) => out.push({ id: "", risk, title, where: [...new Set(where)].slice(0, 6), description, solution, source: "Traffic check", cwe });
-  const leak = net.filter((n) => /buffering timed out|Mongo(ose|Server|Network)?Error|ECONNREFUSED|at [\w.<>]+ \([^)]*\.js:\d+|SQLSTATE|syntax error at or near|Traceback \(most recent call last\)|stack":/i.test(n.responseBody ?? ""));
+  // Only the site's own responses are judged (a third-party API's content is not the site's disclosure).
+  const site = (() => { try { return new URL(target).hostname.replace(/^www\./, ""); } catch { return ""; } })();
+  const own = (u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === site || h.endsWith(`.${site}`); } catch { return false; } };
+  const mine = net.filter((n) => own(n.url));
+  // Error disclosure (CWE-209), as in ZAP's Application Error Disclosure rule: an unmistakable stack trace or driver
+  // message anywhere, or a generic "stack" field only in an error response (4xx/5xx).
+  const TRACE = /buffering timed out|Mongo(ose|Server|Network)?Error|ECONNREFUSED|\bat [\w.<>$]+ \([^)\s]*\.(js|ts|mjs|cjs):\d+:\d+\)|SQLSTATE\[|syntax error at or near|Traceback \(most recent call last\)|Exception in thread "|java\.lang\.\w+Exception/;
+  const leak = mine.filter((n) => TRACE.test(n.responseBody ?? "") || (n.status >= 400 && /"(stack|stackTrace|trace)"\s*:\s*"/.test(n.responseBody ?? "")));
   if (leak.length) add("Medium", "Internal error details exposed to users (database / stack messages)", leak.map((n) => `${n.method} ${pathOf(n.url)}`),
     `API responses contain raw internal error text, e.g. "${(leak[0].responseBody ?? "").slice(0, 120)}". This reveals the technology and internals to anyone and is shown to users.`,
     "Log the details on the server and return a generic message with an error ID; never send driver or stack messages to the client.", "209");
-  const ok200 = net.filter((n) => n.status >= 200 && n.status < 300 && (n.type === "xhr" || n.type === "fetch") && /"success"\s*:\s*false/.test(n.responseBody ?? ""));
+  const ok200 = mine.filter((n) => n.status >= 200 && n.status < 300 && (n.type === "xhr" || n.type === "fetch") && /"success"\s*:\s*false/.test(n.responseBody ?? ""));
   if (ok200.length) add("Low", "API reports failures with HTTP 200", ok200.map((n) => `${n.method} ${pathOf(n.url)}`), "Failed operations answer with status 200 and success:false, so monitoring, caches and clients treat them as successes.", "Return 4xx/5xx status codes for failures.", "754");
-  const corsAll = net.filter((n) => (n.type === "xhr" || n.type === "fetch") && n.responseHeaders?.["access-control-allow-origin"] === "*" && /user|login|order|cart|account|profile/i.test(n.url));
+  const corsAll = mine.filter((n) => (n.type === "xhr" || n.type === "fetch") && n.responseHeaders?.["access-control-allow-origin"] === "*" && /user|login|order|cart|account|profile/i.test(n.url));
   if (corsAll.length) add("Low", "Wildcard CORS on account/order APIs", corsAll.map((n) => `${n.method} ${pathOf(n.url)}`), "These APIs allow any website to call them from a visitor's browser (Access-Control-Allow-Origin: *). With token-based auth this widens the impact of a stolen token.", "Allow only your own front-end origin on user, cart and order APIs.", "942");
   if (target.startsWith("https:")) {
     const mixed = net.filter((n) => n.url.startsWith("http:"));

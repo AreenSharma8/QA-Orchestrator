@@ -111,6 +111,8 @@ export interface ExploreGraph {
   verification?: { confirmed: number; suspected: number; not_reproduced: number; unverified: number; ms: number };
   /** WICE: regression test files written for confirmed bugs. */
   regression?: import("./regress.ts").RegressionResult[];
+  /** Lighthouse audits (page speed, SEO, best practices) of a few key pages. */
+  perf?: import("./perf.ts").PerfPage[];
   /** Signing in before exploring: how (a new account made by the run, or a test account), as whom, and whether it worked. */
   signIn?: { mode: "signup" | "account"; email: string; ok: boolean; note: string; steps: string[] };
   /** Step 6: when this run replayed an earlier one, step by step what matched. */

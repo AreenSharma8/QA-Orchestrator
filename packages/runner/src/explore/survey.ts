@@ -11,6 +11,7 @@ import type { Finding } from "./graph.ts";
 import type { JourneyResult } from "./journey.ts";
 import { normUrl } from "./fingerprint.ts";
 import { runAxe, type A11yViolation } from "./a11y.ts";
+import { FILE_EXT } from "@qa/core/triage.ts";
 import type { Manager } from "./manager.ts";
 import { decide, featureOf, oracleFor, priorityOf, mapPlan, readablePlan, type Decision, type Oracle, type OracleKind, type PlanItem } from "./plan.ts";
 import type { Recheck } from "./verify.ts";
@@ -95,6 +96,8 @@ export function checkSignUp(trace: Live, acct: { email: string; password: string
 export interface Field { label: string; type: string; name?: string; required: boolean; kind: string; filled: boolean; hint: string }
 export interface PageInventory {
   path: string; url: string; kind: string; title: string; status?: number; sentTo?: string; consoleErrors: string[];
+  /** Hash of the page's ARIA snapshot (structure: roles and names, numbers removed), compared on the next run. */
+  aria?: string;
   /** WICE: the page's id (PAGE_001…), its structural fingerprint, its template (pages that share one URL pattern), whether
    *  only a light check was made (a template already inspected twice), reuse of an unchanged page's last inventory. */
   pageId?: string; fingerprint?: string; template?: string; light?: boolean; reused?: { since: string; runId?: string };
@@ -399,6 +402,8 @@ export async function walkthrough(o: {
   origin: string; paths?: string[]; maxPages?: number; say: (l: string) => void; deadline: number; manager: Manager;
   runner: ReturnType<typeof caseRunner>; signedIn: boolean; previous?: Map<string, PreviousPage>; plan?: PlanItem[]; laneAvailable?: boolean;
   evidenceDir?: string; onPage?: (why: string, page: Page) => Promise<void>; onMap?: (m: SiteMap, cases: TestCase[]) => void;
+  /** Testing modules: axe-core on each page, and the functional test cases (both on unless set to false). */
+  checks?: { a11y?: boolean; functional?: boolean };
 }): Promise<WalkResult> {
   const map: SiteMap = { origin: o.origin, when: new Date().toISOString(), pages: [], components: [], edges: [], templates: [], sources: { sitemap: 0, links: 0, profile: 0, plan: 0 }, gaps: [] };
   const cases: TestCase[] = [], factory = new CaseFactory(o.origin), max = o.maxPages ?? 40, pageIds = new Map<string, string>();
@@ -414,6 +419,7 @@ export async function walkthrough(o: {
   const history = (path: string) => (o.previous?.get(path)?.results ? Object.values(o.previous.get(path)!.results!).filter((r) => r === "fail").length : 0);
 
   const queueCase = (c: TestCase, page?: PageInventory) => {
+    if (o.checks?.functional === false && c.type !== "a11y") return; // functional testing not selected: no case, so none is reported as passed
     c.oracle ??= oracleFor(c.type); c.feature ??= featureOf(page, c.type); c.source ??= "generated";
     c.priority = priorityOf(c, page, history(c.page));
     const prev = page && o.previous?.get(page.path);
@@ -426,27 +432,36 @@ export async function walkthrough(o: {
 
   const inspect = async (page: Page, p: string, light: boolean) => {
     const errs: string[] = [], onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 160)); };
-    let status: number | undefined; const onResp = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+    let status: number | undefined, ctype = ""; const onResp = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) { status = r.status(); ctype = r.headers()["content-type"] ?? ""; } };
     page.on("console", onC); page.on("response", onResp);
     const g = await gotoResilient(page, new URL(p, o.origin).toString());
+    // A URL that answers with something other than HTML (text, JSON, XML, a PDF) is a file: page checks do not apply to it.
+    if (ctype && !/html/i.test(ctype)) { page.off("response", onResp); page.off("console", onC); map.gaps!.push(`${p}: a file (${ctype.split(";")[0].trim()}), not a web page (listed, not inspected)`); return; }
     await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
     await observePage(page).catch(() => {});
     const now = norm(page.url()) ?? page.url(), pageId = idOf(p);
     // First view (no scrolling): its fingerprint decides whether the page changed since it was last recorded.
     let inv = await inventory(page).catch(() => undefined);
     const fp = inv ? pageFingerprint(inv) : "";
-    const prev = o.previous?.get(p), unchanged = !!prev && !!inv && prev.fingerprint === fp && now === p;
+    // The page's structure as Playwright's ARIA snapshot (roles and accessible names, numbers removed so prices and counts
+    // do not count as a change): a stronger "unchanged" test than the fingerprint alone. Pages saved before it existed
+    // are compared on the fingerprint only.
+    const aria = inv ? await page.locator("body").ariaSnapshot({ timeout: 5000 }).then((t) => crypto.createHash("sha1").update(t.replace(/\d+([.,]\d+)*/g, "#")).digest("hex").slice(0, 16)).catch(() => undefined) : undefined;
+    const prev = o.previous?.get(p), unchanged = !!prev && !!inv && prev.fingerprint === fp && now === p && (!prev.inventory.aria || !aria || prev.inventory.aria === aria);
     let a11y: { violations: A11yViolation[]; ms: number; error?: string } | undefined;
-    if (inv && !light && !unchanged) { await scrollOnce(page); inv = (await inventory(page).catch(() => undefined)) ?? inv; a11y = await runAxe(page); }
+    const axeOn = o.checks?.a11y !== false;
+    if (inv && !light && !unchanged) { await scrollOnce(page); inv = (await inventory(page).catch(() => undefined)) ?? inv; if (axeOn) a11y = await runAxe(page); }
     // An unchanged page is not scanned again, but the rules it broke last time are re-checked (a targeted axe pass):
     // a known issue stays reported until it is fixed, instead of disappearing because the page was reused.
-    else if (unchanged && prev?.inventory.a11y?.rules?.length) a11y = await runAxe(page, { rules: prev.inventory.a11y.rules });
+    else if (axeOn && unchanged && prev?.inventory.a11y?.rules?.length) a11y = await runAxe(page, { rules: prev.inventory.a11y.rules });
     page.off("response", onResp); page.off("console", onC);
     if (inv) for (const f of inv.forms) for (const x of f.fields) x.kind = kindOf({ type: x.type, name: x.label, attrs: { name: x.name ?? "", placeholder: x.label } });
     if (g.error || !inv) { map.pages.push({ path: p, url: page.url(), kind: "info", title: "", status, consoleErrors: errs, headings: [], cardGroups: [], forms: [], links: [], social: [], contact: [], buttons: [], images: { total: 0, noAlt: 0 }, pageId, ...(now !== p ? { sentTo: now } : {}) }); map.gaps!.push(`${p}: could not be opened${g.error ? ` (${g.error})` : ""}`); return; }
-    const base = unchanged ? { ...prev!.inventory } : inv;
+    // A reused page starts from its saved record; its old axe-core result stays out of this run's record when axe-core
+    // does not run now (the knowledge saved for the next run keeps it, below).
+    const base = unchanged ? { ...prev!.inventory, ...(axeOn ? {} : { a11y: undefined }) } : inv;
     const kind = kindFor(now === p ? p : now, base);
-    const entry: PageInventory = { ...base, path: p, url: page.url(), kind, status, consoleErrors: [...new Set(errs)].slice(0, 8), pageId, fingerprint: fp, ...(now !== p ? { sentTo: now } : {}),
+    const entry: PageInventory = { ...base, path: p, url: page.url(), kind, status, consoleErrors: [...new Set(errs)].slice(0, 8), pageId, fingerprint: fp, ...(aria ? { aria } : {}), ...(now !== p ? { sentTo: now } : {}),
       ...(light ? { light: true } : {}), ...(templateOf(p) ? { template: templateOf(p) } : {}), ...(unchanged ? { reused: { since: prev!.since, runId: prev!.runId } } : {}) };
     // Shared components: the header and the footer, by their links; a form that appears on several pages.
     entry.components = [];
@@ -461,7 +476,8 @@ export async function walkthrough(o: {
     for (const l of entry.links) { const t = norm(l.href); if (t && t !== p) map.edges!.push({ from: pageId, rel: "NAVIGATES_TO", to: idOf(t) }); }
     if (a11y && !a11y.error) entry.a11y = { violations: a11y.violations.length, rules: a11y.violations.map((v) => v.rule), ms: a11y.ms };
     else if (a11y?.error) { entry.a11y = { violations: 0, rules: [], ms: a11y.ms, error: a11y.error }; map.gaps!.push(`${p}: axe-core could not run (${a11y.error})`); }
-    else if (unchanged && prev?.inventory.a11y) entry.a11y = prev.inventory.a11y;
+    // Carried over only when axe-core ran in this run: a page whose accessibility was not checked must not count as checked.
+    else if (axeOn && unchanged && prev?.inventory.a11y) entry.a11y = prev.inventory.a11y;
     map.pages.push(entry);
     if (entry.template) { const t = byTemplate.get(entry.template) ?? { inspected: [], light: 0, pages: 0 }; t.pages++; if (light) t.light++; else t.inspected.push(p); byTemplate.set(entry.template, t); }
     await o.onPage?.(`the walk-through (${kind} page${light ? ", light check" : ""}${unchanged ? ", unchanged since the last run" : ""})`, page);
@@ -476,22 +492,27 @@ export async function walkthrough(o: {
       const seen = a11yByRule.get(v.rule);
       if (seen) {
         seen.pages.push(p);
-        seen.finding.actual = `${seen.first}; the same rule is broken on ${seen.pages.length} more page(s): ${seen.pages.slice(0, 8).join(", ")}${seen.pages.length > 8 ? ", …" : ""}`;
+        if (seen.finding) seen.finding.actual = `${seen.first}; the same rule is broken on ${seen.pages.length} more page(s): ${seen.pages.slice(0, 8).join(", ")}${seen.pages.length > 8 ? ", …" : ""}`;
         o.runner.record({ step: "a11y", name: `${seen.caseId} ${v.rule} also on ${p}`, result: "fail", details: [`${v.nodes.length} element(s): ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`, `the same issue as ${seen.caseId}`], url: page.url() });
         continue;
       }
       const c: TestCase = { id: factory.nextId(), page: p, pageId, type: "a11y", title: `${v.rule} (${v.impact}) on ${p}: ${v.help}`, steps: [`Open ${p}`, "Run axe-core"], expected: `no violation of ${v.rule}`, target: { rule: v.rule }, impact: v.impact };
       c.oracle = oracleFor("a11y"); c.feature = "Accessibility"; c.source = "generated"; c.priority = priorityOf(c, entry); c.decision = { outcome: "EXECUTE", reason: "checked during the page's inspection" };
       cases.push(c);
+      // Claimed for this rule now, before any await: two lanes finding the same rule at once report it once.
+      const claim = { first: `${v.nodes.length} element(s) break ${v.rule} (${v.impact}) on ${p}`, pages: [] as string[], finding: undefined as unknown as Finding, caseId: c.id };
+      a11yByRule.set(v.rule, claim);
       let shot: string | undefined;
       if (o.evidenceDir) { fs.mkdirSync(o.evidenceDir, { recursive: true }); shot = path.join(o.evidenceDir, `a11y-${++shots}.png`); const el = await page.$(v.nodes[0]?.target ?? "body").catch(() => null); await annotatedScreenshot(page, shot, `${v.rule} (${v.impact}): ${v.help}`.slice(0, 150), el).catch(() => {}); if (!fs.existsSync(shot)) shot = undefined; }
       o.runner.record({ step: "a11y", name: `${c.id} ${c.title}`, result: "fail", details: [`${v.nodes.length} element(s): ${v.nodes.slice(0, 3).map((n) => n.target).join(", ")}`, `WCAG ${v.wcag.join(", ") || "-"}`, v.helpUrl], url: page.url(), ...(shot ? { screenshot: shot } : {}) });
       const finding: Finding = { kind: "fail", playbook: "a11y", check: v.rule, description: `${c.id} ${v.help}`, expected: c.expected, actual: `${v.nodes.length} element(s) break ${v.rule} (${v.impact}) on ${p}`, url: page.url(), screenshot: shot, elementName: v.nodes[0]?.target ?? p,
         oracle: "objective", recheck: { kind: "a11y", url: page.url(), rule: v.rule } };
+      claim.finding = finding;
+      if (claim.pages.length) finding.actual = `${claim.first}; the same rule is broken on ${claim.pages.length} more page(s): ${claim.pages.slice(0, 8).join(", ")}${claim.pages.length > 8 ? ", …" : ""}`;
       o.runner.findings.push(finding);
-      a11yByRule.set(v.rule, { first: finding.actual!, pages: [], finding, caseId: c.id });
     }
-    pagesToSave.push({ path: p, pageId, fingerprint: fp, inventory: entry, results: {} });
+    // Accessibility not checked this run: the next run keeps the last known result for this page.
+    pagesToSave.push({ path: p, pageId, fingerprint: fp, inventory: axeOn || !prev?.inventory.a11y ? entry : { ...entry, a11y: prev.inventory.a11y }, results: {} });
     if (now !== p || light) return;
     // Next pages: header and footer links, the profile from any menu, an account hub's own pages, one item page.
     for (const l of entry.links.filter((x) => x.region !== "main" || /profile|account|orders?|cart|checkout/i.test(x.href))) push(l.href, l.region === "header" ? 70 : 50, "links");
@@ -501,6 +522,7 @@ export async function walkthrough(o: {
 
   const push = (u: string, priority: number, source: "sitemap" | "links" | "profile" | "plan") => {
     const p = norm(u); if (!p || known.has(p) || SKIP.test(p)) return;
+    if (FILE_EXT.test(p)) { known.add(p); map.gaps!.push(`${p}: a file, not a web page (listed, not inspected)`); return; }
     if (known.size >= max) { map.gaps!.push(`${p}: not inspected (the page limit of ${max} was reached)`); return; }
     known.add(p); idOf(p); map.sources![source]++;
     // A URL pattern with many pages: the first two are inspected in depth, the rest get a light check.

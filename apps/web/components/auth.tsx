@@ -53,7 +53,7 @@ export function AuthCard({ initial = "login", status, error: initialError = "", 
         <div><h2 className="text-xl">Create the owner account</h2><p className="mt-1 text-sm text-muted">This is a new installation. The first account owns the first workspace.</p></div>
       ) : (
         <>
-          {canSignup && <div role="tablist" aria-label="Sign in or sign up" className="flex gap-1 rounded-full bg-sunken p-1 shadow-[inset_0_0_0_1px_var(--color-line)]">{tab("login", "Sign in")}{tab("signup", "Sign up")}</div>}
+          {canSignup && <div role="tablist" aria-label="Sign in or sign up" className="flex gap-1 rounded-[12px] bg-sunken p-1 shadow-[inset_0_0_0_1px_var(--color-line)]">{tab("login", "Sign in")}{tab("signup", "Sign up")}</div>}
           <div><h2 className="text-xl">{signup ? "Create your account" : "Welcome back"}</h2><p className="mt-1 text-sm text-muted">{signup ? "You get your own workspace. Invite your team later." : "Sign in to your workspace."}</p></div>
         </>
       )}
@@ -98,19 +98,29 @@ export function AuthPage({ initial, mode }: { initial: AuthMode; mode?: AuthMode
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-canvas">
       <div aria-hidden className="bg-grid pointer-events-none absolute inset-0" />
-      <div aria-hidden className="pointer-events-none absolute -top-40 left-1/2 h-[480px] w-[900px] -translate-x-1/2 rounded-full bg-gradient-to-b from-brand-soft to-transparent opacity-70 blur-3xl" />
       <PublicHeader mode={mode} />
-      <main className="relative mx-auto grid max-w-[1180px] items-center gap-10 px-5 pb-16 pt-10 sm:px-6 lg:grid-cols-[1.15fr_1fr] lg:gap-14 lg:pt-20">
+      <main className="relative mx-auto grid max-w-[1180px] items-center gap-10 px-5 pb-10 pt-10 sm:px-6 lg:grid-cols-[1.25fr_1fr] lg:gap-14 lg:pt-20">
         <section className="text-center lg:text-left">
-          <span className="pill mb-6"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Evidence-first QA for sites you are authorized to test</span>
-          <h1 className="display text-[40px] sm:text-6xl">Every user flow, tested <span className="bg-gradient-to-b from-brand to-brand-deep bg-clip-text text-transparent">with proof attached.</span></h1>
-          <p className="mx-auto mt-5 max-w-xl text-[17px] leading-relaxed text-muted lg:mx-0">Describe the site, approve the plan, watch the run live. Every defect comes with its screenshot, console and network evidence.</p>
+          <span className="eyebrow mb-5"><span className="h-1.5 w-1.5 rounded-full bg-brand" />{"// evidence-first QA for sites you are authorized to test"}</span>
+          <h1 className="display text-[52px] sm:text-[84px]">Test every flow.<br /><span className="mark-lime">Prove</span> every bug.</h1>
+          <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-muted lg:mx-0">Point it at a site, approve the plan, watch the run live. Every defect is re-checked in a fresh browser, keeps one permanent ID across runs, and comes with its screenshot, console and network evidence.</p>
           <div className="mt-7 flex flex-wrap items-center justify-center gap-2 text-sm text-muted lg:justify-start">
-            <span>Checked in</span>{ENGINES.map((e) => <span key={e} className="pill gap-2 text-fg"><BrowserIcon name={e} />{e}</span>)}
+            <span className="font-mono text-[11px] tracking-[0.12em] uppercase">Checked in</span>{ENGINES.map((e) => <span key={e} className="pill gap-2 text-fg"><BrowserIcon name={e} />{e}</span>)}
           </div>
         </section>
         <div className="flex justify-center lg:justify-end"><AuthCard initial={initial} status={status} error={error} linkTabs={!!mode} /></div>
       </main>
+      <section aria-label="How it works" className="relative mx-auto max-w-[1180px] px-5 pb-16 sm:px-6">
+        <div className="card-dark grid gap-px overflow-hidden sm:grid-cols-4">
+          {([["01", "Discover", "Sitemap, links and menus: every page mapped once, in parallel lanes."], ["02", "Test", "Rule-based checks, accessibility, Lighthouse and the site's own journeys."], ["03", "Verify", "Each finding re-run in a fresh browser; only reproduced ones count."], ["04", "Track", "One permanent BUG ID per defect: new, resolved and reopened across runs."]] as const).map(([n, t, d]) => (
+            <div key={n} className="bg-night p-5">
+              <div className="font-mono text-[11px] tracking-[0.14em] text-lime">{n}</div>
+              <div className="mt-2 font-display text-xl font-black uppercase text-[#eef3ea]" style={{ fontStretch: "85%" }}>{t}</div>
+              <p className="mt-1.5 text-sm leading-relaxed text-[#b9c6b4]">{d}</p>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

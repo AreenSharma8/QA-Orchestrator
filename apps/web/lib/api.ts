@@ -19,7 +19,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
 
 export type Role = "owner" | "admin" | "member";
 export interface Me { user: { id: string; email: string; name: string; role: Role; mustChangePassword: boolean; sso: boolean }; workspaceId: string; workspaces: { id: string; name: string; role: Role }[] }
-export interface Option { value: string; label: string }
+export interface Option { value: string; label: string; /** Second line (what it covers). */ hint?: string; /** Support badge: available, partial, not_available, requires_access. */ badge?: string; /** What this version runs, or what it needs. */ note?: string }
 export type Question =
   | { id: string; kind: "confirm"; prompt: string; required: true }
   | { id: string; kind: "choice"; prompt: string; options: Option[]; required: boolean; default?: string }
@@ -70,3 +70,23 @@ export interface Member { id: string; email: string; name: string; role: Role; a
 export interface GridCell { id: string; browser: string; viewport: "desktop" | "tablet" | "phone"; width: number; height: number; status: "queued" | "starting" | "running" | "done" | "error" | "skipped";
   isolation?: "microvm" | "docker" | "local"; sandbox?: string; pages?: number; issues?: number; titles?: string[]; thumb?: string; shot?: string; ms?: number; error?: string; version?: string }
 export interface GridSettings { enabled: boolean; browsers: string[]; viewports: ("desktop" | "tablet" | "phone")[]; maxPages: number; concurrency: number; options: { browsers: string[]; viewports: string[] }; isolation: { tier: "microvm" | "docker" | "local"; note?: string } }
+
+/** Defect registry (packages/data/src/registry.ts): one row per unique defect of a site, with a permanent BUG id. */
+export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+export type Lifecycle = "OPEN" | "REOPENED" | "RESOLVED" | "INTERMITTENT" | "SUSPECTED" | "NOT_REPRODUCED" | "NEEDS_VERIFICATION" | "FALSE_POSITIVE" | "WONT_FIX";
+export interface RegistryDefect {
+  bug: string; bug_no: number; project: string; fingerprint: string; category: string; check_id: string; title: string;
+  severity: Severity; severity_reason: string; status: Lifecycle; status_reason: string; manual: boolean; confidence: string; first_party: boolean;
+  route: string; element: string; pages: string[]; environments: string[]; history: { run: string; at: string; seen: boolean; covered: boolean; confidence?: string }[];
+  times_seen: number; first_seen: string; last_seen: string | null; first_session: string; last_session: string | null;
+  seenThisRun?: boolean; change?: "new" | "reopened" | "resolved" | "persistent" | "unchanged"; defectIds?: string[];
+}
+export interface RegistryCounts {
+  active: number; bySeverity: Record<Severity, number>; needsVerification: number; suspected: number; notReproduced: number; resolved: number;
+  falsePositive: number; wontFix: number; informational: number; total: number;
+  thisRun: { seen: number; new: number; reopened: number; resolved: number; persistent: number };
+}
+export interface RegistryProject { project: string; total: number; active: number; updated_at: string }
+
+/** One testing module in one run (the registry snapshot). NOT_TESTED / NOT_SELECTED / REQUIRES_ACCESS are never passed. */
+export interface ModuleResult { id: string; label: string; support: string; selected: boolean; ran: boolean; status: "PASSED" | "FAILED" | "WARNING" | "NOT_TESTED" | "NOT_SELECTED" | "REQUIRES_ACCESS"; active: number; unconfirmed: number; detail: string }

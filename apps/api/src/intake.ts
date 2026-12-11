@@ -1,3 +1,5 @@
+import { SCAN_PROFILES } from "@qa/core/scan-profile.ts";
+import { checksFor, DEFAULT_MODULES, MODULE_IDS, MODULES, moduleById } from "@qa/core/modules.ts";
 import dns from "node:dns/promises";
 import type { SessionState, Option, Question, Probe, CredentialAnswer, Intake, Plan } from "@qa/core/session.ts";
 export type { SessionState, Option, Question, Probe, CredentialAnswer, Intake, Plan } from "@qa/core/session.ts";
@@ -90,6 +92,12 @@ export function buildQuestions(p: Probe): Question[] {
   if (shop) q.push({ id: "placeOrder", kind: "choice", prompt: "At checkout, may I place a test order? Real card or UPI payments are never made.", required: true, default: "no",
     options: [{ value: "no", label: "No, stop before placing the order" }, { value: "cod", label: "Yes, Cash on Delivery only" },
       { value: "test", label: "Yes: a payment gateway in test mode (only when the site's own code uses a test key; the gateway's test card or test bank, never a live key), else Cash on Delivery" }] });
+  // Testing modules: the kinds of testing, and what this version can run of each (never shown as passed when not run).
+  q.push({ id: "modules", kind: "multi", prompt: "Which kinds of testing should I run? The report covers these; the rest are listed as not selected.", required: false, default: DEFAULT_MODULES,
+    options: MODULES.map((m) => ({ value: m.id, label: m.label, hint: m.covers, badge: m.support,
+      note: m.support === "available" || m.support === "partial" ? `Runs: ${m.runs}` : `Needs ${m.needs}; reported as ${m.support === "requires_access" ? "REQUIRES ACCESS" : "NOT TESTED"}` })) });
+  q.push({ id: "scanProfile", kind: "choice", prompt: "How deep should the scan be? Runs are compared only with runs of the same depth.", required: false, default: "standard",
+    options: (["quick", "standard", "full"] as const).map((n) => ({ value: n, label: `${SCAN_PROFILES[n].label}: ${SCAN_PROFILES[n].summary}` })) });
   q.push({ id: "expected", kind: "text", prompt: "Anything specific to check, or what counts as success? (optional)", required: false, placeholder: "e.g. the cart total must include shipping once" });
   return q;
 }
@@ -193,19 +201,28 @@ export async function answer(u: AuthUser, sid: string, raw: Record<string, unkno
 }
 async function planFrom(u: AuthUser, target: string, i: Intake): Promise<Plan> {
   const c = i.answers.credentials as CredentialAnswer | undefined;
-  const flows = (i.answers.flows as string[]) ?? ["public"];
+  // Modules not answered (an API client that predates them): the plan keeps the old behaviour, decided by the parts alone.
+  const modules = Array.isArray(i.answers.modules) ? (i.answers.modules as string[]).filter((m) => MODULE_IDS.includes(m as never)) : undefined;
+  const chk = modules ? checksFor(new Set(modules as never[])) : { walkThrough: false, security: false, functional: true };
+  // The modules decide which parts must run: page-level modules need the walk-through, security its passive scan.
+  const flows = [...new Set([...((i.answers.flows as string[]) ?? ["public"]), ...(chk.walkThrough ? ["explore"] : []), ...(chk.security ? ["security"] : [])])].filter((f) => chk.functional || (f !== "journey" && f !== "auth"));
   let credentials: Plan["credentials"];
   if (c?.mode === "vault") { const a = await secretExists(u.workspaceId, c.usernameId); credentials = { usernameId: c.usernameId, passwordId: c.passwordId, label: a?.hint ?? "vault" }; }
   return {
     flows: credentials ? flows : flows.filter((f) => f !== "journey" || !i.questions.some((q) => q.id === "credentials")),
     credentials, expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod" || i.answers.placeOrder === "test", testPayments: i.answers.placeOrder === "test", allowSignup: !!credentials && (i.answers.signup === "yes" || i.answers.signup === "first"), signupFirst: !!credentials && i.answers.signup === "first",
     authorizedBy: `${u.email} confirmed authorization in the intake chat`, host: new URL(target).host,
+    scanProfile: ["quick", "standard", "full"].includes(String(i.answers.scanProfile)) ? String(i.answers.scanProfile) : "standard",
+    modules,
   };
 }
 export function describePlan(p: Plan): string {
   const names: Record<string, string> = { public: "public pages", auth: "sign-up and login", journey: "shopping journey", security: "security check (OWASP ZAP baseline)", explore: "explore every control (AI QA engine)" };
+  const mods = (p.modules ?? []).map((m) => moduleById(m)).filter((m): m is NonNullable<typeof m> => !!m);
+  const notRun = mods.filter((m) => m.support === "not_available" || m.support === "requires_access");
   return [`Plan for ${p.host}: ${p.flows.map((f) => names[f] ?? f).join(", ")}.`,
-    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No test account: logged-in steps are skipped.",
+    mods.length ? `Testing modules: ${mods.map((m) => m.label).join(", ")}.${notRun.length ? ` ${notRun.map((m) => m.label).join(", ")} cannot be run from a public URL in this version and will be reported as ${notRun.length === 1 ? "not tested" : "not tested or requires access"}.` : ""}${p.modules && !p.modules.includes("functional") ? " Without functional testing, pages are checked as a visitor: no account, no journey, no orders." : ""}` : "",
+    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") && (!p.modules || p.modules.includes("functional")) ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No test account: logged-in steps are skipped.",
     p.credentials ? (p.signupFirst ? "I will create the account first (Create account), then log in with it and open the home page." : p.allowSignup ? "If the site says the account does not exist, I will sign up with it first, then log in and open the home page." : "I will only log in (no sign-up).") : "",
     p.testPayments ? "A test order may be placed: a payment gateway in test mode if the site's code proves it, else Cash on Delivery." : p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
     p.expected ? `Also checking: ${p.expected.replace(/[.!?]?$/, ".")}` : "",

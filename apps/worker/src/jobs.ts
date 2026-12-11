@@ -23,6 +23,10 @@ import { readOnlyPlan } from "@qa/core/monitor.ts";
 import { evaluateAlerts, stopScheduler } from "@qa/data/schedules.ts";
 import { runGrid } from "@qa/runner/grid-run.ts";
 import { gridSettings } from "@qa/data/grid-settings.ts";
+import { reconcileRun } from "@qa/data/registry.ts";
+import { checkConsistency } from "@qa/data/consistency.ts";
+import { checksFor, selectedModules } from "@qa/core/modules.ts";
+import { scanProfile } from "@qa/core/scan-profile.ts";
 
 const PROJECT_LIMIT = () => Number(process.env.QA_PROJECT_CONCURRENCY ?? 1); // runs at a time against one site
 const MAX_RECOVERIES = () => Number(process.env.QA_RUN_MAX_RECOVERIES ?? 2); // a stalled run is picked up again at most this often
@@ -204,7 +208,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   const deadline = Date.now() + RUN_LIMIT_MS;
   // Time held back for the cross-browser grid, which runs after the test: without it the test (which explores until its
   // deadline) leaves the grid nothing, and every cell is skipped with "the run's time limit was reached".
-  const gridOn = await gridSettings(row.workspace_id).then((g) => g.enabled && g.browsers.length > 0 && g.viewports.length > 0).catch(() => false);
+  const gridOn = scanProfile(plan.scanProfile).grid && checksFor(selectedModules(plan)).grid && await gridSettings(row.workspace_id).then((g) => g.enabled && g.browsers.length > 0 && g.viewports.length > 0).catch(() => false);
   const gridReserve = gridOn ? Math.min(RUN_LIMIT_MS / 4, Math.max(0, Number(process.env.QA_GRID_RESERVE_S ?? 300)) * 1000) : 0;
   try {
     summary = await liveRun({
@@ -238,7 +242,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
   // Cross-browser grid: the visited pages in every chosen browser and screen size at once, each in its own sandbox.
-  if (summary.outcome === "completed" || summary.outcome === "defect_detected") await crossBrowserGrid(run, row, summary, outDir, live, Math.max(deadline, Date.now() + gridReserve)).catch((e) => console.error("[grid]", run.id, e));
+  if (gridOn && (summary.outcome === "completed" || summary.outcome === "defect_detected")) await crossBrowserGrid(run, row, summary, outDir, live, Math.max(deadline, Date.now() + gridReserve)).catch((e) => console.error("[grid]", run.id, e));
   await live.flush(); // every live event is stored before the run's final state
   // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
   await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));
@@ -246,13 +250,29 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     const defects = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, "defects.json"), "utf8")) as Defect[]; } catch { return []; } })();
     await saveDefects(run, defects).catch((e) => console.error("[defects]", run.id, e));
   }
+  // Defect registry: the run's raw findings, triaged and matched to the project's permanent defects (BUG-0001…).
+  if (summary.outcome === "completed" || summary.outcome === "defect_detected") {
+    try {
+      const reg = await reconcileRun({ workspaceId: row.workspace_id, project: new URL(row.target_url).hostname, sessionId: sid, outDir, scanProfile: summary.scanProfile, modules: plan.modules });
+      summary.registry = reg.counts;
+      const t = reg.counts.thisRun, text = `Defect registry · ${reg.counts.active} active confirmed defect(s) (${Object.entries(reg.counts.bySeverity).filter(([, n]) => n).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ") || "none"}); this run: ${t.new} new, ${t.persistent} still present, ${t.reopened} reopened, ${t.resolved} resolved; ${reg.counts.needsVerification} need verification, ${reg.counts.informational} informational`;
+      const st = { text, status: reg.counts.active ? "warn" : "pass", at: new Date().toISOString() }; summary.steps.push(st); live.emit({ type: "step", ...st } as never);
+      fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+      // Every count the screens and reports show must agree with the registry snapshot just written.
+      const cc = checkConsistency(outDir);
+      (summary as RunSummary & { consistency?: unknown }).consistency = cc;
+      const ct = { text: cc.ok ? `Report consistency · ${cc.checks} checks passed: every finding belongs to one defect, counts agree everywhere` : `Report consistency · ${cc.failures.length} of ${cc.checks} checks failed: ${cc.failures.slice(0, 3).join("; ")}`, status: cc.ok ? "pass" : "warn", at: new Date().toISOString() };
+      summary.steps.push(ct); live.emit({ type: "step", ...ct } as never);
+      fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+    } catch (e) { console.error("[registry]", sid, (e as Error).message); }
+  }
   const errorKind = (summary as RunSummary & { errorKind?: ErrorKind }).errorKind ?? "fatal";
   await transition(run.id, summary.outcome === "cancelled" ? "cancelled" : summary.outcome === "failed" ? "failed" : "passed", {
     outcome: summary.outcome, finished: true,
     ...(summary.outcome === "failed" ? { error: (summary.error ?? "unknown error").slice(0, 500), error_kind: errorKind } : summary.outcome === "cancelled" ? { error_kind: "cancelled" as const } : {}),
   }, { defects: summary.defects, durationMs: summary.durationMs });
   await publishState(sid, summary, run.id);
-  await say(sid, summary.outcome === "defect_detected" ? `Run finished with ${summary.defects} defect${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`
+  await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? `Run finished across ${summary.pages.length} page(s) and ${summary.requests} requests: ${summary.registry.active} confirmed defect${summary.registry.active === 1 ? "" : "s"} in the registry (${summary.registry.thisRun.new} new, ${summary.registry.thisRun.resolved} resolved), from ${summary.defects} raw finding${summary.defects === 1 ? "" : "s"}.` : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);

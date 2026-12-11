@@ -1,4 +1,5 @@
 "use client";
+import { RunRegistry } from "@/components/registry";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type TestSession } from "@/lib/api";
@@ -62,8 +63,9 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="pane-title"><span className="flex items-center gap-2"><span className="step">3B</span>Bug report (PDF / Jira)</span>
-        {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white">{live.defects.length} defects</span>}
+        {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="raw findings of this run; the registry below counts unique defects">{live.defects.length} findings</span>}
       </div>
+      {session && done && <RunRegistry sessionId={session.id} />}
       {!session || (!done && !live.defects.length) ? (
         <p className="p-4 text-sm text-subtle">When a defect is detected, a draft appears here with summary, steps to reproduce, expected vs actual, the annotated screenshot and the HAR. You review and edit it before anything is sent.</p>
       ) : !done ? (

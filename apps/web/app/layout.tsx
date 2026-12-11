@@ -1,18 +1,19 @@
 import "./globals.css";
 import "@xyflow/react/dist/style.css";
 import type { Metadata, Viewport } from "next";
-import { Geist_Mono, Sora } from "next/font/google";
+import { Archivo, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 
-// Sora for all text: regular for body and labels, semibold for controls, bold for headings and emphasis.
-const sora = Sora({ subsets: ["latin"], weight: ["400", "600", "700"], variable: "--font-sora", display: "swap" });
-const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono", display: "swap" });
+// Archivo (with its width axis) for headings, Space Grotesk for text, JetBrains Mono for labels, ids and numbers.
+const archivo = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-archivo", display: "swap" });
+const space = Space_Grotesk({ subsets: ["latin"], variable: "--font-space", display: "swap" });
+const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", display: "swap" });
 
-export const metadata: Metadata = { title: "AI QA Orchestrator", description: "Conversational, evidence-first QA for websites you are authorized to test." };
-export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#ffffff" };
+export const metadata: Metadata = { title: "QA Orchestrator", description: "Evidence-first QA for websites you are authorized to test: every flow tested, every defect proven." };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#f6f8f2" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sora.variable} ${mono.variable}`}>
+    <html lang="en" className={`${archivo.variable} ${space.variable} ${mono.variable}`}>
       <body>{children}</body>
     </html>
   );

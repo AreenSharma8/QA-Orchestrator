@@ -204,10 +204,11 @@ table.uic{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}tabl
  * functional defect, then Security findings and the UI & UX review. Images must be data: URLs.
  */
 /** Findings that are not confirmed bugs (WICE verification): listed in their own section, never as defects. */
-export interface PdfOtherFinding { id: string; title: string; label: "suspected" | "not_reproduced" | "unverified"; note: string }
+export interface PdfOtherFinding { id: string; title: string; label: "suspected" | "not_reproduced" | "unverified"; note: string; /** data: URL of its screenshot, when it has one */ image?: string }
 const otherHtml = (rows: PdfOtherFinding[]) => `<div class="report"><h1>Findings that are not confirmed bugs</h1>
   <p>Each finding was re-run in a fresh browser. Only reproduced findings with an objective check (an HTTP status, a console error, an accessibility rule, a saved value) are confirmed bugs, listed above. These are listed separately: <b>suspected</b> ones are judgments that need a person to look, <b>not reproduced</b> ones did not happen again (likely flaky), and <b>unverified</b> ones could not be re-run automatically.</p>
-  <table class="idx"><thead><tr><th>ID</th><th>Finding</th><th>Label</th><th>Why</th></tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r.id)}</b></td><td>${esc(r.title)}</td><td>${esc(r.label.replace("_", " "))}</td><td>${esc(r.note)}</td></tr>`).join("")}</tbody></table></div>`;
+  <table class="idx"><thead><tr><th>ID</th><th>Finding</th><th>Label</th><th>Why</th></tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r.id)}</b></td><td>${esc(r.title)}</td><td>${esc(r.label.replace("_", " "))}</td><td>${esc(r.note)}</td></tr>`).join("")}</tbody></table>
+  ${rows.filter((r) => r.image).map((r) => `<div class="panel"><div class="ph">${esc(r.id)} · ${esc(r.title).slice(0, 120)}</div><img src="${r.image}" alt="${esc(r.id)} screenshot" style="width:100%;display:block"></div>`).join("")}</div>`;
 export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[]; others?: PdfOtherFinding[] } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
   const secRows = (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");

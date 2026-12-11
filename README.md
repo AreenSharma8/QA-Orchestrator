@@ -2,6 +2,8 @@
 
 An AI-assisted QA tool that tests a website the way a careful manual tester would, and hands you the evidence. You give it the address of a site you are **authorized** to test. It signs up or logs in, walks through the pages, uses every control it finds, fills forms with realistic test data, tries filters, search, the cart and a test-mode checkout, and reports what broke. Each problem comes with a screenshot (the element ringed in red, with an arrow), the network calls and console errors behind it, and a bug report you can download as a PDF or push to Jira.
 
+> **Architecture:** [docs/ARCHITECTURE_DIAGRAM.md](docs/ARCHITECTURE_DIAGRAM.md) (how a run flows through the system).
+>
 > **Status:** [docs/ROADMAP.md](docs/ROADMAP.md) records each phase and what was verified. Nothing here claims a feature works unless it was run.
 
 ## What it does
@@ -36,6 +38,7 @@ An AI-assisted QA tool that tests a website the way a careful manual tester woul
    **Regression tests.** Each confirmed bug gets a Playwright test (`explore/regression/bug-*.spec.ts`), kept only if it fails on the site for that bug's reason, so it passes once the bug is fixed.
 10. **Cross-browser grid.** The pages the run visited are opened in Chromium, Firefox and WebKit at several screen sizes at the same time, each in its own sandbox.
 11. **Results.** Defects, reports and the state graph are saved, and what the run learned about the site is stored for the next run.
+12. **Defect registry.** Every finding is triaged by fixed rules (category, severity with its reason, first- or third-party) and matched to the site's permanent defects by a fingerprint (category, check, route template such as `/product/:id`, element or rule). One accessibility rule on 30 pages is one defect; the same bug in three browsers is one defect with three environments. One root cause is one defect: a page that answers 500 is one defect, whether it was seen as the HTTP error, as a test case "the page opens", as a footer link that leads to it, or as the browser's console line about it. Each defect keeps its **BUG-0001** number for life and moves through a lifecycle: *needs verification* (seen once, unconfirmed) → *open* (confirmed, or seen in two runs in a row) → *resolved* only when a later run re-checked the same place and did not see it → *reopened* if it comes back; three status changes in ten runs make it *intermittent*. *False positive* and *won't fix* are set by a person and kept by every later run. Every count on screen and in the reports comes from the registry, and each run checks that its counts agree everywhere (**report consistency**).
 
 **What you get**
 
@@ -45,6 +48,8 @@ An AI-assisted QA tool that tests a website the way a careful manual tester woul
 | Coverage (pages found, inspected, reused, tests, findings by label, gaps) and the manager with its lanes | Web app → **Coverage** and **Agents** tabs, updated live |
 | `test-plan.md`, coverage ledger, `regression/bug-*.spec.ts` | next to the report; also served by the API |
 | Each defect with an annotated screenshot, expected vs actual, steps, network and console evidence | Web app → **Bug report** tab |
+| Every unique defect of a site across runs, with its BUG id, severity reason, status and run history; mark false positives | Web app → **Defects** |
+| Customer assessment PDF (15 sections: executive summary, coverage, functional, performance, load, API, infrastructure, security, accessibility, reliability, verified defects with evidence, run history, recommendations, evidence index, methodology). Anything not measured says NOT TESTED or REQUIRES ACCESS | **Assessment (PDF)** on the run, or `GET /api/sessions/<id>/assessment.pdf` |
 | One PDF with every defect, the security findings and the UI review | **Download full report (PDF)**. A red dot on the button means a new report is ready; it goes away once you download it. |
 | Jira tickets | **Push to Jira** (Settings → Jira) |
 | `site-map.md` (what is on each page), `test-cases.md` (each case with its steps, expected result and outcome) | next to the report |
@@ -229,6 +234,39 @@ Each step type is generic: it finds what it needs from the page's structure and 
 - A confirmation screen never counts as a pass. The step passes only when the site's own order data shows the new order as **paid**. An order shown as "placed" while unpaid is reported as a defect of the site.
 - Change the values with `QA_RAZORPAY_TEST_*` and `QA_TEST_PHONE` in `.env`.
 
+## Testing modules
+
+When you start a run, the intake shows **Testing modules**: pick the kinds of testing you need. Only their checks run, so a narrower choice is faster (on the generated benchmark site: Accessibility + SEO in 25 s, the seven defaults in 155 s). The report covers the chosen modules, and the others say NOT SELECTED.
+
+| Module | In this version |
+|---|---|
+| Functional | Runs: pages open, links, forms, profile, every control once, the site's journey |
+| Performance | Partly: Lighthouse lab metrics on key pages (no INP/TTFB field data) |
+| Load & stress | Not yet: needs written authorization, agreed limits and a staging environment; reported as NOT TESTED |
+| API & backend | Partly: every API call the browser makes, 4xx/5xx and response times (no schema checks without OpenAPI) |
+| Security | Partly: passive only (headers, cookies, OWASP ZAP baseline, login gate) |
+| Visual & responsive | Partly: phone and desktop layout checks, UI review (no screenshot baselines) |
+| Accessibility | Runs: axe-core WCAG 2.0/2.1 A/AA on every inspected page |
+| Reliability & resilience | Not yet: needs fault injection; reported as NOT TESTED |
+| Infrastructure | Requires access to the owner's telemetry |
+| SEO & quality | Runs, after Lighthouse's SEO audits and Google Search Central: robots.txt (RFC 9309 matching; 5xx and Disallow: / are defects, a missing file is not), pages blocked by robots.txt, noindex in meta tags and X-Robots-Tag headers (intended on sign-in, cart and account pages), title and description (missing, duplicate), canonical (relative, conflicting, another site, all pointing home), viewport, hreflang, JSON-LD, crawlable links, sitemap (index followed, listed pages that fail). Pages built by JavaScript are rendered as Google does, so a title added by JavaScript is a suggestion, not a defect. Optional items (canonical, sitemap, h1) are suggestions, never counted |
+| Cross-browser | Runs: Chromium, Firefox, WebKit at the sizes chosen in Settings |
+| Database & data integrity | Requires database access |
+
+The main window and the walk-through tabs share one HTTP rule: a 5xx on anything; a 4xx on a page or a data call (not 401 on a data call, which is the normal answer to a signed-out caller); a request with no answer unless the browser or page cancelled it. Third-party failures are recorded as informational. A check that failed because of an HTTP error (a page that does not open, a link to it, "no server error" after a click) joins that HTTP defect, and the browser's console echoes of it are informational, so one root cause is one defect.
+
+Each module gets a status in every run: **PASSED** (it ran and found no confirmed defect), **FAILED**, **WARNING** (findings to verify or poor measurements), **NOT TESTED**, **NOT SELECTED** or **REQUIRES ACCESS**. A module that did not run is never passed, and the consistency check verifies this for every run. Without Functional testing, pages are checked as a visitor (no account, no journey, no orders), so pages behind sign-in are not checked. Runs are comparable only with the same modules and scan profile. Plans made before modules existed keep their old behaviour.
+
+## Scan profiles
+
+Chosen when you start a run (the intake asks), else `QA_SCAN_PROFILE`, else *standard*. Runs are comparable only within one profile.
+
+| Profile | Pages | Controls explored | Lighthouse | Cross-browser grid | Use for |
+|---|---|---|---|---|---|
+| quick | up to 160 | none (every page inspected once) | no | no | fast regression checks of large sites |
+| standard | up to 40 | up to 200 | 3 key pages | yes | everyday runs |
+| full | up to 200 | up to 600, depth 8 | 5 pages | yes | release checks (needs a long run limit) |
+
 ## Tests
 
 ```powershell
@@ -236,6 +274,12 @@ $env:TEST_DATABASE_URL="postgres://postgres:qa_local_only@127.0.0.1:15432/qa_tes
 ```
 
 Tests use their own database (`qa_test`), **never** the dev database `qa`. The explore engine's tests (`tests/explore-*.test.ts`) run against a local fixture shop with sign-up, filters, a cart with + and −, and a fake Razorpay window. Tests that need Docker, Redis or installed browsers skip with the reason when those are missing. `tests/wice.test.ts` runs the walk-through on a generated site with seeded bugs (`tests/fixtures/wice-site.ts`).
+
+Consistency benchmark: the real run pipeline five times on the same generated site, then once after its bugs were fixed and a new one added (results in [docs/CONSISTENCY_BENCHMARK.md](docs/CONSISTENCY_BENCHMARK.md)):
+
+```powershell
+$env:TEST_DATABASE_URL="postgres://postgres:qa_local_only@127.0.0.1:15432/qa_test"; npx tsx scripts/consistency-benchmark.ts 5
+```
 
 Benchmark on generated sites of 20 to 160 pages (results in [docs/BENCHMARK.md](docs/BENCHMARK.md); design in [docs/WICE_ARCHITECTURE.md](docs/WICE_ARCHITECTURE.md)):
 
@@ -251,9 +295,11 @@ npx tsx apps/cli/scripts/benchmark.ts --sizes 20,50,100,160 --workers 8 --repeat
 | `QA_LLM_REASONING_EFFORT=auto`, `QA_LLM_EFFORT_LEVELS` | Thinking set per call from how hard the task is (simple, normal, hard → `low,high,max` by default); any other value is sent on every call |
 | `OPENCODE_API_KEY` | The key for OpenCode Go (`QA_LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1`, `QA_LLM_MODEL=deepseek-v4.1-flash`) |
 | `DATABASE_URL`, `REDIS_URL`, `QA_VAULT_KEY`, `APP_ORIGIN` | Web app database, queue and live stream, vault key, UI origin |
-| `QA_WEB_RUN_LIMIT_S` | Time limit per web run (default 900; 1800 recommended for full journeys) |
+| `QA_WEB_RUN_LIMIT_S` | Time limit per web run (default 900; 1800 recommended for full journeys, 3600 for large sites) |
+| `QA_WEB_RUN_MAX_S` | Longest a run may last including time spent waiting for your answers, and when an abandoned run is too old to restart (default 2700; keep it above `QA_WEB_RUN_LIMIT_S`) |
 | `QA_PRODUCTION_HOSTS` | Production sites every run refuses |
 | `QA_TEST_PHONE`, `QA_RAZORPAY_TEST_*` | Phone number for delivery forms and Razorpay; test card values |
+| `QA_SCAN_PROFILE` | Default scan profile: `quick`, `standard` (default) or `full` |
 | `QA_WORKERS`, `QA_SURVEY_MAX_PAGES` | Parallel lanes in the walk-through (default 4); pages it inspects (default 40) |
 | `QA_BROWSER_USE`, `QA_BROWSER_USE_PYTHON` | `0` turns the Browser Use lane off; its Python (default `ai/.venv`) |
 | `QA_KNOWLEDGE_DB` | Knowledge file for command-line runs without `DATABASE_URL` (SQLite) |

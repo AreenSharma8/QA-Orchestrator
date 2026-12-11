@@ -12,6 +12,8 @@ import { runTimeline, runsOf } from "@qa/data/runstore.ts";
 import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
 import type { UiPage } from "@qa/runner/uireview.ts";
 import type { SecResult } from "@qa/runner/websec.ts";
+import { customerReportHtml } from "./customer-report.ts";
+import { customerReportData } from "./customer-data.ts";
 
 /**
  * QA Issue Reports as PDF (same eight sections as the Jira report): one defect, or a whole run with a cover page.
@@ -91,7 +93,7 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   // labelled suspected, not reproduced or unverified get their own section.
   const isOther = (x?: Defect) => !!x?.verification && x.verification !== "confirmed";
   const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
-  const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "" }));
+  const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "", image: dataUrl(x.screenshot) }));
   const run = s.run ?? {};
   const latest = (await runsOf(sid))[0];
   const timeline = latest ? await runTimeline(latest.id) : [];
@@ -102,5 +104,16 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);
   await db().query("UPDATE app_drafts SET pdf_at=now() WHERE session_id=$1 AND workspace_id=$2", [sid, u.workspaceId]);
   await audit(u.workspaceId, u.id, "session.pdf", { sid, issues: issues.length });
+  return { file, name };
+}
+
+/** The customer-facing report: 15 sections built from the defect registry and the run's measurements only. */
+export async function customerPdf(u: AuthUser, sid: string): Promise<{ file: string; name: string }> {
+  const { s, dir } = await sessionFacts(u.workspaceId, sid);
+  const data = await customerReportData(u.workspaceId, sid, dir, s.target_url);
+  fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
+  const name = `QA-assessment-${safeName(data.site)}-${sid}.pdf`, file = path.join(dir, "reports", name);
+  await printPdf(customerReportHtml(data), file, `${data.ids.reportId} · ${data.site} · Confidential`);
+  await audit(u.workspaceId, u.id, "session.customer_pdf", { sid, active: data.counts.active });
   return { file, name };
 }

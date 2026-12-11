@@ -34,20 +34,27 @@ export function StateBadge({ state }: { state: SessionState }) {
   return <span className={`badge ${STATE_STYLE[state]}`}>{state.replace("_", " ")}</span>;
 }
 
-/** The product mark: a blue gradient tile with a check, our own (no third-party logo). */
-export function Mark({ size = 24 }: { size?: number }) {
+/** The product mark: three stacked layers (tested, verified, reported) with a check on top. Our own drawing. */
+export function Mark({ size = 26 }: { size?: number }) {
   return (
-    <span aria-hidden className="inline-flex shrink-0 items-center justify-center rounded-[7px] text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.3)]"
-      style={{ width: size, height: size, backgroundImage: "linear-gradient(135deg, #0b63e5, #1f7cf5 55%, #46b0ff)" }}>
-      <svg viewBox="0 0 16 16" width={size * 0.58} height={size * 0.58} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 8.5l3 3 6-7" /></svg>
-    </span>
+    <svg aria-hidden viewBox="0 0 32 32" width={size} height={size} className="shrink-0">
+      <path d="M16 25.5 4 19.2l3.1-1.6L16 22.2l8.9-4.6 3.1 1.6Z" fill="#a9c93a" />
+      <path d="M16 21 4 14.7l3.1-1.6L16 17.7l8.9-4.6 3.1 1.6Z" fill="#13231c" />
+      <path d="M16 16.4 4 10.1 16 3.8l12 6.3Z" fill="#d3f15d" stroke="#13231c" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="m11.6 10 3 2.2 5.6-4.4" fill="none" stroke="#13231c" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 export function Brand() {
-  return <Link href="/" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-fg"><Mark />QA Orchestrator</Link>;
+  return (
+    <Link href="/" className="flex items-center gap-2 text-fg">
+      <Mark />
+      <span className="font-display text-[17px] font-black uppercase leading-none tracking-tight" style={{ fontStretch: "82%" }}>QA<span className="text-brand-deep">/</span>Orchestrator</span>
+    </Link>
+  );
 }
 
-export const NAV: [string, string][] = [["/", "Workspace"], ["/history", "Run history"], ["/exports", "Exported tickets"], ["/knowledge", "Knowledge"], ["/settings", "Settings"]];
+export const NAV: [string, string][] = [["/", "Workspace"], ["/defects", "Defects"], ["/history", "Run history"], ["/exports", "Exported tickets"], ["/knowledge", "Knowledge"], ["/settings", "Settings"]];
 /** The main navigation as capsule tags (white-to-blue gradient on hover; the current page outlined). */
 export function CapsuleNav({ className = "" }: { className?: string }) {
   const path = usePathname();
@@ -76,12 +83,12 @@ export function TopBar({ me, active, onWorkspaceChange }: { me?: Me; active?: { 
         <CapsuleNav className="hidden lg:flex" />
         <div className="flex flex-1 items-center justify-end gap-2 text-sm sm:gap-3">
           {me && me.workspaces.length > 0 && (
-            <select aria-label="Workspace" className="hidden max-w-[11rem] rounded-full border border-line-strong bg-white/70 px-3 py-1.5 text-sm text-fg-2 sm:block" value={me.workspaceId} onChange={(e) => switchWs(e.target.value)}>
+            <select aria-label="Workspace" className="hidden max-w-[11rem] rounded-[10px] border border-line-strong bg-white/70 px-3 py-1.5 text-sm text-fg-2 sm:block" value={me.workspaceId} onChange={(e) => switchWs(e.target.value)}>
               {me.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name} ({w.role})</option>)}
             </select>
           )}
-          {me && <span className="flex items-center gap-2 text-fg-2" title={me.user.email}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-b from-white to-brand-soft text-xs font-bold text-brand-deep shadow-[inset_0_0_0_1px_rgb(31_124_245/0.25)]">{me.user.name.slice(0, 1).toUpperCase()}</span><span className="hidden font-semibold xl:inline">{me.user.name}</span></span>}
-          <button className="btn-ghost rounded-full py-1.5" onClick={logout}>Sign out</button>
+          {me && <span className="flex items-center gap-2 text-fg-2" title={me.user.email}><span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-night font-mono text-xs font-bold text-lime">{me.user.name.slice(0, 1).toUpperCase()}</span><span className="hidden font-semibold xl:inline">{me.user.name}</span></span>}
+          <button className="btn-ghost py-1.5" onClick={logout}>Sign out</button>
         </div>
       </div>
       <div className="no-scrollbar -mt-1 overflow-x-auto px-3 pb-2 lg:hidden"><CapsuleNav /></div>

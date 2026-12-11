@@ -142,6 +142,7 @@ test("full site: real bugs become findings with screenshots; nothing destructive
   assert.match(login.actual!, /not found in: .*My account/, "the fixture lets anyone in: a real bug");
   for (const f of full.findings!.filter((x) => x.kind === "fail")) assert.ok(f.screenshot && fs.statSync(f.screenshot).size > 1000, `screenshot for ${f.check}`);
   assert.deepEqual(full.findings!.filter((f) => f.kind === "absent").map((f) => f.check), ["cart", "checkout"], "the shop has no cart link and no checkout");
+  for (const f of full.findings!.filter((x) => x.kind === "absent")) assert.ok(f.screenshot && fs.statSync(f.screenshot).size > 1000, `a missing-content finding shows the start page (${f.check})`);
   for (const k of ["/deleted", "PROFILE REMOVED"]) assert.equal(site.hits.get(k), undefined, k);
   // Step 6: the run logged out exactly once, as its very last action, and the session really ended.
   assert.equal(site.hits.get("/logout"), 1);

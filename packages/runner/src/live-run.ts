@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { httpFindingFor, recordLaneHttp } from "./lane-http.ts";
 import { chromium, type BrowserContext, type ElementHandle, type Locator, type Page, type Request, type Response } from "playwright";
 
 /** QA_WEB_WATCH=1: runs in a visible, maximized Chrome window, slowed down, typing each field key by key so a person can follow along. */
@@ -14,6 +15,9 @@ import { gotoResilient } from "./resilient.ts";
 import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
+import { scanProfile } from "@qa/core/scan-profile.ts";
+import { checksFor, moduleById, selectedModules } from "@qa/core/modules.ts";
+import { seoAudit, seoFindings } from "./seo.ts";
 import type { ConsoleMsg } from "@qa/core/evidence.ts";
 import { agentModel, AgentUnavailable, hintOf, observe, type FormField, planChecks, runGoal, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type DecisionCache, type Hint, type TestDatum } from "./agent.ts";
 import { isPrivateHost } from "@qa/core/scope.ts";
@@ -73,6 +77,10 @@ export interface RunSummary {
   timing?: RunTiming;
   /** Tester messages that came in too late to be carried out (a rerun from the chat includes them). */
   unfollowed?: string[];
+  /** The defect registry after this run (unique defects, by status and severity; one source for every screen and report). */
+  registry?: import("@qa/data/registry.ts").RegistryCounts;
+  /** The scan profile the run used (quick, standard, full): runs are compared only within the same profile. */
+  scanProfile?: string;
 }
 /** How long each part of the run took, and the model calls (count, total, average, slowest, with an image or not). */
 export interface RunTiming {
@@ -104,6 +112,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const secrets = [...(inp.credentials ? [inp.credentials.username, inp.credentials.password] : []), ...(inp.data ?? []).map((d) => d.value)];
   const target = new URL(inp.target), site = target.hostname.replace(/^www\./, "");
   const allowPrivate = process.env.QA_ALLOW_PRIVATE === "1";
+  // Testing modules: only the checks of the modules the user chose run (and the report says which did not).
+  const modulesSel = selectedModules(inp.plan), chk = checksFor(modulesSel);
   const steps: RunSummary["steps"] = [], net: NetEntry[] = [], defects: Defect[] = [], pages = new Set<string>();
   const loginFormMissing = (aiTried: boolean) => defect({ kind: "check_failed", title: "Login form not found", detail: `No password field on the start page, behind a login link, or at /login${aiTried ? "; the AI agent could not find one either" : ""}` });
   const consoleMsgs: ConsoleMsg[] = [], initiators = new Map<string, string>();
@@ -137,13 +147,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     : await chromium.launch({ headless: true });
   const harTmp = path.join(inp.outDir, "network.raw.har");
   let context: BrowserContext | undefined, page: Page | undefined;
-  const checkpoint = async () => { if (Date.now() > inp.deadline) throw new TimeUp("the run's time limit was reached"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); };
+  let ensurePage = async () => {};
+  const checkpoint = async () => { if (Date.now() > inp.deadline) throw new TimeUp("the run's time limit was reached"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); await ensurePage(); };
 
+  let defectNo = 0;
   let lastClicked: ElementHandle | null = null; // element of the last click: highlighted when a request it caused fails
   async function defect(d: Omit<Defect, "id" | "at" | "url"> & { url?: string }, shot = true, target?: ElementHandle | null) {
     const key = `${d.kind}|${d.title}`;
     if (seen.has(key)) return; seen.add(key);
-    const full: Defect = { ...d, id: `D${defects.length + 1}`, at: new Date().toISOString(), url: d.url ?? page?.url() ?? inp.target };
+    // The id is taken before any await: two findings at the same moment (a console error and its HTTP 500) get two ids.
+    const full: Defect = { ...d, id: `D${++defectNo}`, at: new Date().toISOString(), url: d.url ?? page?.url() ?? inp.target };
     if (shot && page && shots < 25) {
       const f = `shots/${full.id}.png`;
       const a = await annotatedScreenshot(page, path.join(inp.outDir, f), full.title, target).catch(() => ({ highlighted: false }));
@@ -152,6 +165,25 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     defects.push(full); inp.emit({ type: "defect", defect: full });
     fs.appendFileSync(path.join(inp.outDir, "defects.jsonl"), JSON.stringify(full) + "\n");
   }
+
+
+  // SEO & quality (testing module), callable from the normal path and from the time-limit path.
+  let seoDone = false;
+  const runSeo = async (until: number) => {
+    if (!context || seoDone) return;
+    seoDone = true;
+    const map = (() => { try { return JSON.parse(fs.readFileSync(path.join(inp.outDir, "explore", "site-map.json"), "utf8")) as { pages?: { path: string }[] }; } catch { return undefined; } })();
+    const paths = map?.pages?.length ? map.pages.map((p) => p.path) : [...pages].filter(onSite).map((u) => new URL(u).pathname);
+    // Pages whose server HTML lacks a title, description, canonical or viewport are rendered once in a browser (as Google does).
+    const renderPage = await context.newPage().catch(() => undefined);
+    const render = renderPage ? async (url: string) => { await renderPage.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }); await renderPage.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {}); return renderPage.content(); } : undefined;
+    const seo = await seoAudit(context.request, inp.target, paths.length ? paths : ["/"], { max: 60, render, deadline: until }).finally(() => renderPage?.close().catch(() => {}));
+    fs.writeFileSync(path.join(inp.outDir, "seo.json"), JSON.stringify(seo, null, 2));
+    const found = seoFindings(seo);
+    for (const f of found) await defect({ kind: "check_failed", title: `SEO: ${f.label} on ${f.path}`, detail: `${f.label}\nExpected: ${f.check.replace(/_/g, " ")} in order\nGot: ${f.detail}`, url: new URL(f.path, inp.target).toString(), verification: "confirmed", origin: { playbook: "seo", check: f.check, element: f.path } }, false);
+    const failed = found.filter((f) => f.severity !== "INFO"), failedChecks = new Set(failed.map((f) => f.check)), tips = new Set(found.filter((f) => f.severity === "INFO").map((f) => f.check));
+    step(`SEO · ${seo.pages.length} page(s) (${seo.rendered} rendered), robots.txt ${seo.robots.status || "no answer"}, sitemap ${seo.sitemap.valid ? `${seo.sitemap.urls} URL(s)` : "none"}: ${failedChecks.size ? `${failedChecks.size} rule(s) failed (${[...failedChecks].join(", ")})` : "every rule passed"}${tips.size ? `; ${tips.size} suggestion(s)` : ""}`, failedChecks.size ? "warn" : "pass");
+  };
 
   try {
     context = await browser.newContext({
@@ -170,6 +202,9 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       return route.continue();
     });
     page = await context.newPage();
+    // Every listener of the main window, attached again when the window has to be reopened (a site that closes its
+    // own window, or a crashed tab, does not end the run).
+    const attachMain = async (page: Page) => {
     const started = new Map<Request, number>();
     page.on("request", (r) => started.set(r, Date.now()));
     /** One recorder for finished and failed requests. A response can exist on a "failed" request when the page navigates before reading the body. */
@@ -191,10 +226,9 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       }
       net.push(e); inp.emit({ type: "net", entry: e });
       fs.appendFileSync(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); // lets a viewer who reloads mid-run catch up
-      const where = `${e.method} ${new URL(r.url()).pathname}`;
-      if (status >= 500) await defect({ kind: "http_5xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, lastClicked);
-      else if (status >= 400 && !(guessing && type === "document" && status === 404) && (type === "document" || (api && status !== 401))) await defect({ kind: "http_4xx", title: `HTTP ${status} from ${where}`, detail: (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, lastClicked);
-      else if (!resp && failure && !/BLOCKED_BY_CLIENT|ERR_ABORTED/.test(failure)) await defect({ kind: "request_failed", title: `Request failed: ${where}`, detail: failure, requestId: e.id }, false);
+      // The shared HTTP rule (lane-http.ts): the same answer gives the same finding here and in the walk-through tabs.
+      const found = httpFindingFor({ method: e.method, path: new URL(r.url()).pathname, status, type, failure, hasResponse: !!resp, guessed404: guessing });
+      if (found) await defect({ ...found, detail: found.kind === "request_failed" ? failure ?? "" : (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, found.kind === "request_failed" ? undefined : lastClicked);
     };
     page.on("requestfinished", (r) => void record(r));
     page.on("requestfailed", (r) => void record(r, r.failure()?.errorText ?? "failed"));
@@ -203,12 +237,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if ((t === "error" || t === "warning") && consoleMsgs.length < 1000 && !(guessing && /Failed to load resource/.test(m.text())))
         consoleMsgs.push({ type: t, text: scrubText(m.text(), secrets)!.slice(0, 2000), at: new Date().toISOString(), source: loc?.url ? scrubText(`${loc.url}:${(loc.lineNumber ?? 0) + 1}`, secrets) : undefined });
     });
-    page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text()) && !(guessing && /Failed to load resource/.test(m.text()))) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, false); });
+    page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text()) && !(guessing && /Failed to load resource/.test(m.text()))) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, true); }); // the page as it was when the error was logged
     page.on("pageerror", (err) => { if (consoleMsgs.length < 1000) consoleMsgs.push({ type: "exception", text: scrubText(`Uncaught ${err.stack ?? err.message}`, secrets)!.slice(0, 2000), at: new Date().toISOString(), source: /\((https?:[^)]+)\)/.exec(err.stack ?? "")?.[1] }); });
     page.on("pageerror", (err) => void defect({ kind: "page_error", title: `Uncaught exception: ${err.message.slice(0, 120)}`, detail: (err.stack ?? err.message).slice(0, 2000) }));
     page.on("framenavigated", (f) => { if (f === page!.mainFrame()) { pages.add(f.url()); inp.emit({ type: "nav", url: scrubText(f.url(), secrets)! }); } });
 
-    const cdp = await context.newCDPSession(page);
+    const cdp = await context!.newCDPSession(page);
     cdp.on("Page.screencastFrame", (f: { data: string; sessionId: number }) => {
       cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
       const now = Date.now(); if (now - lastFrame < 120) return; lastFrame = now; // ~8 fps is enough to watch
@@ -220,7 +254,21 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (at) initiators.set(ev.request.url, at);
     });
     await cdp.send("Network.enable").catch(() => {});
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 1280, maxHeight: 900, everyNthFrame: 1 });
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 1280, maxHeight: 900, everyNthFrame: 1 }).catch(() => {});
+    return cdp;
+    };
+    let cdp = await attachMain(page);
+    let reopened = 0;
+    /** The main window, reopened at its last address when the site (or a crash) closed it. */
+    ensurePage = async () => {
+      if (page && !page.isClosed()) return;
+      if (reopened >= 3 || !context) throw new Error("the browser window kept closing (3 times); the site closes its own window");
+      reopened++;
+      const at = [...pages].at(-1) ?? inp.target;
+      page = await context.newPage(); cdp = await attachMain(page);
+      step(`The browser window was closed (by the site or a crashed tab); reopened it at ${scrubText(at, secrets)}`, "warn");
+      await page.goto(at, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
+    };
 
     // ---------------- steps ----------------
     const open = async (url: string, label: string) => {
@@ -279,7 +327,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const phase = (p: "plan" | "act" | "verify" | "report") => inp.emit({ type: "phase", phase: p });
     /** UI & UX review of the current page (once per label). */
     const uiReview = async (label: string) => {
-      if (uiPages.some((x) => x.label === label) || uiPages.length >= 6) return;
+      if (!chk.uiReview || uiPages.some((x) => x.label === label) || uiPages.length >= 6) return;
       try {
         const r = await reviewPage(page!, label, inp.outDir, uiPages.length + 1, secrets, { ai: false, deadline: inp.deadline }); // AI ideas come after the flow
         uiPages.push(r);
@@ -491,11 +539,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       } : undefined };
     phase("plan");
     let planning: Promise<void> | undefined;
-    if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
+    // The AI's planned checks are part of functional testing.
+    if (model && !chk.functional) { agent.note = "AI checks are part of functional testing, which was not selected for this run"; step(agent.note, "info"); }
+    else if (!model) { agent.note = process.env.QA_WEB_AGENT === "0" ? "AI agent turned off (QA_WEB_AGENT=0)" : "AI agent not configured (needs an OpenAI-compatible QA_LLM_BASE_URL and QA_LLM_MODEL, e.g. local Ollama)"; step(`${agent.note}; fixed rules only`, "info"); }
     else {
       // The model plans from a snapshot of the start page while the fixed checks go on (it does not need the browser).
       step(`AI agent (${model}) planning extra checks in the background`);
-      const pre = { obs: await observe(page), shot: await smallShot(page) }, tp = Date.now(), ag = agent;
+      await ensurePage();
+      const pre = { obs: await observe(page!), shot: await smallShot(page!).catch(() => undefined) }, tp = Date.now(), ag = agent;
       planning = planChecks(actx, inp.plan.flows, pre).then(
         (checks) => { ag.plannedChecks = checks; ag.used = true; step(checks.length ? `AI planned ${checks.length} check(s): ${checks.map((x) => `"${x}"`).join(", ")}` : "AI planned no extra checks", "info"); },
         (e) => { ag.note = e instanceof AgentUnavailable ? `AI agent unavailable: ${e.message}` : `AI planning failed: ${(e as Error).message.slice(0, 120)}`; step(ag.note, "warn"); },
@@ -539,6 +590,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             return route.continue();
           });
           lp = await c.newPage();
+          // The walk-through lanes report HTTP errors too (4xx/5xx and dropped requests), not only the main window.
+          // Successful API calls are kept (light, no bodies) as evidence of coverage: a fixed endpoint is resolved
+          // only when a run called it again and it answered fine.
+          recordLaneHttp(lp, {
+            nextId: () => ++reqId, onSite, bodyLimit: BODY_LIMIT, scrub: (t) => scrubText(t, secrets)!, scrubHeaders: (h) => scrubHeaders(h, secrets) ?? {},
+            onEntry: (e) => { net.push(e as NetEntry); inp.emit({ type: "net", entry: e as NetEntry }); fs.appendFileSync(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); },
+            onDefect: (d) => defect(d, false),
+          });
           return { page: lp, close: () => c.close() };
         };
         let lastWice = 0;
@@ -550,14 +609,27 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             passed: res.filter((r) => r.result === "pass").length, failed: res.filter((r) => r.result === "fail").length, skipped: res.filter((r) => r.result === "skipped").length,
             deferred: cs.filter((c) => c.decision?.outcome === "DEFER").length, a11y: cs.filter((c) => c.type === "a11y").length, ms: pg.ms } });
         };
+        // The scan profile fixes the amount of work (env settings still override, for experiments).
+        const prof = scanProfile(inp.plan.scanProfile);
+        step(`Scan profile: ${prof.label} — ${prof.summary}`);
+        step(`Testing modules: ${[...modulesSel].map((m) => moduleById(m)?.label ?? m).join(", ")}`);
+        // Time kept for the modules that run after the walk-through (SEO, the security check), as for Lighthouse.
+        const endReserve = (chk.seo ? 90_000 : 0) + (inp.plan.flows.includes("security") ? 120_000 : 0);
+        const lhPages = !chk.lighthouse || process.env.QA_LIGHTHOUSE === "0" ? 0 : Math.max(0, Math.min(10, Number(process.env.QA_LIGHTHOUSE_PAGES ?? prof.lighthousePages))), lhReserve = lhPages * (15_000 + 20_000 * Math.max(1, Math.min(5, Number(process.env.QA_LIGHTHOUSE_RUNS ?? 3))));
         const g = await exploreGraph(page, inp.target, {
-          openContext, workers: Number(process.env.QA_WORKERS ?? 4), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? 40), regressionDir: path.join(dir, "regression"),
+          openContext, workers: Number(process.env.QA_WORKERS ?? prof.workers), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? prof.maxPages), regressionDir: path.join(dir, "regression"),
+          maxSteps: chk.functional ? prof.maxSteps : 0, maxDepth: prof.maxDepth, checks: { a11y: chk.a11y, functional: chk.functional },
+          // Without functional testing: pages are checked as a visitor (no account, no journey, no orders).
+          ...(chk.functional ? {} : { site: false as const }),
           onAgents: (a) => inp.emit({ type: "agents", agents: a }),
-          isStopped: () => stopped || Date.now() > inp.deadline - 60_000,
-          maxMinutes: Math.max(2, Math.floor((inp.deadline - Date.now()) / 60_000) - 2),
+          // Lighthouse (QA_LIGHTHOUSE=0 turns it off) audits QA_LIGHTHOUSE_PAGES key pages before logging out: the
+          // explore phase stops that much earlier (about 40 s a page) so the audits fit in the run's time.
+          isStopped: () => stopped || Date.now() > inp.deadline - 60_000 - lhReserve - endReserve,
+          maxMinutes: Math.max(2, Math.floor((inp.deadline - lhReserve - endReserve - Date.now()) / 60_000) - 2),
+          ...(lhPages ? { lighthouse: { pages: lhPages, deadline: inp.deadline - 30_000 } } : {}),
           log: (l) => step(`Explore · ${l}`, /check\(s\) failed/.test(l) ? "fail" : "info"),
           classifier: knowledge?.classifier, survey: true,
-          signIn: inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
+          signIn: !chk.functional ? undefined : inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
           data: new TestData(), evidenceDir: path.join(dir, "evidence"),
           onProgress: (pg) => { wice(pg); try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
         });
@@ -567,6 +639,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         fs.writeFileSync(path.join(dir, "report.md"), R.reportMarkdown(report));
         fs.writeFileSync(path.join(dir, "decisions.jsonl"), R.decisions(g));
         fs.writeFileSync(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
+        if (g.perf) fs.writeFileSync(path.join(dir, "lighthouse.json"), JSON.stringify(g.perf, null, 2));
         const { writeSurveyFiles } = await import("./explore/survey.ts");
         if (writeSurveyFiles(dir, g.survey).length) step(`Explore · walk-through: ${g.survey!.siteMap?.pages.length ?? 0} page(s) in the site map; ${g.survey!.results.filter((r) => r.result === "pass").length} of ${g.survey!.cases.length} test case(s) passed`, g.survey!.results.some((r) => r.result === "fail") ? "warn" : "pass");
         if (report.ledger) { const l = report.ledger; inp.emit({ type: "wice", progress: { pages: l.pages.discovered, inspected: l.pages.inspected, light: l.pages.light, reused: l.pages.reused, elements: l.elements.discovered, components: l.components.shared, cases: l.tests.planned, executed: l.tests.executed, passed: l.tests.passed, failed: l.tests.failed, skipped: l.tests.skipped, deferred: l.tests.deferred, a11y: l.accessibility.violations.critical + l.accessibility.violations.serious + l.accessibility.violations.moderate + l.accessibility.violations.minor, confirmed: l.findings.confirmed, suspected: l.findings.suspected, notReproduced: l.findings.not_reproduced, unverified: l.findings.unverified, regression: l.regression.written, ms: g.ms } }); }
@@ -583,13 +656,16 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             : f.playbook === "journey" ? `Journey · ${(f.description ?? f.check).slice(0, 70)}: ${(f.actual ?? "").slice(0, 70)}`
             : f.playbook === "test_case" ? `Test case ${(f.description ?? f.check).slice(0, 80)}: ${(f.actual ?? "").slice(0, 70)}`
             : f.playbook === "survey" ? `Sign-up · ${(f.description ?? f.check).slice(0, 60)}: ${(f.actual ?? "").slice(0, 80)}`
+            : f.playbook === "perf" ? `Page speed · ${f.elementName}: ${(f.actual ?? "").slice(0, 110)}`
             : `Explore: ${f.playbook}/${f.check} failed on "${(f.elementName ?? "").slice(0, 60)}"`;
           const v = f.verification, reg = f.regression?.file ? path.relative(inp.outDir, f.regression.file).split(path.sep).join("/") : undefined;
           const vtext = v ? `\nVerification: ${{ confirmed: "Confirmed", suspected: "Suspected", not_reproduced: "Not reproduced", unverified: "Unverified" }[v.label]} — ${v.note}${reg ? `\nRegression test: ${reg}` : ""}` : "";
-          const extra = { ...(v ? { verification: v.label, verificationNote: v.note } : {}), ...(reg ? { regression: reg } : {}) };
+          const impact = f.playbook === "a11y" ? /\((critical|serious|moderate|minor)\)/.exec(f.actual ?? "")?.[1] : undefined;
+          const extra = { ...(v ? { verification: v.label, verificationNote: v.note } : {}), ...(reg ? { regression: reg } : {}),
+            origin: { playbook: f.playbook, check: f.check, ...(f.elementName ? { element: f.elementName } : {}), ...(impact ? { impact } : {}) } };
           await defect(f.kind === "fail"
             ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}${vtext}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}), ...extra }
-            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.${vtext}`, ...extra }, false);
+            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.${vtext}${shot ? "\nScreenshot: the start page the run searched from (nothing to ring: the content is not there)." : ""}`, url: f.url, ...(shot ? { screenshot: shot } : {}), ...extra }, false);
         }
         const c = report.summary;
         step(`Explore · done: ${c.elements.pass} element(s) passed, ${c.elements.fail} failed, ${c.elements.skipped} skipped; ${c.failedChecks} failed check(s), ${c.absent} missing; coverage ${c.coverage.percent}%${g.signIn ? `; ${g.signIn.note}` : ""}`, c.failedChecks ? "fail" : "pass");
@@ -852,6 +928,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
     }
 
+    // ---- SEO & quality (testing module): robots.txt, the sitemap and each inspected page's server HTML ----
+    if (chk.seo && context) {
+      stage("SEO and quality checks");
+      await checkpoint();
+      await runSeo(Math.min(inp.deadline - 20_000, Date.now() + 180_000));
+    }
+
     // ---- UI review: the vision model's ideas for the pages reviewed above, run alongside the security check ----
     // (the model works from saved screenshots and ZAP runs in Docker, so neither waits for the other)
     stage(inp.plan.flows.includes("security") ? "Security check and UI review ideas" : "UI review ideas");
@@ -908,6 +991,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     // The time limit ends the run with what it found so far: a report, not a failure.
     if (e instanceof TimeUp) {
       step("Time limit reached: stopping here. Everything checked so far is in the report.", "warn");
+      // The modules that run at the end still get a result (each bounded), instead of being reported as not tested.
+      if ((chk.seo && !seoDone && context) || (inp.plan.flows.includes("security") && !sec)) extendRun(Date.now() + 240_000);
+      if (chk.seo && !seoDone && context) { step("SEO checks · the time limit came first: running them now (up to 2 minutes)", "info"); await runSeo(Date.now() + 120_000).catch((x: Error) => step(`SEO checks could not run: ${x.message.slice(0, 120)}`, "warn")); }
+      if (inp.plan.flows.includes("security") && !sec) {
+        step("Security check · the time limit came first: collecting the OWASP ZAP scan and checking headers and cookies now (up to 2 minutes)", "info");
+        const zap = zapEarly ? await Promise.race([zapEarly, new Promise<undefined>((r) => setTimeout(() => r(undefined), 90_000))]) : undefined;
+        sec = await securityCheck(inp.target, inp.outDir, net, { tokenKeys: [], loginPostUrl: [...net].reverse().find((n) => n.method === "POST" && /login|signin|auth/i.test(n.url))?.url }, { zap: zap ? Promise.resolve(zap) : undefined }).catch(() => undefined);
+        if (sec) step(`Security check done: ${sec.findings.length} finding(s). ${sec.zap.note}`, sec.findings.some((f) => f.risk === "High") ? "fail" : sec.findings.some((f) => f.risk === "Medium") ? "warn" : "pass");
+      }
       await page?.screenshot({ path: path.join(inp.outDir, "final.png") }).catch(() => {});
       return await finish(defects.length ? "defect_detected" : "completed");
     }
@@ -945,7 +1037,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const s: RunSummary = {
       outcome, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: [...pages].map((p) => scrubText(p, secrets)!),
       requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
-      har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent,
+      har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent, scanProfile: scanProfile(inp.plan.scanProfile).name,
       browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
       uiPages: uiPages.length || undefined, unfollowed: unfollowed.length ? unfollowed : undefined,
       security: sec ? { findings: sec.findings.length, high: sec.findings.filter((f) => f.risk === "High").length, medium: sec.findings.filter((f) => f.risk === "Medium").length, zapRan: sec.zap.ran, note: sec.zap.note } : undefined,

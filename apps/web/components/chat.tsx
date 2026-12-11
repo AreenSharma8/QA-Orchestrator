@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { api, uploadImage, type Attachment, type InputField, type Question, type ReplyTiming, type TestSession, type VaultItem } from "@/lib/api";
+import { api, uploadImage, type Attachment, type InputField, type Option, type Question, type ReplyTiming, type TestSession, type VaultItem } from "@/lib/api";
 import { clock, fmtMs } from "@/lib/format";
 import type { Live } from "./live";
 
@@ -60,6 +60,44 @@ function CredentialField({ value, onChange }: { value: Answers; onChange: (v: An
   );
 }
 
+const BADGE: Record<string, [string, string]> = {
+  available: ["runs", "bg-[#e8f3c4] text-[#3e5110] ring-[#c2de63]"], partial: ["partly", "bg-sunken text-fg-2 ring-line-strong"],
+  not_available: ["not yet", "bg-white text-subtle ring-line"], requires_access: ["needs access", "bg-white text-subtle ring-line"],
+};
+/** Testing modules: the kinds of testing for this run, with what this version can do for each. */
+function ModulePicker({ options, value, onChange }: { options: Option[]; value: string[]; onChange: (v: string[]) => void }) {
+  const all = options.map((o) => o.value), pct = Math.round((value.length / Math.max(1, all.length)) * 100);
+  const toggle = (v: string) => onChange(value.includes(v) ? value.filter((x) => x !== v) : [...value, v]);
+  return (
+    <div className="overflow-hidden rounded-[12px] border border-line bg-white">
+      <div className="flex items-center justify-between gap-3 px-3 pt-3">
+        <div><div className="font-display text-sm font-black uppercase" style={{ fontStretch: "85%" }}>Testing modules</div>
+          <div className="font-mono text-[11px] text-subtle">{value.length} of {all.length} modules selected</div></div>
+        <button type="button" className="btn-ghost text-xs" onClick={() => onChange(value.length === all.length ? [] : all)}>{value.length === all.length ? "Clear" : "Select all"}</button>
+      </div>
+      <div className="mx-3 mt-2 h-1.5 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={value.length} aria-valuemin={0} aria-valuemax={all.length} aria-label="Modules selected"><div className="h-full rounded-full bg-brand transition-all" style={{ width: `${pct}%` }} /></div>
+      <ul className="mt-2 divide-y divide-line">
+        {options.map((o) => {
+          const on = value.includes(o.value), [b, cls] = BADGE[o.badge ?? ""] ?? ["", ""];
+          return (
+            <li key={o.value}>
+              <label className={`relative flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-sunken ${on ? "" : "opacity-80"}`} title={o.note}>
+                <input type="checkbox" className="peer sr-only" checked={on} onChange={() => toggle(o.value)} aria-label={o.label} aria-describedby={`mod-${o.value}`} />
+                <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border text-[10px] font-bold peer-focus-visible:ring-2 peer-focus-visible:ring-brand ${on ? "border-fg bg-fg text-lime" : "border-line-strong bg-white"}`}>{on ? "✓" : ""}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-fg">{o.label}{b && <span className={`rounded px-1.5 py-px font-mono text-[9.5px] font-medium uppercase tracking-wide ring-1 ring-inset ${cls}`}>{b}</span>}</span>
+                  {o.hint && <span id={`mod-${o.value}`} className="block text-[11.5px] text-muted">{o.hint}</span>}
+                  {on && o.note && <span className="mt-0.5 block font-mono text-[10.5px] text-subtle">{o.note}</span>}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function QuestionForm({ questions, onSubmit, busy }: { questions: Question[]; onSubmit: (a: Answers) => void; busy: boolean }) {
   const [a, setA] = useState<Answers>(() => Object.fromEntries(questions.flatMap((q): [string, unknown][] =>
     q.kind === "choice" && q.default ? [[q.id, q.default]] : q.kind === "multi" ? [[q.id, q.default ?? []]] : q.kind === "credential" ? [[q.id, { mode: "new" }]] : [])));
@@ -71,7 +109,8 @@ function QuestionForm({ questions, onSubmit, busy }: { questions: Question[]; on
           <legend className="mb-1 text-xs font-medium text-fg-2">{q.prompt}{q.required && q.kind !== "confirm" && <span className="text-red-600"> *</span>}</legend>
           {q.kind === "confirm" && <label className="flex items-start gap-2 text-xs text-fg-2"><input type="checkbox" className="mt-0.5" checked={a[q.id] === true} onChange={(e) => set(q.id, e.target.checked ? true : undefined)} />Yes, I confirm</label>}
           {q.kind === "choice" && q.options.map((o) => <label key={o.value} className="flex items-center gap-2 text-xs"><input type="radio" name={q.id} checked={a[q.id] === o.value} onChange={() => set(q.id, o.value)} />{o.label}</label>)}
-          {q.kind === "multi" && q.options.map((o) => {
+          {q.kind === "multi" && q.id === "modules" && <ModulePicker options={q.options} value={(a[q.id] as string[]) ?? []} onChange={(v) => set(q.id, v)} />}
+          {q.kind === "multi" && q.id !== "modules" && q.options.map((o) => {
             const cur = (a[q.id] as string[]) ?? [];
             return <label key={o.value} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={cur.includes(o.value)} onChange={(e) => set(q.id, e.target.checked ? [...cur, o.value] : cur.filter((x) => x !== o.value))} />{o.label}</label>;
           })}
@@ -253,7 +292,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
             const status = m.body.pending ? lr?.status ?? m.body.status : undefined, since = m.body.timing ? Date.parse(m.body.timing.receivedAt) : undefined;
             return (
               <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-                <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-brand/90 text-white" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-muted" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-sunken text-fg"}`}>
+                <div className={`max-w-[92%] rounded-lg px-3 py-2 text-sm ${m.role === "user" ? "bg-night text-[#eef3ea]" : m.role === "system" ? "w-full border border-dashed border-line text-xs text-muted" : m.body.help ? "border border-amber-400/60 bg-amber-500/10 text-amber-100" : "bg-sunken text-fg"}`}>
                   {m.role === "ai" && <div className={`mb-0.5 text-[10px] font-semibold uppercase tracking-wider ${m.body.help ? "text-amber-700" : "text-blue-700"}`}>{m.body.help ? "AI needs a hint" : "AI"}</div>}
                   {m.body.hint && <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-blue-100/80">Hint for the AI</div>}
                   {m.body.attachments?.length ? <Thumbs sid={session.id} items={m.body.attachments} /> : null}
@@ -280,7 +319,7 @@ export function ChatPane({ session, live, onSession, onNew }: { session?: TestSe
           })}
           {sending && (
             <div className="flex justify-end">
-              <div className="max-w-[92%] rounded-lg bg-brand/60 px-3 py-2 text-sm text-white">
+              <div className="max-w-[92%] rounded-lg bg-night/80 px-3 py-2 text-sm text-[#eef3ea]">
                 {sending.files.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{sending.files.map((f) => <img key={f.key} src={f.preview} alt={f.name} className="h-16 w-16 rounded-sm object-cover opacity-80" />)}</div>}
                 {sending.text && <p className="whitespace-pre-wrap">{sending.text}</p>}
                 <p className="mt-0.5 text-[10px] text-blue-100/80">Sending…</p>
