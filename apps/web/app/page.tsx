@@ -60,8 +60,8 @@ function Workspace({ me }: { me: ReturnType<typeof useMe>["me"] }) {
         <div className="flex flex-1 items-center justify-center p-6"><div className="w-full max-w-md"><LoadError what="this test session" error={sessionError} onRetry={openFromUrl} /><button className="btn-ghost mx-auto mt-3 flex" onClick={() => select(undefined)}>Start a new session</button></div></div>
       ) : (
         <main className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(300px,2fr)_3fr] xl:grid-cols-12">
-          <div className={`${show("chat", true)} min-h-0 flex-col xl:col-span-3`}><Boundary what="the chat"><ChatPane session={session} live={live} onSession={select} onNew={() => select(undefined)} /></Boundary></div>
-          <div className={`${show("browser", false)} min-h-0 flex-col xl:col-span-5`}><Boundary what="the live browser"><ViewportPane session={session} live={live} /></Boundary></div>
+          <div className={`${show("chat", true)} min-h-0 flex-col xl:col-span-4`}><Boundary what="the chat"><ChatPane session={session} live={live} onSession={select} onNew={() => select(undefined)} /></Boundary></div>
+          <div className={`${show("browser", false)} min-h-0 flex-col xl:col-span-4`}><Boundary what="the live browser"><ViewportPane session={session} live={live} /></Boundary></div>
           <div className={`${tab === "network" || tab === "report" ? "flex" : "hidden"} ${right === "network" || right === "report" ? "md:flex" : "md:hidden"} min-h-0 flex-col xl:col-span-4 xl:flex`}>
             <div className={`${tab === "report" ? "hidden" : "flex"} ${right === "report" ? "md:hidden" : "md:flex"} min-h-0 flex-1 flex-col xl:flex`}><Boundary what="the network inspector"><NetworkPane session={session} live={live} /></Boundary></div>
             <div className={`${tab === "network" ? "hidden" : "flex"} ${right === "network" ? "md:hidden" : "md:flex"} min-h-0 flex-1 flex-col xl:flex`}><Boundary what="the bug report"><JiraPane session={session} live={live} /></Boundary></div>

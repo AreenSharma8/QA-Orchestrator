@@ -19,19 +19,23 @@ const STEP_ICON = { pass: ["✓", "text-emerald-600"], fail: ["✕", "text-red-6
 
 function ProbeCard({ session }: { session: TestSession }) {
   const p = session.intake.probe;
-  const feats = [["Login form", p.hasLogin], ["Sign-up", p.hasSignup], ["Cart", p.hasCart], ["Checkout", p.hasCheckout], ["Client-rendered", p.spa]] as const;
+  // What the first page load found (measured, not assumed): shown as chips, crossed out when absent.
+  const feats = [["reachable", !p.error && p.status < 400], ["login form", p.hasLogin], ["sign-up", p.hasSignup], ["cart", p.hasCart], ["checkout", p.hasCheckout], ["client-rendered", p.spa]] as const;
   return (
-    <div className="mx-auto max-w-lg space-y-4">
-      <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="text-xs font-semibold uppercase tracking-wide text-subtle">Reachability probe</div>
-        {p.error ? <p className="mt-2 text-sm text-red-600">Could not load the site: {p.error}</p> : (<>
-          <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
-            <div><dt className="text-xs text-subtle">Status</dt><dd className={`font-mono font-semibold ${p.status >= 400 ? "text-red-600" : "text-emerald-700"}`}>HTTP {p.status}</dd></div>
-            <div><dt className="text-xs text-subtle">Response</dt><dd className="font-mono">{p.ms} ms</dd></div>
-            <div><dt className="text-xs text-subtle">Title</dt><dd className="truncate">{p.title || "—"}</dd></div>
+    <div className="mx-auto max-w-xl space-y-4">
+      <div className="rounded-[14px] border border-line bg-white p-5 shadow-xs">
+        <div className="font-display text-sm font-black uppercase tracking-wide text-fg" style={{ fontStretch: "85%" }}>Reachability probe</div>
+        {p.error ? <p className="mt-2 text-sm text-red-700">Could not load the site: {p.error}</p> : (<>
+          <dl className="mt-3 grid grid-cols-[auto_auto_1fr] gap-x-8 gap-y-1">
+            <dt className="text-xs text-subtle">Status</dt><dt className="text-xs text-subtle">Response</dt><dt className="text-xs text-subtle">Title</dt>
+            <dd className={`font-mono text-lg font-semibold ${p.status >= 400 ? "text-red-700" : "text-[#3e7a12]"}`}>HTTP {p.status}</dd>
+            <dd className="font-mono text-lg text-fg">{p.ms} ms</dd>
+            <dd className="truncate text-[15px] text-fg" title={p.title}>{p.title ? `“${p.title}”` : "—"}</dd>
           </dl>
-          <div className="mt-3 flex flex-wrap gap-1.5">{feats.map(([l, on]) => <span key={l} className={`rounded-sm px-2 py-0.5 text-xs ${on ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-muted line-through"}`}>{l}</span>)}
-            {p.payments.map((x) => <span key={x} className="rounded-sm bg-amber-100 px-2 py-0.5 text-xs text-amber-800">payments: {x}</span>)}</div>
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {feats.map(([l, on]) => <span key={l} className={`rounded-full px-2.5 py-1 text-xs ring-1 ring-inset ${on ? "bg-[#f4f9e4] text-[#3e5110] ring-[#c2de63]" : "bg-sunken text-subtle line-through ring-line"}`}>{l}</span>)}
+            {p.payments.map((x) => <span key={x} className="rounded-full bg-amber-50 px-2.5 py-1 text-xs text-amber-800 ring-1 ring-inset ring-amber-200">payments: {x}</span>)}
+          </div>
         </>)}
       </div>
       {session.intake.plan && (
@@ -89,7 +93,7 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
         <div className="flex flex-1 flex-col items-center justify-center bg-slate-100 text-center text-slate-800">
           <div className="mb-3 rounded-full bg-slate-200 p-4 font-mono text-subtle">▢</div>
           <p className="font-medium text-slate-700">No active session</p>
-          <p className="mt-1 max-w-xs text-sm text-subtle">Paste a URL in the chat. The browser runs here once the plan is confirmed.</p>
+          <p className="mt-1 max-w-xs text-sm text-subtle">Enter your website on the left. The browser runs here once you press Run.</p>
           <GridPreview g={gridSettings.data} />
         </div>
       ) : view === "grid" && cells.length ? (
