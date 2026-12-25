@@ -11,7 +11,12 @@ import { isAllowed } from "@qa/data/allowlist.ts";
 import { eventId, runEmitter, storeLiveEvent, pruneLiveEvents } from "@qa/data/live.ts";
 import { uploadRunEvidence, sweepEvidence } from "@qa/data/evidence.ts";
 import { forgetSecrets, registerSecrets } from "@qa/core/redaction.ts";
+/** The vault name of the read-only database connection (apps/api/src/intake.ts DATA_SECRET). */
+const DATA_SECRET = "data.connection";
+/** The parts of a connection URL that must never be shown: the password, and the user name with it. */
+const secretsOfUrl = (u: string) => { try { const x = new URL(u); return [x.password && decodeURIComponent(x.password), x.password && x.username ? `${x.username}:${x.password}` : undefined]; } catch { return []; } };
 import { aiCacheOn, dbDecisionCache, pruneDecisions } from "@qa/data/decisions.ts";
+import { dbWorkflowCache, pruneWorkflows } from "@qa/data/workflows.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
 import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
@@ -124,7 +129,7 @@ export function startJanitor() {
     const r = await sweepSandboxes();
     const n = r.containers.length + r.networks.length + r.volumes.length;
     if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
-    const events = await pruneLiveEvents(), ev = await sweepEvidence(), decisions = await pruneDecisions();
+    const events = await pruneLiveEvents(), ev = await sweepEvidence(), decisions = await pruneDecisions() + await pruneWorkflows();
     if (events || ev.objects || decisions) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s), ${decisions} cached AI decision(s) removed`);
   };
   void sweep().catch((e) => console.error("[janitor]", e));
@@ -186,8 +191,21 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     if (byId[plan.credentials.usernameId] && byId[plan.credentials.passwordId]) credentials = { username: byId[plan.credentials.usernameId], password: byId[plan.credentials.passwordId] };
     else { await say(sid, "The test account in the plan is no longer in the vault; continuing without logging in."); }
   }
+  // The second account (between-accounts check): read from the vault the same way, only when the first account is in use.
+  let secondCredentials: { username: string; password: string } | undefined;
+  if (plan.secondAccount && credentials) {
+    const sa = plan.secondAccount, sec2 = await revealForRun(row.workspace_id, [sa.usernameId, sa.passwordId]);
+    const names2 = (await db().query("SELECT id, name FROM app_vault WHERE id = ANY($1)", [[sa.usernameId, sa.passwordId]])).rows as { id: string; name: string }[];
+    const by2 = Object.fromEntries(names2.map((n) => [n.id, sec2[n.name]]));
+    if (by2[sa.usernameId] && by2[sa.passwordId]) secondCredentials = { username: by2[sa.usernameId], password: by2[sa.passwordId] };
+    else await say(sid, "The second test account in the plan is no longer in the vault; the between-accounts check is skipped.");
+  }
   // All saved test data of the workspace is available to the agent by name (values decrypted here, never sent to the model).
-  const items = (await db().query("SELECT id, name, kind FROM app_vault WHERE workspace_id=$1", [row.workspace_id])).rows as { id: string; name: string; kind: TestDatum["kind"] }[];
+  // The database connection (Settings → Database) is never test data: it goes to the read-only integrity check only.
+  const vaultRows = (await db().query("SELECT id, name, kind FROM app_vault WHERE workspace_id=$1", [row.workspace_id])).rows as { id: string; name: string; kind: TestDatum["kind"] }[];
+  const items = vaultRows.filter((i) => i.name !== DATA_SECRET);
+  const dataRow = vaultRows.find((i) => i.name === DATA_SECRET);
+  const dataUrl = dataRow && checksFor(selectedModules(plan)).data ? (await revealForRun(row.workspace_id, [dataRow.id]))[DATA_SECRET] : undefined;
   const plain = await revealForRun(row.workspace_id, items.map((i) => i.id));
   const data: TestDatum[] = items.filter((i) => plain[i.name] !== undefined).map((i) => ({ name: i.name, kind: i.kind, value: plain[i.name] }));
   if (credentials && plan.credentials) { // "kana.username" -> "kana.name"
@@ -203,16 +221,17 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   // Everything this run emits goes through its emitter (redacted, numbered, stored, then published), and its secrets are
   // known to the central redaction while it runs (AI calls, logs, uploads).
   const live = runEmitter(run);
-  registerSecrets(run.id, [credentials?.username, credentials?.password, ...data.map((d) => d.value)]);
+  registerSecrets(run.id, [credentials?.username, credentials?.password, secondCredentials?.username, secondCredentials?.password, ...data.map((d) => d.value), dataUrl, ...(dataUrl ? secretsOfUrl(dataUrl) : [])]);
   let summary: RunSummary;
   const deadline = Date.now() + RUN_LIMIT_MS;
   // Time held back for the cross-browser grid, which runs after the test: without it the test (which explores until its
   // deadline) leaves the grid nothing, and every cell is skipped with "the run's time limit was reached".
   const gridOn = scanProfile(plan.scanProfile).grid && checksFor(selectedModules(plan)).grid && await gridSettings(row.workspace_id).then((g) => g.enabled && g.browsers.length > 0 && g.viewports.length > 0).catch(() => false);
-  const gridReserve = gridOn ? Math.min(RUN_LIMIT_MS / 4, Math.max(0, Number(process.env.QA_GRID_RESERVE_S ?? 300)) * 1000) : 0;
+  // About 75 s a page: a desktop cell took ~60 s a page on a docs site (QA_GRID_RESERVE_S overrides).
+  const gridReserve = gridOn ? Math.min(RUN_LIMIT_MS / 4, Math.max(0, Number(process.env.QA_GRID_RESERVE_S ?? Math.max(300, scanProfile(plan.scanProfile).gridPages * 75))) * 1000) : 0;
   try {
     summary = await liveRun({
-      target: row.target_url, plan, outDir, profile, credentials, data, deadline: deadline - gridReserve, workspaceId: row.workspace_id,
+      target: row.target_url, plan, outDir, profile, credentials, secondCredentials, data, dataUrl, deadline: deadline - gridReserve, workspaceId: row.workspace_id,
       emit: (e) => live.emit(e),
       isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [sid])).rows[0]?.c,
       hints: async () => {
@@ -224,8 +243,11 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
       },
       queuedAt: row.intake.queuedAt,
       decisions: aiCacheOn() ? dbDecisionCache(row.workspace_id, run.project) : undefined, // the same situation on this site reuses the AI's decision
+      workflows: aiCacheOn() ? dbWorkflowCache(row.workspace_id, run.project) : undefined, // a task finished before is replayed without the AI
       askInputs: async (req) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: req.text, inputRequest: { id: req.id, fields: req.fields.map(({ key, label, type, required, options }) => ({ key, label, type, required, options })) } })]); bus.publish(sid, { type: "chat" }); },
       inputAnswer: async (id) => { const r = (await db().query("SELECT intake->'inputAnswers'->$2 AS a, (intake->'inputAnswers') ? $2 AS has FROM app_test_sessions WHERE id=$1", [sid, id])).rows[0]; return r?.has ? (r.a as Record<string, string> | null) : undefined; },
+      // The Cross-browser module: the grid runs in its place in the module order (between SEO and Database).
+      crossBrowser: gridOn ? { reserveMs: gridReserve, run: (x) => crossBrowserGrid(row, outDir, live, x) } : undefined,
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
   } catch (e) { // the browser could not even start, or the run itself crashed
@@ -241,8 +263,6 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     summary = { outcome: "failed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), durationMs: 0, pages: [], requests: 0, failedRequests: 0, defects: 0, steps: [], profile: profile.name, error: msg };
     (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = isRetryable(e) ? "retryable" : "fatal";
   }
-  // Cross-browser grid: the visited pages in every chosen browser and screen size at once, each in its own sandbox.
-  if (gridOn && (summary.outcome === "completed" || summary.outcome === "defect_detected")) await crossBrowserGrid(run, row, summary, outDir, live, Math.max(deadline, Date.now() + gridReserve)).catch((e) => console.error("[grid]", run.id, e));
   await live.flush(); // every live event is stored before the run's final state
   // Index the results (idempotent), then end the run: finished runs pass whatever they found; crashes and cancels do not.
   await saveSteps(run.id, run.attempt, summary.steps).catch((e) => console.error("[steps]", run.id, e));
@@ -289,31 +309,25 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
  * cell in its own sandbox (see packages/runner/src/grid-run.ts). Cells stream to the Live browser pane as they
  * change; their issues join the run's defects (and so its bug drafts and PDF).
  */
-async function crossBrowserGrid(run: RunRow, row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }, summary: RunSummary, outDir: string, live: { emit: (e: import("@qa/core/events.ts").LiveEvent) => void }, deadline: number) {
+async function crossBrowserGrid(row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }, outDir: string, live: { emit: (e: import("@qa/core/events.ts").LiveEvent) => void },
+  x: { pages: string[]; network: { url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }): Promise<Defect[]> {
   const g = await gridSettings(row.workspace_id);
-  if (!g.enabled || !g.browsers.length || !g.viewports.length) return;
-  const step = (text: string, status: "info" | "pass" | "fail" | "warn" = "info") => { const s = { text, status, at: new Date().toISOString() }; summary.steps.push(s); live.emit({ type: "step", ...s }); };
-  step(`Cross-browser grid · ${g.browsers.length} browser(s) x ${g.viewports.length} screen size(s), each in its own sandbox`);
+  if (!g.enabled || !g.browsers.length || !g.viewports.length) { x.step("Cross-browser grid · turned off in Settings"); return []; }
+  const step = x.step;
+  step(`Cross-browser grid · ${g.browsers.length} browser(s) x ${g.viewports.length} screen size(s), each cell isolated as strongly as this machine allows (reported when the grid ends)`);
   const host = new URL(row.target_url).hostname;
   // The site's own resources from other hosts (its API, fonts, payment script), as the main run loaded them: without
   // these, every browser in the grid reports the site's own requests as failed (blocked by the sandbox, not by the site).
-  const loaded = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, "network.json"), "utf8")) as { url: string; status?: number; failure?: string }[]; } catch { return []; } })();
+  const loaded = x.network;
   const siteHosts = [...new Set(loaded.filter((n) => (n.status ?? 0) > 0 && (n.status ?? 0) < 400 && !n.failure).map((n) => { try { return new URL(n.url).hostname; } catch { return ""; } }).filter((h) => h && h !== host))].slice(0, 30);
   if (siteHosts.length) step(`Cross-browser grid · also allowing the hosts the site loaded its own resources from: ${siteHosts.join(", ")}`);
   const res = await runGrid({
-    target: row.target_url, pages: summary.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline, maxPages: g.maxPages, concurrency: g.concurrency,
+    target: row.target_url, pages: x.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline: x.deadline, maxPages: Math.max(g.maxPages, x.pages.length), // the run picked its pages (changed first: core/page-rotation.ts) concurrency: g.concurrency,
     scope: { allowedHosts: [host, ...siteHosts], allowPrivate: process.env.QA_ALLOW_PRIVATE === "1", authorizedBy: row.intake.plan?.authorizedBy ?? "workspace allowlist" },
     emit: (cell) => live.emit({ type: "grid", cell }),
     isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [row.id])).rows[0]?.c,
   });
   const done = res.cells.filter((c) => c.status === "done").length, bad = res.cells.filter((c) => c.status === "error");
-  step(`Cross-browser grid · ${done} of ${res.cells.length} cell(s) checked (${res.isolation === "local" ? "local processes, not sandboxed" : res.isolation === "microvm" ? "one microVM each" : "one hardened container each"}), ${res.defects.length} issue(s)${bad.length ? `; ${bad.length} could not run: ${bad[0].error}` : ""}`, res.defects.length ? "warn" : bad.length ? "fail" : "pass");
-  if (!res.defects.length) return;
-  const file = path.join(outDir, "defects.json");
-  const existing = (() => { try { return JSON.parse(fs.readFileSync(file, "utf8")) as Defect[]; } catch { return []; } })();
-  const fresh = res.defects.filter((d) => !existing.some((x) => x.title === d.title));
-  fs.writeFileSync(file, JSON.stringify([...existing, ...fresh], null, 2));
-  for (const d of fresh) live.emit({ type: "defect", defect: d });
-  summary.defects = existing.length + fresh.length;
-  if (summary.outcome === "completed") summary.outcome = "defect_detected";
+  step(`Cross-browser grid · ${done} of ${res.cells.length} cell(s) checked (${res.isolation === "local" ? "local processes, not sandboxed" : res.isolation === "microvm" ? "one microVM each" : "one hardened container each"}), ${res.defects.length} issue(s)${bad.length ? `; ${bad.length} could not run: ${bad[0].error}` : ""}; ${res.pagesTotal - res.pagesSkipped.length} of ${res.pagesTotal} visited page(s)${res.pagesSkipped.length ? ` (page limit ${res.pagesTotal - res.pagesSkipped.length} in Settings; not checked: ${res.pagesSkipped.slice(0, 5).join(", ")}${res.pagesSkipped.length > 5 ? ", …" : ""})` : ""}`, res.defects.length ? "warn" : bad.length ? "fail" : "pass");
+  return res.defects;
 }
