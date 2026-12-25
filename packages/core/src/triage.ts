@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { fingerprintV2, identityOf, legacyFingerprint, type DefectIdentity } from "./defect-identity.ts";
 import type { Defect } from "./events.ts";
 
 /**
@@ -13,14 +13,10 @@ import type { Defect } from "./events.ts";
  */
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 import { SEO_RULES } from "./seo-rules.ts";
-export type Category = "functional" | "http" | "network" | "console" | "accessibility" | "performance" | "security" | "content" | "ai" | "visual" | "seo";
-export type Lifecycle = "OPEN" | "REOPENED" | "RESOLVED" | "INTERMITTENT" | "SUSPECTED" | "NOT_REPRODUCED" | "NEEDS_VERIFICATION" | "FALSE_POSITIVE" | "WONT_FIX";
-/** How sure this run is: reproduced in a fresh browser, seen once without a re-check, a judgment, or not seen again. */
-export type Confidence = "confirmed" | "observed" | "suspected" | "not_reproduced";
+export type Category = "functional" | "http" | "network" | "console" | "accessibility" | "performance" | "security" | "content" | "ai" | "visual" | "seo" | "data" | "infrastructure";
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
-export const ACTIVE: Lifecycle[] = ["OPEN", "REOPENED", "INTERMITTENT"];
-export const MANUAL: Lifecycle[] = ["FALSE_POSITIVE", "WONT_FIX"];
-export const TRIAGE_VERSION = "triage-6";
+/** triage-7: identity v2 (SHA-256 over the structured identity, core/defect-identity.ts); the same fields as triage-6. */
+export const TRIAGE_VERSION = "triage-7";
 /** Files, not web pages (llms.txt, sitemaps, feeds, data, documents, media): page checks such as axe-core do not apply. */
 export const FILE_EXT = /\.(txt|md|xml|json|rss|atom|csv|pdf|zip|gz|tgz|png|jpe?g|gif|svg|webp|avif|ico|mp4|webm|mp3|wav|woff2?|ttf|js|mjs|css|map|wasm)$/i;
 
@@ -36,6 +32,8 @@ export interface TriageContext {
 }
 export interface Triaged {
   defectId: string; fingerprint: string; category: Category; check: string; title: string;
+  /** The structured identity behind `fingerprint` (v2), and the v1 fingerprint of the same identity (to find old rows). */
+  identity: DefectIdentity; legacyFingerprint: string;
   route: string; element: string; environment?: string; severity: Severity; severityReason: string;
   /** For network defects: the request (method, host, path template), used to tell whether a later run re-checked it. */
   request?: { method: string; host: string; path: string };
@@ -56,7 +54,6 @@ export function routeTemplate(url: string | undefined): string {
   const seg = p.split("/").filter(Boolean).map((s) => (/^\d+$/.test(s) || IS_UUID.test(s) || /^[0-9a-f]{10,}$/i.test(s) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 16) ? ":id" : s.toLowerCase()));
   return "/" + seg.join("/");
 }
-const sha = (s: string) => crypto.createHash("sha1").update(s).digest("hex").slice(0, 16);
 
 // Third parties: payment, analytics, ads, social, monitoring. Their failures are recorded, not counted against the site.
 const THIRD = /(razorpay|rzp\.io|stripe|paypal|paytm|phonepe|cashfree|payu|google-analytics|googletagmanager|doubleclick|googlesyndication|facebook|fbcdn|connect\.facebook|twitter|linkedin|hotjar|clarity\.ms|cloudflareinsights|segment\.io|sentry\.io|intercom|hubspot|mixpanel|amplitude|youtube|vimeo|gstatic|recaptcha)/i;
@@ -65,7 +62,33 @@ export function isFirstParty(host: string, ctx: TriageContext): boolean {
   if (!host) return true;
   if (THIRD.test(host)) return false;
   const site = ctx.host.replace(/^www\./, "");
-  return host === site || host.endsWith(`.${site}`) || host.replace(/^www\./, "") === site || (ctx.siteHosts ?? []).includes(host);
+  return host === site || host.endsWith(`.${site}`) || host.replace(/^www\./, "") === site || (ctx.siteHosts ?? []).includes(host.toLowerCase());
+}
+
+/**
+ * The site's own backend: the hosts its pages call with fetch/XHR that belong to the site even on another address.
+ * - Named in the setup (API & backend step), or
+ * - automatically, when not a known third party and sharing the site's name: the first label without its role word and
+ *   deployment suffix ("foreverfrontend-sigma.vercel.app" and "foreverbackend-theta.vercel.app" are both "forever";
+ *   "shop.example.com" and "api.example.com" share example.com already).
+ * A host only the stem links must be called by the site's pages (fetch/XHR), so a link to a namesake is never one.
+ */
+const ROLE = /(frontend|front|backend|back|webapp|web|app|client|server|api|svc|service|site|ui|www|admin|dashboard|portal|store|shop)$/;
+export function siteStem(host: string): string | undefined {
+  const first = host.toLowerCase().replace(/^www\./, "").split(".")[0].split(/[-_]/)[0];
+  let s = first; for (let i = 0; i < 2; i++) s = s.replace(ROLE, "");
+  return s.length >= 4 ? s : undefined;
+}
+export function backendHosts(siteHost: string, calls: { url: string; type?: string }[], named: string[] = []): string[] {
+  const site = siteHost.replace(/^www\./, "").toLowerCase(), stem = siteStem(site), out = new Set<string>();
+  for (const n of named) { const h = n.trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/:?#]/)[0]; if (h && h !== site) out.add(h); }
+  for (const c of calls) {
+    if (c.type !== "xhr" && c.type !== "fetch") continue;
+    let h = ""; try { h = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
+    if (!h || h === site || h.endsWith(`.${site}`) || THIRD.test(h)) continue;
+    if (stem && siteStem(h) === stem) out.add(h);
+  }
+  return [...out].sort();
 }
 
 // ---------------- triage of one defect ----------------
@@ -78,8 +101,10 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
   const conf: Confidence = d.verification === "confirmed" ? "confirmed" : d.verification === "suspected" ? "suspected" : d.verification === "not_reproduced" ? "not_reproduced" : "observed";
   const pageRoute = routeTemplate(d.url);
   const base = { defectId: d.id, url: d.url, confidence: conf };
-  const out = (category: Category, check: string, key: string[], route: string, element: string, severity: Severity, severityReason: string, firstParty = true, extra: Partial<Triaged> = {}): Triaged =>
-    ({ ...base, category, check, route, element, severity, severityReason, firstParty, title: extra.title ?? d.title, fingerprint: sha([ctx.host.replace(/^www\./, ""), category, check, ...key].join("|")), ...extra });
+  const out = (category: Category, check: string, key: string[], route: string, element: string, severity: Severity, severityReason: string, firstParty = true, extra: Partial<Triaged> = {}): Triaged => {
+    const identity = identityOf(ctx.host, category, check, key);
+    return { ...base, category, check, route, element, severity, severityReason, firstParty, title: extra.title ?? d.title, identity, fingerprint: fingerprintV2(identity), legacyFingerprint: legacyFingerprint(identity), ...extra };
+  };
 
   // Cross-browser grid: "[chromium · phone 390px] text is cut off in 2 place(s)" → one issue per page and problem, browsers as environments.
   const grid = /^\[([^\]]+)\]\s*(.*)$/.exec(d.title);
@@ -169,10 +194,10 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
   const o = d.origin, pe = parseExplore(d.title);
   const playbook = o?.playbook ?? pe?.[1] ?? (/^Test case /.test(d.title) ? "test_case" : /^Journey · /.test(d.title) ? "journey" : /^Sign-up · /.test(d.title) ? "survey" : /^Page speed · /.test(d.title) ? "perf" : /^Explore: missing /.test(d.title) ? "absent" : /^Opens without signing in/.test(d.title) ? "site" : "check");
   const check = o?.check ?? pe?.[2] ?? playbook;
-  if (playbook === "security" && /^(header|traffic|zap):/.test(check)) {
+  if (playbook === "security" && /^(header|traffic|zap|file|input):/.test(check)) {
     // The security check's findings: one defect per check for the site, rated as the scanner rates it (High/Medium/Low/Info).
     const risk = (o?.impact ?? "Low").toLowerCase(), sev: Severity = risk === "high" ? "HIGH" : risk === "medium" ? "MEDIUM" : risk === "low" ? "LOW" : "INFO";
-    const how = check.startsWith("header:") ? "a response header the site sends (or does not)" : check.startsWith("traffic:") ? "a signal in the site's own traffic during the run" : "an OWASP ZAP passive-scan alert";
+    const how = check.startsWith("header:") ? "a response header the site sends (or does not)" : check.startsWith("traffic:") ? "a signal in the site's own traffic during the run" : check.startsWith("file:") ? "a file the site serves publicly (read with one GET, matched by its content)" : check.startsWith("input:") ? "an authorized input probe: a harmless marker came back unescaped" : "an OWASP ZAP passive-scan alert";
     return out("security", check, [check], "*", o?.element ?? "", sev, `${how}; ${o?.impact ?? "Low"} risk in the scanner's rating (passive check, no attack)`, true, { title: d.title });
   }
   if (playbook === "seo") {
@@ -190,6 +215,53 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
         // axe-core run on a file the browser displays as text (llms.txt, a sitemap): the rules do not apply to it.
         ...(FILE_EXT.test(pageRoute) ? { falsePositive: `${pageRoute} is a file, not a web page: accessibility rules do not apply to it` } : {}) });
   }
+  // Database integrity (runner/db/postgres.ts): facts read from the database's own catalog, so confirmed.
+  if (playbook === "data_integrity") return out("data", check, [o?.element ?? ""], "*", o?.element ?? "", (o?.impact as Severity) ?? "MEDIUM", o?.rule ?? "a data integrity check failed", true, { title: d.title, confidence: "confirmed" });
+  // Infrastructure telemetry (runner/telemetry.ts): the owner's metrics during the run; a measurement, shown with the run.
+  if (playbook === "telemetry") return out("infrastructure", check, [check], "*", check, (o?.impact as Severity) ?? "MEDIUM", "seen in the owner's telemetry while the site was being tested (correlated with the run, not a proven cause)", true, { title: d.title });
+  // Operated accessibility checks (runner/a11y-keyboard.ts): one defect per check for the whole site, with its pages.
+  if (playbook === "a11y_operated") {
+    const sevOf: Record<string, [Severity, string]> = {
+      kbd_access: ["MEDIUM", "keyboard users cannot reach or leave the page's controls (WCAG 2.1.1 / 2.1.2, level A)"],
+      kbd_focus_visible: ["LOW", "keyboard users cannot see which control has focus (WCAG 2.4.7, AA)"],
+      reflow_320: ["LOW", "at 320 px (400 % zoom) the page scrolls sideways (WCAG 1.4.10, AA)"],
+    };
+    const [sev, why] = sevOf[check] ?? ["LOW", "an operated accessibility check failed"];
+    return out("accessibility", check, [check], "*", check, sev, why, true, { title: d.title });
+  }
+  // API answers checked without a description (runner/api-shapes.ts): like the contract, keyed by the operation.
+  if (playbook === "api_shape") {
+    const [method, opPath] = (o?.element ?? "GET /").split(" ");
+    const sevOf: Record<string, [Severity, string]> = {
+      consistent_shape: ["MEDIUM", "the same endpoint gives a field two different types: clients that rely on one break on the other"],
+      stable_shape: ["LOW", "the endpoint's answer changed since the previous run (fields gone or retyped): verify it was intended"],
+      json_media_type: ["LOW", "the endpoint sends JSON under another media type (or the reverse): strict clients and caches mishandle it"],
+      latency_outlier: ["MEDIUM", "some calls to the endpoint are far slower than its usual time"],
+    };
+    const [sev, why] = sevOf[check] ?? ["LOW", "the API's answers have a problem"];
+    return out("http", `shape_${check}`, [method, opPath], "*", `${method} ${opPath}`, sev, why, true, { title: `API response: ${method} ${opPath} · ${check.replace(/_/g, " ")}`, request: { method, host: ctx.host, path: opPath } });
+  }
+  // API contract (runner/api/contract.ts): one defect per operation and assertion; the request is the operation.
+  if (playbook === "api_contract") {
+    const [method, opPath] = (o?.element ?? "GET /").split(" ");
+    const sevOf: Record<string, [Severity, string]> = {
+      auth_enforced: ["HIGH", "an API documented as needing credentials answers with data without them: anyone can read it"],
+      status_documented: ["MEDIUM", "the API answers with a status its description does not document"],
+      schema: ["MEDIUM", "the API's answer does not match the schema in its description (clients that rely on it can break)"],
+      content_type: ["LOW", "the API answers with a media type its description does not document"],
+    };
+    const [sev, why] = sevOf[check] ?? ["MEDIUM", "the API breaks its documented contract"];
+    return out("http", `contract_${check}`, [method, opPath], "*", `${method} ${opPath}`, sev, why, true, { title: `API contract: ${method} ${opPath} · ${check.replace(/_/g, " ")}`, request: { method, host: ctx.host, path: opPath } });
+  }
+  // Off-site links (runner/external-links.ts): one defect per broken target, with every page that links to it.
+  if (playbook === "link") {
+    const target = String(o?.element ?? "");
+    return out("functional", "offsite_link", [normalizeText(target)], pageRoute, normalizeText(target), "LOW", "a link to another site leads to a page that does not exist (requested twice); visitors who follow it reach an error page", true,
+      { title: d.title.replace(/ on \S+$/, "") });
+  }
+  // The latency engine's readiness rule: a lab measurement of one page (core/latency-rules.ts), never a confirmed defect.
+  if (playbook === "latency" && check === "interaction") return out("performance", "latency_interaction", [pageRoute], pageRoute, "", "LOW", "a lab measurement of Interaction to Next Paint above the poor threshold; it depends on the machine and what was clicked", true, { title: `Slow response to a click: ${pageRoute}` });
+  if (playbook === "latency") return out("performance", `latency_${check}`, [pageRoute], pageRoute, "", "LOW", "the page was not ready (load event and the site's own requests quiet) within the latency limit; measurements vary between loads", true, { title: `Slow page: ${pageRoute}` });
   if (playbook === "perf") return out("performance", "lighthouse", [pageRoute], pageRoute, "", "LOW", "a Lighthouse measurement below the poor threshold; measurements vary between loads", true);
   if (playbook === "absent" || /^Explore: missing /.test(d.title)) {
     const what = normalizeText(d.title.replace(/^Explore: missing\s*/, "").replace(/\(on [^)]*\)\.?$/, ""));
@@ -230,7 +302,7 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
 export interface Candidate {
   fingerprint: string; category: Category; check: string; title: string; severity: Severity; severityReason: string; firstParty: boolean;
   confidence: Confidence; route: string; element: string; pages: string[]; environments: string[]; defectIds: string[]; falsePositive?: string;
-  request?: Triaged["request"];
+  request?: Triaged["request"]; identity: DefectIdentity; legacyFingerprint: string;
 }
 const CONF_RANK: Record<Confidence, number> = { confirmed: 3, observed: 2, suspected: 1, not_reproduced: 0 };
 const SEV_RANK: Record<Severity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
@@ -240,7 +312,7 @@ export function groupRun(items: Triaged[]): Candidate[] {
   for (const t of items) {
     const c = by.get(t.fingerprint);
     const page = routeTemplate(t.url);
-    if (!c) { by.set(t.fingerprint, { fingerprint: t.fingerprint, category: t.category, check: t.check, title: t.title, severity: t.severity, severityReason: t.severityReason, firstParty: t.firstParty, confidence: t.confidence, route: t.route, element: t.element, pages: [page], environments: t.environment ? [t.environment] : [], defectIds: [t.defectId], ...(t.falsePositive ? { falsePositive: t.falsePositive } : {}), ...(t.request ? { request: t.request } : {}) }); continue; }
+    if (!c) { by.set(t.fingerprint, { identity: t.identity, legacyFingerprint: t.legacyFingerprint, fingerprint: t.fingerprint, category: t.category, check: t.check, title: t.title, severity: t.severity, severityReason: t.severityReason, firstParty: t.firstParty, confidence: t.confidence, route: t.route, element: t.element, pages: [page], environments: t.environment ? [t.environment] : [], defectIds: [t.defectId], ...(t.falsePositive ? { falsePositive: t.falsePositive } : {}), ...(t.request ? { request: t.request } : {}) }); continue; }
     if (!c.pages.includes(page)) c.pages.push(page);
     if (t.environment && !c.environments.includes(t.environment)) c.environments.push(t.environment);
     c.defectIds.push(t.defectId);
@@ -255,50 +327,9 @@ export function groupRun(items: Triaged[]): Candidate[] {
   return [...by.values()].sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity] || a.title.localeCompare(b.title));
 }
 
-// ---------------- lifecycle ----------------
-/** One entry per run that could have seen the defect: seen or not, and how sure. */
-export interface HistoryEntry { run: string; at: string; seen: boolean; confidence?: Confidence; covered: boolean }
-/** Allure TestOps rule: at least 3 status changes in the last 10 covered runs. */
-export function isIntermittent(h: HistoryEntry[]): boolean {
-  const s = h.filter((x) => x.covered).slice(-10).map((x) => x.seen);
-  let changes = 0; for (let i = 1; i < s.length; i++) if (s[i] !== s[i - 1]) changes++;
-  return changes >= 3;
-}
-/**
- * The next lifecycle status. `seen`: this run observed it (with `confidence`). `covered`: this run re-checked the place
- * where it was (same page and same kind of check), so not seeing it there means it is gone. Not covered: unchanged.
- */
-export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; confidence?: Confidence; covered: boolean; falsePositive?: boolean }, history: HistoryEntry[]): { status: Lifecycle; reason: string } {
-  if (prev && MANUAL.includes(prev)) return { status: prev, reason: "set by a person; runs do not change it" };
-  if (o.seen && o.falsePositive) return { status: "FALSE_POSITIVE", reason: "matches a known false-positive pattern" };
-  if (o.seen) {
-    const h = [...history];
-    if (o.confidence === "confirmed") {
-      if (isIntermittent(h)) return { status: "INTERMITTENT", reason: "status changed at least 3 times in the last 10 runs that checked it" };
-      if (prev === "RESOLVED") return { status: "REOPENED", reason: "seen again after it was resolved" };
-      if (prev === "REOPENED") return { status: "REOPENED", reason: "still seen after reopening" };
-      return { status: "OPEN", reason: prev ? "still reproduced" : "reproduced in a fresh browser" };
-    }
-    if (o.confidence === "observed") {
-      // Not re-checked in this run: confirmed by repetition when the previous covered run saw it too.
-      const last = h.filter((x) => x.covered).slice(0, -1).at(-1); // the previous covered run (the history ends with this one)
-      if (prev && ACTIVE.includes(prev)) return { status: prev, reason: "seen again" };
-      if (prev === "RESOLVED") return { status: "REOPENED", reason: "seen again after it was resolved" };
-      // Back again after a re-check could not reproduce it: it comes and goes (the same verdict as when this run re-checks it).
-      if (prev === "NOT_REPRODUCED") return { status: "INTERMITTENT", reason: "seen again in a later run; a re-check in a fresh browser did not reproduce it: it comes and goes" };
-      if (last?.seen) return { status: "OPEN", reason: "seen in two runs in a row" };
-      return { status: "NEEDS_VERIFICATION", reason: "seen once, not re-checked yet (a temporary error is possible)" };
-    }
-    if (o.confidence === "not_reproduced") return prev && (ACTIVE.includes(prev) || prev === "NOT_REPRODUCED" || prev === "RESOLVED")
-      ? { status: "INTERMITTENT", reason: "seen in more than one run, but a re-check in a fresh browser does not reproduce it: it comes and goes" }
-      : { status: "NOT_REPRODUCED", reason: "seen, but did not happen again in a fresh browser" };
-    return { status: prev && ACTIVE.includes(prev) ? prev : "SUSPECTED", reason: "a judgment (layout, AI, missing content): needs a person to look" };
-  }
-  if (!prev) return { status: "NEEDS_VERIFICATION", reason: "not seen" };
-  if (!o.covered) return { status: prev, reason: "not checked in this run (outside its coverage)" };
-  if (prev === "RESOLVED") return { status: "RESOLVED", reason: "still not seen" };
-  return { status: "RESOLVED", reason: "the run checked the same place and did not see it" };
-}
+// ---------------- lifecycle: core/lifecycle.ts ----------------
+export { ACTIVE, isIntermittent, MANUAL, nextStatus, type Confidence, type HistoryEntry, type Lifecycle } from "./lifecycle.ts";
+import type { Confidence } from "./lifecycle.ts";
 
 // ---------------- coverage: did this run re-check the place where a defect was? ----------------
 /** What a run actually checked (from its own files); a defect not seen in a covered place counts as gone. */
@@ -317,6 +348,16 @@ export interface RunCoverage {
   explore: boolean;
   /** Security check groups that ran: header, traffic, zap. */
   security?: Set<string>;
+  /** Database checks that ran (data.json) and telemetry series that answered (telemetry.json). */
+  data?: Set<string>; telemetry?: Set<string>;
+  /** Route templates where the keyboard, focus and reflow checks ran. */
+  operated?: Set<string>;
+  /** API operations (METHOD path as documented) the contract check judged. */
+  contract?: Set<string>;
+  /** Route templates where INP was measured (the run clicked something there). */
+  interactions?: Set<string>;
+  /** Off-site link targets (normalized) the link check got a definite answer for. */
+  links?: Set<string>;
   /** SEO checks that ran, and the route templates of the pages they read. */
   seo?: Set<string>; seoPages?: Set<string>;
 }
@@ -326,17 +367,20 @@ export interface RegistryRef { category: Category; check: string; element: strin
 export function coveredBy(r: RegistryRef, c: RunCoverage): boolean {
   const any = (s: Set<string>) => (r.route !== "*" && s.has(r.route)) || r.pages.some((p) => s.has(p));
   switch (r.category) {
-    case "accessibility": return any(c.a11y);
-    case "performance": return any(c.perf);
-    case "http": case "network": return r.check === "cross_browser" ? any(c.grid) : !!r.request && c.okRequests.has(`${r.request.method} ${r.request.host} ${r.request.path}`);
+    case "accessibility": return /^(kbd_|reflow_)/.test(r.check) ? any(c.operated ?? new Set()) : any(c.a11y);
+    case "performance": return r.check === "latency_interaction" ? any(c.interactions ?? new Set()) : any(c.perf);
+    case "http": case "network": return r.check.startsWith("contract_") || r.check.startsWith("shape_") ? !!c.contract?.has(r.element) : r.check === "cross_browser" ? any(c.grid) : !!r.request && c.okRequests.has(`${r.request.method} ${r.request.host} ${r.request.path}`);
     case "console": return r.check === "cross_browser" ? any(c.grid) : any(c.visited);
     case "visual": return any(c.grid);
-    case "security": return r.check === "login_gate" ? any(c.gateClosed) : /^(header|traffic|zap):/.test(r.check) ? !!c.security?.has(r.check.split(":")[0]) : any(c.visited);
+    case "security": return r.check === "login_gate" ? any(c.gateClosed) : /^(header|traffic|zap|file|input):/.test(r.check) ? !!c.security?.has(r.check.split(":")[0]) : any(c.visited);
     case "content": case "ai": return c.explore;
+    case "data": return !!c.data?.has(r.check);
+    case "infrastructure": return !!c.telemetry?.has({ target_down: "targets_up", cpu_saturated: "cpu", server_errors: "error_ratio" }[r.check] ?? r.check);
     case "seo": return !!c.seo?.has(r.check) && (r.route === "*" && !/^(robots|sitemap)/.test(r.check) ? r.pages.some((p) => c.seoPages?.has(p)) : true);
     case "functional":
       if (r.check === "journey" || r.check === "unpaid_order") return c.passedJourney.has(r.element) || (r.check === "unpaid_order" && c.passedJourney.size > 0 && [...c.passedJourney].some((j) => /checkout/.test(j)));
       if (r.check === "signup") return c.passedJourney.has(`signup:${r.element}`);
+      if (r.check === "offsite_link") return !!c.links?.has(r.element);
       return c.passedCases.has(r.element) || (r.check.includes("/") && any(c.visited) && c.explore);
   }
   return false;
