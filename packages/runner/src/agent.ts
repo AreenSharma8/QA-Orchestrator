@@ -1,3 +1,6 @@
+import { tidyAiReason } from "@qa/core/ai-text.ts";
+import { controlKey, normalizeRoute, promptTag, type SiteCoverageGraph } from "@qa/core/coverage-graph.ts";
+import { questOf, storableValue, workflowSignature, type CachedStep, type WorkflowCache, type WorkflowEntry } from "@qa/core/workflows.ts";
 import { clickResilient, fillResilient, gotoResilient } from "./resilient.ts";
 import type { ElementHandle, Page } from "playwright";
 import crypto from "node:crypto";
@@ -20,7 +23,7 @@ import { scrubText } from "@qa/core/scrub.ts";
  *  - per-goal step limit, consecutive-invalid limit, wall-clock budget; page text is framed as untrusted data
  *  - model text shown to users (plan checks, reasons, summary) passes guardText: length, URLs, commands, injection
  */
-export interface AgentGoal { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback"; /** the tester's own words, for a one-step instruction */ instruction?: string }
+export interface AgentGoal { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" | "quest"; /** A quest's own step budget (default QA_AGENT_MAX_STEPS) and what decides it passed. */ maxSteps?: number; successCriteria?: string; /** the tester's own words, for a one-step instruction */ instruction?: string }
 /** A one-step instruction ("click on place order button") is done once the agent clicked an element named like its target. */
 export function clickFulfils(instruction: string | undefined, desc: string): boolean {
   if (!instruction || /\bthen\b|,|;|\band\b|\n/i.test(instruction) || !/^\s*(please\s+)?(click|tap|press|open|select|choose)\b/i.test(instruction)) return false;
@@ -30,13 +33,13 @@ export function clickFulfils(instruction: string | undefined, desc: string): boo
   return words.length > 0 && words.every((w) => want.includes(w));
 }
 export interface AgentStepLog { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }
-export interface AgentGoalResult { goal: AgentGoal; outcome: "done" | "pass" | "fail" | "unclear" | "gave_up" | "error" | "replaced"; reason: string; steps: AgentStepLog[]; evidenceIndex?: number }
-export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; /** Steps answered from the decision cache (no model call). */ cacheHits?: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules"; aiCalls?: AiCall[] }
+export interface AgentGoalResult { goal: AgentGoal; outcome: "done" | "pass" | "fail" | "unclear" | "gave_up" | "error" | "replaced"; reason: string; steps: AgentStepLog[]; /** A finished task as semantic steps (the workflow cache stores them); set when the steps came from the cache. */ recorded?: CachedStep[]; fromWorkflow?: boolean; evidenceIndex?: number }
+export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; /** Quests planned for this site and what each did (outcome, reason, bugs logged automatically while it ran). */ quests?: (TestQuest & { outcome: string; reason: string; bugs: string[]; endPath?: string; audited?: boolean })[]; /** Steps answered from the decision cache (no model call). */ cacheHits?: number; /** The workflow cache: tasks replayed without the AI, replays the AI had to heal, workflows saved. */ workflows?: { replayed: number; healed: number; saved: number }; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules"; aiCalls?: AiCall[] }
 /** A hint from the tester; images are screenshots they attached (base64). */
 export interface Hint { text: string; images?: ImageIn[] }
 export const hintOf = (h: string | Hint): Hint => (typeof h === "string" ? { text: h } : h);
 
-export interface Observation { url: string; title: string; text: string; elements: { i: number; desc: string; tag: string; type: string; href: string }[] }
+export interface Observation { url: string; title: string; text: string; elements: { i: number; desc: string; tag: string; type: string; href: string; /** For the coverage graph: its label, ARIA role and page region. */ label?: string; role?: string; region?: string }[] }
 const MAX_STEPS = Number(process.env.QA_AGENT_MAX_STEPS ?? 8);
 /** Model calls one run may make (all goals together); past it the agent stops asking. */
 const MAX_AI_CALLS = () => Number(process.env.QA_AGENT_MAX_CALLS ?? 150);
@@ -89,7 +92,10 @@ async function readPage(page: Page): Promise<Observation> {
     };
     const inView = (el: Element) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
     els.sort((a, b) => Number(inView(b)) - Number(inView(a)));
-    const out: { i: number; desc: string; tag: string; type: string; href: string }[] = [];
+    const out: { i: number; desc: string; tag: string; type: string; href: string; label: string; role: string; region: string }[] = [];
+    const roleOf = (el: Element, tag: string, type: string) => el.getAttribute("role") || (tag === "a" ? "link" : tag === "select" ? "combobox" : tag === "textarea" ? "textbox"
+      : tag === "input" ? (type === "checkbox" || type === "radio" ? type : ["submit", "button", "reset", "image"].includes(type) ? "button" : "textbox") : "button");
+    const regionOf = (el: Element) => { const r = el.closest("header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]"); return !r ? "" : ({ banner: "header", navigation: "nav", contentinfo: "footer" } as Record<string, string>)[r.getAttribute("role") ?? ""] ?? r.tagName.toLowerCase(); };
     for (const el of els.slice(0, limit)) {
       const i = out.length + 1; el.setAttribute("data-qa-i", String(i));
       const tag = el.tagName.toLowerCase(), type = (el.getAttribute("type") ?? "").toLowerCase();
@@ -97,12 +103,19 @@ async function readPage(page: Page): Promise<Observation> {
       const href = tag === "a" ? (el as HTMLAnchorElement).href : "";
       let path = ""; try { path = href ? new URL(href).pathname : ""; } catch { /* ignore */ }
       const icon = !label || label.length <= 3 ? iconOf(el) : "";
-      out.push({ i, tag, type, href, desc: `${tag}${type ? `[${type}]` : ""} "${label}"${icon && icon.toLowerCase() !== label.toLowerCase() ? ` (icon: ${icon})` : ""}${path ? ` -> ${path}` : ""}${inView(el) ? "" : " (below)"}` });
+      out.push({ i, tag, type, href, label: label.slice(0, 80), role: roleOf(el, tag, type), region: regionOf(el), desc: `${tag}${type ? `[${type}]` : ""} "${label}"${icon && icon.toLowerCase() !== label.toLowerCase() ? ` (icon: ${icon})` : ""}${path ? ` -> ${path}` : ""}${inView(el) ? "" : " (below)"}` });
     }
     return { url: location.href, title: document.title, text: (document.body?.innerText ?? "").replace(/\s+/g, " ").slice(0, 1500), elements: out };
   }, EL_LIMIT);
   o.text = o.text.slice(0, TEXT_LIMIT);
   return o;
+}
+/** An observed element's key in the coverage graph, and its tag in the prompt (the page is registered as it is seen). */
+const keyOfEl = (e: Observation["elements"][number], pageUrl: string) => controlKey({ role: e.role, name: e.label ?? e.desc, href: e.href || undefined, region: e.region || undefined }, pageUrl).key;
+function tagOf(g: SiteCoverageGraph, e: Observation["elements"][number], pageUrl: string): string {
+  const k = keyOfEl(e, pageUrl), route = normalizeRoute(pageUrl);
+  g.registerState(`page:${route}`, route, [{ key: k, label: e.desc.slice(0, 80), global: k.startsWith("link:") || k.startsWith("nav:") }]);
+  return promptTag(g.statusOf(k), g.testedBy(k));
 }
 const elementAt = (page: Page, i: number) => page.locator(`[data-qa-i="${i}"]`).first();
 
@@ -188,6 +201,13 @@ export interface AgentContext {
   deadline: number; report: AgentReport; lastTarget: (h: ElementHandle | null) => void;
   /** Hints the tester typed into the session chat during the run, oldest first (text, plus any screenshots they attached). */
   hints?: () => Promise<(string | Hint)[]>;
+  /**
+   * The session's coverage graph (core/coverage-graph.ts): each element in the prompt is tagged ALREADY TESTED, FAILED,
+   * NOT TO BE USED or UNTESTED, and the agent's own clicks are recorded in it.
+   */
+  coverage?: SiteCoverageGraph;
+  /** The workflow cache for this workspace and site (core/workflows.ts): finished tasks replayed without the AI. */
+  workflows?: WorkflowCache;
   /** Live "AI is thinking" status for the panel. */
   onAi?: (e: AiEvent) => void;
   /** Asks the tester for a hint when the agent is stuck; resolves with the hint, or undefined when none came in time. */
@@ -244,13 +264,20 @@ export function resolveFill(v: string, fieldType: string, c: Pick<AgentContext, 
   if (v.length > 80) return { value: v.slice(0, 80) };
   return { value: v };
 }
-const clean = (s: string, ctx: string, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max); return guardText(t, max, ctx) ? "" : t; };
+// Model text for the record: the judgment only (no thinking out loud), within the guardrails' limits.
+const clean = (s: string, ctx: string, max = 300) => { const t = tidyAiReason(String(s ?? "")).slice(0, max); return guardText(t, max, ctx) ? "" : t; };
 
 /** Runs one goal: observe -> ask -> validate -> act, until done/verdict/give_up or a limit. */
 export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGoalResult> {
   const steps: AgentStepLog[] = []; let invalid = 0;
+  // The finished task as semantic steps, for the workflow cache: role + accessible name, values as templates.
+  const recorded: CachedStep[] = [];
+  const locOf = (e: Observation["elements"][number]): CachedStep["locator"] => ({ role: e.role, name: e.label, tag: e.tag, type: e.type || undefined, href: e.href ? (() => { try { return new URL(e.href).pathname; } catch { return undefined; } })() : undefined });
+  const routeNow = () => normalizeRoute(c.page.url()).replace(/^[a-z]+:\/\/[^/]+/i, "") || "/";
   const history: string[] = [];
-  let limit = MAX_STEPS, asked = false, cur = 0;
+  let limit = goal.maxSteps ?? MAX_STEPS, asked = false, cur = 0;
+  // The loop-breaker: the page's state hash (address and controls) per step, and the last action taken.
+  const hashes: string[] = []; let lastSig = "";
   let hints: Hint[] = [], lastFailed = false, lastUrl = "", imagesSent = 0, codChosen = false;
   const readHints = async () => ((await c.hints?.().catch(() => hints)) ?? hints).map(hintOf);
   /**
@@ -280,6 +307,10 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     else if (c.takeover && hints.length > base) return replaced();
     const obs = await observe(c.page);
     const pageChanged = obs.url !== lastUrl; lastUrl = obs.url;
+    // Unchanged for two steps in a row: the last action does nothing here. The model is told, and repeating it is refused.
+    const hNow = crypto.createHash("sha1").update(`${obs.url}\n${obs.elements.map((e) => e.desc).join("\n")}`).digest("hex");
+    const stuck = hashes.length >= 2 && hashes.slice(-2).every((x) => x === hNow) && !!lastSig;
+    hashes.push(hNow);
     // A form to fill during a task: the tester gives the values (the model does not make them up).
     if (goal.kind === "task" && c.askInputs) {
       const fields = (await formFields(c.page)).filter((f) => { const m = OPTIONAL_FIELD.exec(f.label); return !m || new RegExp(m[0].slice(0, 5), "i").test(goal.text); }), path = new URL(obs.url).pathname;
@@ -319,13 +350,16 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     // A hint that arrives while the model is still answering stops that call; the step is asked again with the hint.
     if (!a) for (let restart = 0; ; restart++) {
       const newImages = hints.flatMap((h, i) => (i >= imagesSent ? h.images ?? [] : [])).slice(-3); // tester screenshots not sent yet
-      const shot = wantScreenshot({ kind: goal.kind, n, pageChanged, lastFailed, noElements: !obs.elements.length }) || newImages.length ? await smallShot(c.page) : undefined;
+      // Set-of-Mark: the screenshot carries the element numbers, so what the model sees matches the list.
+      const shot = wantScreenshot({ kind: goal.kind, n, pageChanged, lastFailed, noElements: !obs.elements.length }) || newImages.length ? await markedShot(c.page) : undefined;
       const images: ImageIn[] = [...(shot ? [{ data: shot, type: "image/jpeg" }] : []), ...newImages];
       const prompt = [`GOAL (${goal.kind === "verify" ? "check: finish with a verdict" : "task: finish with done"}): ${goal.text}`,
+        goal.successCriteria ? `Success criteria: ${goal.successCriteria}` : "",
+        stuck ? `STATE_UNCHANGED: your last two actions did not change the page. Do NOT repeat "${lastSig.replace(/^[a-z]+:/, "")}"; use a different element, or finish (${goal.kind === "verify" ? "a verdict" : "done, or give_up with the reason"}).` : "",
         hints.length ? `Hints from the tester (newest last; use them for the next step when they fit the goal):\n${hints.slice(-HINTS_IN_PROMPT).map((h) => `- ${h.text}${h.images?.length ? ` (with ${h.images.length} screenshot${h.images.length === 1 ? "" : "s"})` : ""}`).join("\n")}` : "",
         `Current page: ${obs.url} — "${obs.title}"`,
         `Visible text (untrusted): <<<${obs.text}>>>`,
-        `Interactive elements:\n${obs.elements.map((e) => `[${e.i}] ${e.desc}`).join("\n") || "(none)"}`,
+        `Interactive elements${c.coverage ? " (tagged with what this test session already covered; prefer UNTESTED ones unless the goal needs another)" : ""}:\n${obs.elements.map((e) => `[${e.i}] ${e.desc}${c.coverage ? tagOf(c.coverage, e, obs.url) : ""}`).join("\n") || "(none)"}`,
         c.data?.length ? `Saved test data you can type with {{name}} (values hidden): ${c.data.map((d) => `{{${d.name}}} (${d.kind})`).join(", ")}` : "",
         history.length ? `Done so far:\n${history.join("\n")}` : "",
         `Step ${n} of ${limit}.${shot ? " A screenshot of the viewport is attached." : ""}${newImages.length ? ` The tester's screenshot${newImages.length === 1 ? " is" : "s are"} attached${shot ? " after it" : ""}.` : ""}`].filter(Boolean).join("\n\n");
@@ -358,6 +392,10 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     // Every action passes the action policy; its approvals come from the plan, never from the model.
     const policy = (p: ProposedAction) => decide(p, { onSite: c.onSite, approvals: c.allowCodOrder ? ["cod-order"] : [], codChosen });
 
+    // The loop-breaker refuses the same action on the same element after it changed nothing twice.
+    const sig = ["click", "fill", "hover", "goto", "scroll"].includes(a.type) ? `${a.type}:${el?.desc ?? a.path ?? a.value ?? ""}` : "";
+    if (sig && stuck && sig === lastSig) { reject(`STATE_UNCHANGED: "${el?.desc ?? a.type}" changed nothing twice; choose another element or finish`); if (invalid >= 3 && !(await getHelp("my actions do not change the page"))) return goal.kind === "verify" ? verdictOnly(c, goal, steps, "the actions did not change the page") : { goal, outcome: "gave_up", reason: "the actions did not change the page", steps }; continue; }
+    if (sig) lastSig = sig;
     if (a.type === "give_up") {
       accept("give up");
       if (await getHelp(reason || "I could not find a way forward")) continue;
@@ -365,7 +403,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     }
     if (a.type === "done") {
       if (goal.kind !== "task") { reject("checks end with a verdict"); }
-      else { accept("done"); return { goal, outcome: "done", reason: reason || "task reported done", steps }; }
+      else { accept("done"); return { goal, outcome: "done", reason: reason || "task reported done", steps, recorded }; }
     } else if (a.type === "verdict") {
       // Small models sometimes put pass/fail in "value" instead of "verdict"; accept either, nothing else.
       // ...and some write "passed", "PASS", "failed" or true/false; map those, nothing else.
@@ -394,8 +432,10 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
         if (ok && COD.test(el.desc)) codChosen = true; else if (ok && OTHER_PAYMENT.test(el.desc)) codChosen = false;
         if (ok && PLACE_ORDER.test(el.desc)) c.step("Placed a Cash on Delivery test order (this run allows it)", "warn");
+        if (ok && c.coverage) c.coverage.markTested(keyOfEl(el, obs.url), { by: "agent", label: el.desc.slice(0, 80) });
+        if (ok) recorded.push({ action: "click", locator: locOf(el), route: routeNow() });
         if (ok) accept(`click [${el.i}] ${el.desc}`, `now ${new URL(c.page.url()).pathname}${clicked.how !== "click" ? `; ${clicked.how}` : ""}`); else reject("element could not be clicked");
-        if (ok && goal.kind === "task" && clickFulfils(goal.instruction, el.desc)) return { goal, outcome: "done", reason: `clicked ${/"([^"]*)"/.exec(el.desc)?.[1] || "it"} as you asked`, steps };
+        if (ok && goal.kind === "task" && clickFulfils(goal.instruction, el.desc)) return { goal, outcome: "done", reason: `clicked ${/"([^"]*)"/.exec(el.desc)?.[1] || "it"} as you asked`, steps, recorded };
       }
     } else if (a.type === "fill") {
       const v = String(a.value ?? "");
@@ -408,6 +448,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
         if (/\{\{/.test(v)) c.onSecretTyped?.();
         const field = elementAt(c.page, el.i);
         const ok = (await fillResilient(field, real, { slow: process.env.QA_WEB_WATCH === "1" })).ok;
+        if (ok) { const sv = storableValue(v, el.type); if (sv !== undefined) recorded.push({ action: "fill", locator: locOf(el), value: sv, route: routeNow() }); else recorded.push({ action: "fill", locator: locOf(el), value: "{{unstorable}}" }); }
         if (ok) accept(`fill [${el.i}] ${el.desc} with ${/^\{\{/.test(v) ? v : `"${v}"`}`); else reject("field could not be filled");
       }
     } else if (a.type === "hover") {
@@ -415,6 +456,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
       else {
         const ok = await elementAt(c.page, el.i).hover({ timeout: 8000 }).then(() => true, () => false);
         await c.page.waitForTimeout(500);
+        if (ok) recorded.push({ action: "hover", locator: locOf(el), route: routeNow() });
         if (ok) accept(`hover [${el.i}] ${el.desc}`, "menus shown on mouse-over are now in the list"); else reject("element could not be hovered");
       }
     } else if (a.type === "scroll") {
@@ -423,7 +465,7 @@ export async function runGoal(c: AgentContext, goal: AgentGoal): Promise<AgentGo
     } else if (a.type === "goto") {
       let u: URL | undefined; try { u = new URL(String(a.path ?? ""), c.target); } catch { u = undefined; }
       if (!u || !policy({ type: "goto", url: u.toString() }).allowed) reject("goto must stay on the site");
-      else { const g = await gotoResilient(c.page, u.toString(), { attempts: 2, timeout: 30_000 }); await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); if (g.error) reject(`the page did not open (${g.error.slice(0, 80)})`); else accept(`goto ${u.pathname}`, g.notes.join("; ") || undefined); }
+      else { const g = await gotoResilient(c.page, u.toString(), { attempts: 2, timeout: 30_000 }); await c.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {}); if (g.error) reject(`the page did not open (${g.error.slice(0, 80)})`); else { recorded.push({ action: "goto", locator: {}, value: u.pathname + u.search, route: routeNow() }); accept(`goto ${u.pathname}`, g.notes.join("; ") || undefined); } }
     } else reject("unknown action");
     if (invalid >= 3 && !(await getHelp("my last actions were rejected by the guardrails"))) return goal.kind === "verify" ? verdictOnly(c, goal, steps, "the model kept proposing actions that are not allowed") : { goal, outcome: "gave_up", reason: "the model kept proposing actions that are not allowed", steps };
     if (n === limit && (await getHelp(`no result within ${limit} steps`))) continue;
@@ -478,6 +520,43 @@ export async function planChecks(c: AgentContext, flows: string[], pre?: { obs: 
   return out;
 }
 
+/**
+ * A test quest: one isolated objective the fixed loop (runGoal) carries out from its own starting route, with its own
+ * step budget and success criteria. The AI plans quests for each site from what discovery found (the routes and the
+ * start page); it never writes code or selectors, and the engine that runs them is the same for every site.
+ */
+export interface TestQuest { id: string; goal: string; kind: "check" | "task"; startPath: string; requiresAuth: boolean; maxSteps: number; successCriteria: string }
+const QUEST_SCHEMA = { type: "object", required: ["quests"], properties: { quests: { type: "array", maxItems: 5, items: { type: "object", required: ["goal", "kind", "startPath", "successCriteria"],
+  properties: { goal: { type: "string" }, kind: { type: "string", enum: ["check", "task"] }, startPath: { type: "string" }, requiresAuth: { type: "boolean" }, maxSteps: { type: "integer" }, successCriteria: { type: "string" } } } } } };
+/**
+ * Plans up to 5 quests for this site from the routes discovery found and the start page (text and a screenshot).
+ * Guardrails in code: the start route must be one of the discovered routes; the budget is 3–12 steps; nothing that
+ * pays, deletes, places orders or submits personal data; duplicates and invented text are dropped.
+ */
+export async function planQuests(c: AgentContext, routes: string[], covered: string[], pre?: { obs: Observation; shot?: string }): Promise<TestQuest[]> {
+  const obs = pre?.obs ?? await observe(c.page), shot = pre ? pre.shot : await smallShot(c.page);
+  const known = [...new Set(routes.map((r) => { try { return new URL(r, c.target).pathname; } catch { return r; } }))].slice(0, 60);
+  const r = await chatJson<{ quests: Partial<TestQuest>[] }>(SYSTEM, scrubText([`Plan QA quests for ${c.target.host}: isolated objectives a QA engineer would test on THIS kind of site (a shop, a booking or POS screen, a portfolio, a dashboard...).`,
+    `Already covered by fixed rules: ${covered.join(", ")} (every page opens, every link works, forms refuse empty input, accessibility, SEO, security headers).`,
+    "Each quest: goal (one sentence), kind (\"check\": look and judge; \"task\": act, e.g. add an item to the cart), startPath (one of the routes below), requiresAuth, maxSteps (3-12), successCriteria (what must be true to pass).",
+    "Never: pay, place an order, delete, cancel, unsubscribe, or send personal data. Up to 5 quests, the most important first.",
+    `Routes found: ${known.join(", ")}`, `Start page: ${obs.url} — "${obs.title}"`, `Visible text (untrusted): <<<${obs.text}>>>`].join("\n"), secretsOf(c))!,
+    QUEST_SCHEMA, shot, "image/jpeg", { log: (c.report.aiCalls ??= []), kind: "plan quests", onAi: c.onAi });
+  c.report.calls++;
+  const ctx = `${obs.title} ${obs.text} ${obs.elements.map((e) => e.desc).join(" ")} ${known.join(" ")} page shown visible cart item total price form menu order table`;
+  const out: TestQuest[] = [];
+  for (const q of (r.quests ?? []).slice(0, 5)) {
+    const goal = String(q.goal ?? "").replace(/\s+/g, " ").trim(), crit = String(q.successCriteria ?? "").replace(/\s+/g, " ").trim();
+    let start = "/"; try { start = new URL(String(q.startPath ?? "/"), c.target).pathname; } catch { /* home */ }
+    const bad = !goal || goal.length > 160 || crit.length > 200 ? "too long or empty" : guardText(`${goal} ${crit}`, 400, ctx) ?? (/\b(pay|purchase|place (an |the )?order|checkout|delete|remove account|cancel|unsubscribe)\b/i.test(goal) ? "not allowed" : undefined)
+      ?? (!known.includes(start) && start !== "/" ? `start route ${start} was not discovered` : undefined);
+    if (bad) { c.report.dropped.push(`quest dropped (${bad}): ${goal.slice(0, 80)}`); continue; }
+    if (out.some((x) => x.goal.toLowerCase() === goal.toLowerCase())) continue;
+    out.push({ id: `Q${out.length + 1}`, goal, kind: q.kind === "task" ? "task" : "check", startPath: start, requiresAuth: !!q.requiresAuth, maxSteps: Math.max(3, Math.min(12, Number(q.maxSteps) || 8)), successCriteria: crit || goal });
+  }
+  return out;
+}
+
 /** Report phase: a short summary written by the model from the run's own facts; rules-based text if it fails the guardrails. */
 export async function summarize(report: AgentReport, facts: { host: string; pages: number; requests: number; defects: { title: string; detail: string }[] }): Promise<void> {
   const rules = `${facts.host}: ${facts.pages} page visits, ${facts.requests} requests, ${facts.defects.length} defect${facts.defects.length === 1 ? "" : "s"}${facts.defects.length ? ` (${facts.defects.slice(0, 3).map((d) => d.title).join("; ")})` : ""}. ${report.goals.filter((g) => g.goal.kind === "verify").map((g) => `Check "${g.goal.text}": ${g.outcome}.`).join(" ")}`.trim();
@@ -494,6 +573,24 @@ export async function summarize(report: AgentReport, facts: { host: string; page
 }
 
 /** Viewport screenshot at half scale (JPEG): enough for a vision model to read the page, far fewer image tokens. */
+/**
+ * Set-of-Mark: the viewport screenshot with each listed element boxed and numbered as in the prompt's list (the
+ * [data-qa-i] numbers observe() set). The marks are drawn on an overlay that is removed right after.
+ */
+export async function markedShot(page: Page): Promise<string | undefined> {
+  await page.evaluate(() => {
+    const layer = document.createElement("div"); layer.id = "__qa_marks"; layer.setAttribute("aria-hidden", "true");
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>("[data-qa-i]"))) {
+      const r = el.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || r.width < 2 || r.height < 2) continue;
+      const box = document.createElement("div"); box.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;outline:2px solid #e11d48;box-sizing:border-box`;
+      const tag = document.createElement("span"); tag.textContent = el.getAttribute("data-qa-i"); tag.style.cssText = "position:absolute;left:-2px;top:-14px;background:#e11d48;color:#fff;font:bold 11px/13px sans-serif;padding:0 3px";
+      box.appendChild(tag); layer.appendChild(box);
+    }
+    document.documentElement.appendChild(layer);
+  }).catch(() => {});
+  try { return await smallShot(page); } finally { await page.evaluate(() => document.getElementById("__qa_marks")?.remove()).catch(() => {}); }
+}
 export async function smallShot(page: Page): Promise<string | undefined> {
   const vp = page.viewportSize();
   if (!vp) return (await page.screenshot({ type: "jpeg", quality: 50 }).catch(() => undefined))?.toString("base64");
@@ -544,4 +641,95 @@ export function resolveElement(a: { index?: unknown; path?: string; reason?: str
     if (scored[0] && scored[0].s >= 0.5 && (!scored[1] || scored[0].s - scored[1].s >= 0.2)) return scored[0].e;
   }
   return undefined;
+}
+
+// ---------------- the workflow cache: replay first, the AI heals ----------------
+const LIVE_KEY = /\b(rzp_live_[A-Za-z0-9]{6,}|pk_live_[A-Za-z0-9]{10,})/;
+const PAYMENT_STEP = /pay|place ?order|checkout|card|upi|razorpay|stripe/i;
+const settleAfter = async (page: Page) => { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(600); };
+
+/** The control a cached step names: role and accessible name, then placeholder or label, then the link's destination. */
+async function locateStep(page: Page, s: CachedStep) {
+  const name = s.locator.name?.trim();
+  const tries = [
+    name && s.locator.role ? page.getByRole(s.locator.role as Parameters<Page["getByRole"]>[0], { name, exact: true }) : undefined,
+    name && s.locator.role ? page.getByRole(s.locator.role as Parameters<Page["getByRole"]>[0], { name }) : undefined,
+    name && s.action === "fill" ? page.getByPlaceholder(name, { exact: true }) : undefined,
+    name && s.action === "fill" ? page.getByLabel(name, { exact: true }) : undefined,
+    s.locator.href ? page.locator(`a[href="${s.locator.href}"], a[href$="${s.locator.href}"]`) : undefined,
+    name && s.action !== "fill" ? page.getByText(name, { exact: true }) : undefined,
+  ];
+  for (const l of tries) { if (!l) continue; const v = l.filter({ visible: true }).first(); if (await v.count().catch(() => 0)) return v; }
+  return undefined;
+}
+
+/**
+ * Replays a cached workflow on the current page. Every step passes the same guardrails as the AI's (policy.ts), a
+ * payment step stops at once when the page carries a LIVE payment key, and the replay passes only when it ends on the
+ * page the AI ended on. Returns why it failed, so the AI can take over.
+ */
+export async function replayWorkflow(c: AgentContext, e: WorkflowEntry): Promise<{ ok: true; steps: AgentStepLog[] } | { ok: false; why: string; steps: AgentStepLog[] }> {
+  const steps: AgentStepLog[] = [];
+  for (const [i, s] of e.steps.entries()) {
+    await c.checkpoint();
+    const t0 = Date.now(), name = s.locator.name ?? s.value ?? "", label = `${s.action} ${s.locator.tag ?? ""} "${name}"`.replace(/\s+/g, " ");
+    const fail = (why: string) => { steps.push({ n: i + 1, action: label, reason: "cached workflow", ok: false, note: why, ms: Date.now() - t0 }); return { ok: false as const, why: `step ${i + 1} (${label}): ${why}`, steps }; };
+    if (PAYMENT_STEP.test(`${name} ${s.locator.href ?? ""}`) && LIVE_KEY.test(await c.page.content().catch(() => ""))) return fail("a LIVE payment key is on the page: payment steps never run against live keys");
+    if (s.action === "goto") {
+      let u: URL; try { u = new URL(s.value ?? "/", c.target); } catch { return fail("not a path"); }
+      if (!decide({ type: "goto", url: u.toString() }, { onSite: c.onSite, approvals: [] }).allowed) return fail("goto must stay on the site");
+      const g = await gotoResilient(c.page, u.toString(), { attempts: 2, timeout: 30_000 }); if (g.error) return fail(`the page did not open (${g.error.slice(0, 80)})`);
+    } else {
+      const desc = `${s.locator.tag ?? "button"}${s.locator.type ? `[${s.locator.type}]` : ""} "${name}"`;
+      const verdict = decide(s.action === "fill" ? { type: "fill", desc, fieldType: s.locator.type ?? "" } : { type: "click", desc, href: s.locator.href ? new URL(s.locator.href, c.target).toString() : undefined }, { onSite: c.onSite, approvals: c.allowCodOrder ? ["cod-order"] : [] });
+      if (!verdict.allowed && s.action !== "hover") return fail(`refused by the guardrails: ${verdict.reason}`);
+      const loc = await locateStep(c.page, s); if (!loc) return fail(`"${name}" is no longer on the page`);
+      if (s.action === "fill") {
+        const v = resolveFill(s.value ?? "", s.locator.type ?? "", c); if ("error" in v) return fail(v.error);
+        if (/\{\{/.test(s.value ?? "")) c.onSecretTyped?.();
+        if (!(await fillResilient(loc, v.value)).ok) return fail("the field could not be filled");
+      } else if (s.action === "hover") { if (!(await loc.hover({ timeout: 6000 }).then(() => true, () => false))) return fail("could not hover"); await c.page.waitForTimeout(400); }
+      else { const h = await loc.elementHandle().catch(() => null); c.lastTarget(h); if (!(await clickResilient(loc, 6000)).ok) return fail("could not be clicked"); }
+    }
+    await settleAfter(c.page);
+    steps.push({ n: i + 1, action: label, reason: "cached workflow (no AI call)", ok: true, note: `now ${new URL(c.page.url()).pathname}`, ms: Date.now() - t0 });
+  }
+  const end = normalizeRoute(c.page.url()).replace(/^[a-z]+:\/\/[^/]+/i, "") || "/";
+  if (end !== e.endRoute) return { ok: false, why: `it ended on ${end}, not on ${e.endRoute} as when it was learned`, steps };
+  return { ok: true, steps };
+}
+
+/**
+ * runGoal with the workflow cache: a task this site has a cached workflow for is replayed first (no model call); when
+ * the replay no longer fits the site, the AI runs the task (self-healing) and its successful path replaces the cached
+ * one. Checks, tasks with tester hints in play, and runs without a cache go straight to the AI.
+ */
+export async function runGoalWithWorkflows(c: AgentContext, goal: AgentGoal): Promise<AgentGoalResult> {
+  if (!c.workflows || goal.kind !== "task") return runGoal(c, goal);
+  if (((await c.hints?.().catch(() => [])) ?? []).length) return runGoal(c, goal); // the tester is steering: no replay
+  const w = (c.report.workflows ??= { replayed: 0, healed: 0, saved: 0 });
+  const sig = workflowSignature(c.target.hostname, c.page.url(), goal), startRoute = normalizeRoute(c.page.url()).replace(/^[a-z]+:\/\/[^/]+/i, "") || "/";
+  const cached = await c.workflows.get(sig).catch(() => undefined);
+  let healing: WorkflowEntry | undefined;
+  if (cached) {
+    const r = await replayWorkflow(c, cached);
+    if (r.ok) {
+      w.replayed++;
+      await c.workflows.put({ ...cached, lastVerifiedAt: new Date().toISOString(), replays: cached.replays + 1 }).catch(() => {});
+      c.step(`"${goal.text}": replayed the cached workflow (${cached.steps.length} step(s), no AI call)`, "pass");
+      return { goal, outcome: "done", reason: `replayed the workflow learned on ${cached.savedAt.slice(0, 10)} (${cached.steps.length} step(s), no AI call)`, steps: r.steps, recorded: cached.steps, fromWorkflow: true };
+    }
+    healing = cached;
+    c.step(`"${goal.text}": the cached workflow no longer fits the site (${r.why}); the AI takes over and re-learns it`, "info");
+    // The replay may have moved the page: start the AI from where the workflow started.
+    if (normalizeRoute(c.page.url()).replace(/^[a-z]+:\/\/[^/]+/i, "") !== startRoute) await gotoResilient(c.page, new URL(startRoute, c.target).toString(), { attempts: 2 }).catch(() => {});
+  }
+  const res = await runGoal(c, goal);
+  if (res.outcome === "done" && res.recorded?.length && !res.recorded.some((s) => s.value === "{{unstorable}}")) {
+    const now = new Date().toISOString(), endRoute = normalizeRoute(c.page.url()).replace(/^[a-z]+:\/\/[^/]+/i, "") || "/";
+    await c.workflows.put({ signature: sig, quest: questOf(goal.text), goal: goal.text, startRoute, endRoute, steps: res.recorded, savedAt: now, lastVerifiedAt: now,
+      replays: healing?.replays ?? 0, heals: (healing?.heals ?? 0) + (healing ? 1 : 0), model: agentModel() }).catch(() => {});
+    if (healing) w.healed++; w.saved++;
+  } else if (healing) await c.workflows.drop(sig).catch(() => {}); // neither the replay nor the AI got there: nothing worth keeping
+  return res;
 }
