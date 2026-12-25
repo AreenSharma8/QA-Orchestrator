@@ -172,7 +172,7 @@ function CrossBrowserGrid({ canEdit }: { canEdit: boolean }) {
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={g.enabled} disabled={!canEdit} onChange={(e) => save({ enabled: e.target.checked })} /><span className="font-semibold text-fg">Run the grid after every run</span></label>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Browsers">
               {g.options.browsers.map((b) => (
-                <label key={b} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${g.browsers.includes(b) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                <label key={b} className={`relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${g.browsers.includes(b) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
                   <input type="checkbox" className="sr-only" checked={g.browsers.includes(b)} disabled={!canEdit || !g.enabled} onChange={() => save({ browsers: toggle(g.browsers, b) })} />
                   <BrowserIcon name={browserLabel(b) as never} size={16} />{browserLabel(b)}
                 </label>
@@ -180,7 +180,7 @@ function CrossBrowserGrid({ canEdit }: { canEdit: boolean }) {
             </div>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Screen sizes">
               {(g.options.viewports as GridSettings["viewports"]).map((v) => (
-                <label key={v} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm capitalize transition ${g.viewports.includes(v) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                <label key={v} className={`relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm capitalize transition ${g.viewports.includes(v) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
                   <input type="checkbox" className="sr-only" checked={g.viewports.includes(v)} disabled={!canEdit || !g.enabled} onChange={() => save({ viewports: toggle(g.viewports, v) })} />{v}
                 </label>
               ))}

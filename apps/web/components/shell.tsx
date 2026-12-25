@@ -122,7 +122,8 @@ export function AppShell({ me, children, fill = false, onWorkspaceChange }: { me
           <button className="btn-quiet h-8 w-8 p-0" onClick={() => setOpen(true)} aria-label="Open the menu"><Icon name="menu" /></button>
           <Brand />
         </header>
-        <main className={`min-h-0 flex-1 ${fill ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>{children}</main>
+        {/* clip, not hidden: a hidden box can still be scrolled by the browser when a control inside takes focus, which blanks the page. */}
+        <main className={`min-h-0 flex-1 ${fill ? "flex flex-col overflow-clip" : "overflow-y-auto"}`}>{children}</main>
       </div>
     </div>
   );

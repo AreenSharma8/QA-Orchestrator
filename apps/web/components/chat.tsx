@@ -261,7 +261,8 @@ function ModuleGrid({ options, value, depth, depthLabel, onChange }: { options: 
       {options.map((o) => {
         const on = value.includes(o.value), [sup, supCls] = SUPPORT[o.badge ?? ""] ?? ["", ""], r = o.readiness?.[depth];
         return (
-          <label key={o.value} title={o.note} className={`flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors ${on ? "border-accent bg-accent-soft/50" : "border-line bg-surface hover:border-line-strong hover:bg-sunken/50"}`}>
+          // `relative` keeps the hidden checkbox inside its tile: without it, focusing the checkbox scrolls the whole page out of view.
+          <label key={o.value} title={o.note} className={`relative flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors ${on ? "border-accent bg-accent-soft/50" : "border-line bg-surface hover:border-line-strong hover:bg-sunken/50"}`}>
             <input type="checkbox" className="peer sr-only" checked={on} onChange={() => toggle(o.value)} aria-describedby={`mod-${o.value}`} />
             <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${on ? "border-accent bg-accent text-white" : "border-line-strong bg-white"}`}>{on && <Icon2 />}</span>
             <span className="min-w-0 flex-1">
