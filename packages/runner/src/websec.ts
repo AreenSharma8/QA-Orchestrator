@@ -12,7 +12,7 @@ import { isPrivateHost } from "@qa/core/scope.ts";
  * Findings are things to review and report; none of this is an active penetration test.
  */
 export interface SecFinding { id: string; risk: "High" | "Medium" | "Low" | "Info"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }
-export interface SecResult { findings: SecFinding[]; zap: { ran: boolean; note: string; alerts: number }; checked: string[] }
+export interface SecResult { findings: SecFinding[]; zap: { ran: boolean; note: string; alerts: number }; checked: string[]; /** The exposed-file and security.txt checks ran. */ filesChecked?: boolean }
 export interface PageNotes { tokenKeys: string[]; loginPostUrl?: string }
 
 const RISK_ORDER = { High: 0, Medium: 1, Low: 2, Info: 3 } as const;
@@ -38,6 +38,30 @@ async function headerChecks(target: string): Promise<SecFinding[]> {
     const name = c.split("=")[0], miss = [!/;\s*httponly/i.test(c) && "HttpOnly", https && !/;\s*secure/i.test(c) && "Secure", !/;\s*samesite=/i.test(c) && "SameSite"].filter(Boolean);
     if (miss.length) add("Medium", `Cookie "${name}" without ${miss.join(", ")}`, "Cookies without these flags can be read by scripts, sent over plain HTTP or sent with cross-site requests.", "Set HttpOnly, Secure and SameSite=Lax (or Strict) on session cookies.", "1004");
   }
+  return out;
+}
+
+/**
+ * Files that must never be public, read with one GET each (no attack, nothing changed). A finding needs the file's own
+ * signature, not just a 200: many sites answer every path with their home page. The content is never stored.
+ * Plus /.well-known/security.txt (RFC 9116): how to report a vulnerability (Info when missing).
+ */
+export const EXPOSED: { path: string; title: string; risk: SecFinding["risk"]; sig: RegExp; why: string; fix: string; cwe: string }[] = [
+  { path: "/.git/HEAD", title: "Git repository exposed (/.git)", risk: "High", sig: /^ref: refs\/|^[0-9a-f]{40}\s*$/m, why: "The site's source code and its history (often with passwords and keys) can be downloaded.", fix: "Block /.git on the web server and deploy without the .git folder.", cwe: "527" },
+  { path: "/.env", title: "Environment file exposed (/.env)", risk: "High", sig: /^(?!\s*<)\s*[A-Z][A-Z0-9_]{2,}\s*=.*\n\s*[A-Z][A-Z0-9_]{2,}\s*=/m, why: "Configuration with database passwords and API keys can be read by anyone.", fix: "Remove .env from the web root and block dot-files on the web server.", cwe: "538" },
+  { path: "/.DS_Store", title: "macOS folder index exposed (/.DS_Store)", risk: "Low", sig: /Bud1/, why: "It lists the files in the folder, including ones not linked from the site.", fix: "Delete .DS_Store files from the server and block dot-files.", cwe: "538" },
+  { path: "/server-status", title: "Web server status page exposed (/server-status)", risk: "Medium", sig: /Apache Server Status|Server uptime/i, why: "It shows the requests being served, client addresses and internal paths.", fix: "Restrict /server-status to localhost or remove mod_status.", cwe: "200" },
+];
+export async function exposureChecks(target: string, f: typeof fetch = fetch): Promise<SecFinding[]> {
+  const out: SecFinding[] = [], origin = new URL(target).origin;
+  const get = (p: string) => f(new URL(p, origin).toString(), { redirect: "manual", headers: { "user-agent": "AgenticQA-SecurityCheck/1.0" }, signal: AbortSignal.timeout(15_000) })
+    .then(async (r) => ({ status: r.status, text: r.status === 200 ? (await r.text().catch(() => "")).slice(0, 4000) : "" }), () => ({ status: 0, text: "" }));
+  for (const e of EXPOSED) {
+    const r = await get(e.path);
+    if (r.status === 200 && e.sig.test(r.text)) out.push({ id: "", risk: e.risk, title: e.title, where: [e.path], description: `${e.why} GET ${e.path} answered 200 with the file's own content (not shown here).`, solution: e.fix, source: "File check", cwe: e.cwe });
+  }
+  const st = await get("/.well-known/security.txt");
+  if (!(st.status === 200 && /^\s*Contact\s*:/im.test(st.text))) out.push({ id: "", risk: "Info", title: "No security.txt (RFC 9116)", where: ["/.well-known/security.txt"], description: "Security researchers have no published way to report a vulnerability.", solution: "Publish /.well-known/security.txt with a Contact: line and an Expires: date.", source: "File check" });
   return out;
 }
 
@@ -115,10 +139,10 @@ const keyOf = (t: string) => KEY.find(([re]) => re.test(t))?.[1];
 
 export async function securityCheck(target: string, outDir: string, net: NetEntry[], notes: PageNotes, o: { zapTimeoutMs?: number; zap?: Promise<ZapResult> } = {}): Promise<SecResult> {
   // o.zap: a scan the runner started at the beginning of the run (it only needs the public site)
-  const [hdr, zap] = await Promise.all([headerChecks(target), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000)]);
+  const [hdr, zap, files] = await Promise.all([headerChecks(target), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000), exposureChecks(target).catch(() => [] as SecFinding[])]);
   const traffic = trafficChecks(target, net, notes);
   const merged: SecFinding[] = [];
-  for (const f of [...zap.findings, ...hdr, ...traffic]) {
+  for (const f of [...zap.findings, ...hdr, ...traffic, ...files]) {
     const k = keyOf(f.title), same = k ? merged.find((m) => keyOf(m.title) === k) : undefined;
     if (same) { if (!same.source.includes(f.source)) same.source += ` + ${f.source}`; same.where = [...new Set([...same.where, ...f.where])].slice(0, 6); continue; }
     merged.push({ ...f });
@@ -126,7 +150,7 @@ export async function securityCheck(target: string, outDir: string, net: NetEntr
   merged.sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk]);
   merged.forEach((f, i) => (f.id = `S${i + 1}`));
   const res: SecResult = { findings: merged, zap: { ran: zap.ran, note: zap.note, alerts: zap.findings.length },
-    checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage"] };
+    checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage", "Exposed files (.git, .env, .DS_Store, server-status)", "security.txt (RFC 9116)"], filesChecked: true };
   fs.writeFileSync(path.join(outDir, "security.json"), JSON.stringify(res, null, 2));
   return res;
 }
