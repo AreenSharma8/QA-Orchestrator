@@ -29,7 +29,7 @@ type State = { cookies?: Parameters<BrowserContext["addCookies"]>[0]; origins?: 
 const freePort = () => new Promise<number>((res, rej) => { const s = net.createServer(); s.on("error", rej); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => res(p)); }); });
 
 /** Audits each URL in turn; never throws (a page that cannot be audited gets `error`). */
-export async function lighthouseAudit(urls: string[], o: { outDir: string; storageState?: unknown; deadline?: number; say?: (s: string) => void }): Promise<PerfPage[]> {
+export async function lighthouseAudit(urls: string[], o: { outDir: string; storageState?: unknown; deadline?: number; say?: (s: string) => void; /** runs per page (median); default QA_LIGHTHOUSE_RUNS or 3 */ runs?: number }): Promise<PerfPage[]> {
   const out: PerfPage[] = [];
   if (!urls.length) return out;
   const { default: lighthouse } = await import("lighthouse");
@@ -51,7 +51,7 @@ export async function lighthouseAudit(urls: string[], o: { outDir: string; stora
       try {
         // Lab measurements vary from load to load (and with the machine's load): like Lighthouse CI, the page is measured
         // several times (QA_LIGHTHOUSE_RUNS, default 3) and the median run is reported, all metrics from that one run.
-        const runs = Math.max(1, Math.min(5, Number(process.env.QA_LIGHTHOUSE_RUNS ?? 3))), lhrs: NonNullable<Awaited<ReturnType<typeof lighthouse>>>["lhr"][] = [];
+        const runs = Math.max(1, Math.min(5, Number(process.env.QA_LIGHTHOUSE_RUNS ?? o.runs ?? 3))), lhrs: NonNullable<Awaited<ReturnType<typeof lighthouse>>>["lhr"][] = [];
         for (let k = 0; k < runs; k++) {
           if (k && o.deadline && Date.now() > o.deadline - 30_000) break;
           const r = await lighthouse(url, { port, output: "json", logLevel: "error", disableStorageReset: true, onlyCategories: ["performance", "accessibility", "best-practices", "seo"], maxWaitForLoad: 35_000 }, desktop);
@@ -80,7 +80,12 @@ export async function lighthouseAudit(urls: string[], o: { outDir: string; stora
       o.say?.(p.error ? `Lighthouse · ${p.path}: could not be audited (${p.error})` : `Lighthouse · ${p.path}: performance ${Math.round(p.scores!.performance * 100)}, accessibility ${Math.round(p.scores!.accessibility * 100)}, best practices ${Math.round(p.scores!.bestPractices * 100)}, SEO ${Math.round(p.scores!.seo * 100)}; LCP ${(p.metrics!.lcpMs / 1000).toFixed(1)} s (${(p.ms / 1000).toFixed(0)} s)`);
       out.push(p);
     }
-  } finally { await ctx.close().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    await ctx.close().catch(() => {});
+    // On Windows the browser can hold its profile files a moment after closing (EPERM): retry, and never let the
+    // clean-up of a temporary folder throw away the audits already measured.
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); } catch { /* left for the OS to clear */ }
+  }
   return out;
 }
 
