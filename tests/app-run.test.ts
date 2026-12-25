@@ -46,6 +46,8 @@ before(async () => {
   if (process.env.TEST_REDIS_URL) process.env.REDIS_URL = process.env.TEST_REDIS_URL; else delete process.env.REDIS_URL;
   process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex"); process.env.QA_GRID = "0"; // web runs here do not start the Docker grid
   process.env.QA_ALLOW_PRIVATE = "1";
+  // These tests are about streaming and results: no OWASP ZAP scan (minutes in Docker; tested on its own) and Lighthouse on 3 pages.
+  process.env.QA_ZAP ??= "0"; process.env.QA_LIGHTHOUSE_PAGES ??= "3";
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-web-runs-"));
   process.env.QA_WEB_RUNS_DIR = outRoot;
   process.env.QA_WEB_QUEUE = `qa-web-runs-test-${process.pid}`; // never shared with a running dev worker

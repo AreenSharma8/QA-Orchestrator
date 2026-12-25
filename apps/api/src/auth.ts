@@ -11,7 +11,17 @@ type WithCookies = { headers: { cookie?: string } };
 type CookieSink = { header(name: string, value: string): unknown };
 
 export const SESSION_COOKIE = "qa_session";
-const SESSION_TTL_S = 12 * 3600;
+/**
+ * Sessions slide: every use extends them to IDLE from now (written at most every 15 minutes), never past MAX after
+ * sign-in. Idle 3 days (QA_SESSION_IDLE_H), at most 14 days (QA_SESSION_MAX_D). A restart of the API keeps them (they
+ * live in Postgres); only being away longer than the idle limit, or the absolute limit, signs a person out.
+ */
+const SESSION_IDLE_S = () => Math.max(1, Number(process.env.QA_SESSION_IDLE_H ?? 72)) * 3600;
+const SESSION_MAX_S = () => Math.max(1, Number(process.env.QA_SESSION_MAX_D ?? 14)) * 86400;
+export function nextExpiry(createdAt: Date, expiresAt: Date, now: Date, idleS = SESSION_IDLE_S(), maxS = SESSION_MAX_S()): Date | undefined {
+  const cap = createdAt.getTime() + maxS * 1000, want = Math.min(now.getTime() + idleS * 1000, cap);
+  return want - expiresAt.getTime() > 15 * 60_000 ? new Date(want) : undefined;
+}
 export const appOrigin = () => (process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "");
 const secureCookies = () => appOrigin().startsWith("https://");
 export const normEmail = (e: unknown) => String(e ?? "").trim().toLowerCase();
@@ -20,8 +30,9 @@ export const validEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) &&
 // ---------------- sessions ----------------
 export async function startSession(res: CookieSink, userId: string, workspaceId: string | null) {
   const token = newToken();
-  await db().query("INSERT INTO app_auth_sessions(token_hash, user_id, workspace_id, expires_at) VALUES ($1,$2,$3, now() + make_interval(secs => $4))", [sha256(token), userId, workspaceId, SESSION_TTL_S]);
-  res.header("set-cookie", cookie(SESSION_COOKIE, token, { maxAgeS: SESSION_TTL_S, secure: secureCookies() }));
+  await db().query("INSERT INTO app_auth_sessions(token_hash, user_id, workspace_id, expires_at) VALUES ($1,$2,$3, now() + make_interval(secs => $4))", [sha256(token), userId, workspaceId, SESSION_IDLE_S()]);
+  // The cookie lives as long as the session may (the server enforces the idle and absolute limits).
+  res.header("set-cookie", cookie(SESSION_COOKIE, token, { maxAgeS: SESSION_MAX_S(), secure: secureCookies() }));
 }
 export async function endSession(req: WithCookies, res: CookieSink) {
   const t = parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -37,11 +48,14 @@ export async function loadUser(req: WithCookies): Promise<AuthUser | undefined> 
   const t = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!t) return undefined;
   const r = await db().query(
-    `SELECT s.token_hash, s.workspace_id, u.id, u.email, u.name, u.must_change_password, u.sso_subject, u.active
+    `SELECT s.token_hash, s.workspace_id, s.created_at, s.expires_at, u.id, u.email, u.name, u.must_change_password, u.sso_subject, u.active
        FROM app_auth_sessions s JOIN app_users u ON u.id = s.user_id
-      WHERE s.token_hash=$1 AND s.expires_at > now()`, [sha256(t)]);
+      WHERE s.token_hash=$1 AND s.expires_at > now() AND s.created_at > now() - make_interval(secs => $2)`, [sha256(t), SESSION_MAX_S()]);
   const row = r.rows[0];
   if (!row || !row.active) return undefined;
+  // In use: slide the expiry forward (at most one write per 15 minutes per session).
+  const next = nextExpiry(new Date(row.created_at), new Date(row.expires_at), new Date());
+  if (next) await db().query("UPDATE app_auth_sessions SET expires_at=$2 WHERE token_hash=$1", [row.token_hash, next]).catch(() => {});
   let ws: string | null = row.workspace_id;
   let m = ws ? await db().query("SELECT role FROM app_memberships WHERE user_id=$1 AND workspace_id=$2", [row.id, ws]) : undefined;
   if (!m?.rows[0]) { ws = await defaultWorkspace(row.id); m = ws ? await db().query("SELECT role FROM app_memberships WHERE user_id=$1 AND workspace_id=$2", [row.id, ws]) : undefined; }

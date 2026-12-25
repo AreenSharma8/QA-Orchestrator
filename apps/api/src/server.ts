@@ -38,12 +38,31 @@ async function startWorkerApp() {
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => { stop(); process.exit(0); });
 }
 
+/** Waits until Postgres answers (every 3 s, a reminder every 30 s); gives up after QA_DB_WAIT_S (default 10 min). */
+export async function waitForDatabase(url: string, o: { maxMs?: number; everyMs?: number; log?: (m: string) => void } = {}): Promise<void> {
+  const { default: pg } = await import("pg");
+  const maxMs = o.maxMs ?? Number(process.env.QA_DB_WAIT_S ?? 600) * 1000, every = o.everyMs ?? 3000, log = o.log ?? ((m: string) => console.warn(m));
+  let at = "the database"; try { const u = new URL(url); at = `${u.hostname}:${u.port || 5432}`; } catch { /* keep */ }
+  const t0 = Date.now(); let said = 0;
+  for (;;) {
+    const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+    try { await c.connect(); await c.end(); if (said) log(`[api] the database at ${at} is reachable; starting`); return; }
+    catch (e) {
+      await c.end().catch(() => {});
+      if (Date.now() - t0 > maxMs) throw new Error(`the database at ${at} did not answer for ${Math.round(maxMs / 1000)} s: ${(e as Error).message}`);
+      if (Date.now() - said > 30_000) { log(`[api] waiting for the database at ${at} (${(e as Error).message.split("\n")[0]}). Is Docker Desktop running? Then: docker compose up -d`); said = Date.now(); }
+      await new Promise((r) => setTimeout(r, every));
+    }
+  }
+}
 export async function serve(port: number): Promise<void> {
   const key = process.env.QA_API_KEY;
   const webApp = !!process.env.DATABASE_URL; // the workspace UI's API needs Postgres
   if ((!key || key.length < 16) && !webApp) throw new Error("Set QA_API_KEY (>=16 chars) for the run API and/or DATABASE_URL for the web app");
   const workspaces = path.resolve(process.env.QA_WORKSPACES ?? "workspaces"); // repos must live under this root
   const outDir = path.resolve(process.env.QA_RUNS_DIR ?? "runs");
+  // A database that is not up yet (Docker Desktop still starting) is waited for, not a crash: the API comes up by itself.
+  if (process.env.DATABASE_URL) await waitForDatabase(process.env.DATABASE_URL);
   const store = await openStore(path.resolve(process.env.QA_DATA_DIR ?? "data"));
   const queue = openQueue<RunRequest>();
   const runIdOf = new Map<string, string>(); // job id -> run id

@@ -2,13 +2,16 @@ import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest,
 import { ensureRunDir } from "@qa/data/evidence.ts";
 import * as A from "./auth.ts";
 import { ssoCallback, ssoEnabled, ssoLabel, ssoStartUrl } from "./oidc.ts";
-import { deleteSecret, listVault, putSecret } from "@qa/data/vault.ts";
+import { deleteSecret, listVault, putSecret, revealForRun } from "@qa/data/vault.ts";
+import { dataIntegrity } from "@qa/runner/db/postgres.ts";
 import * as I from "./intake.ts";
 import * as R from "@qa/data/runstore.ts";
 import * as S from "@qa/data/allowlist.ts";
 import * as M from "@qa/data/schedules.ts";
 import * as G from "@qa/data/grid-settings.ts";
 import { gridTier } from "@qa/runner/grid-run.ts";
+import { approveRun } from "@qa/runner/visual-baseline.ts";
+import { defectEvidence } from "@qa/data/defect-evidence.ts";
 import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
@@ -261,10 +264,50 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   r.get("/registry", auth(), async (req) => (await db().query(`SELECT project, count(*)::int AS total,
       count(*) FILTER (WHERE status IN ('OPEN','REOPENED','INTERMITTENT') AND first_party AND severity <> 'INFO' AND category NOT IN ('content','ai','performance'))::int AS active,
       max(updated_at) AS updated_at FROM app_defect_registry WHERE workspace_id=$1 GROUP BY project ORDER BY max(updated_at) DESC`, [req.user!.workspaceId])).rows);
-  r.get("/registry/:project", auth(), async (req) => { const rows = await REG.projectRegistry(req.user!.workspaceId, req.params.project); return { project: req.params.project, counts: REG.countsOf(rows), defects: rows }; });
+  r.get("/registry/:project", auth(), async (req) => {
+    const rows = await REG.projectRegistry(req.user!.workspaceId, req.params.project);
+    // The latest completed run of this site: what it found (new, still there, back again, resolved) and its module results.
+    const last = (await db().query(`SELECT o.session_id, max(o.observed_at) AS at FROM app_defect_observations o WHERE o.workspace_id=$1 AND o.project=$2 GROUP BY o.session_id ORDER BY at DESC LIMIT 1`,
+      [req.user!.workspaceId, req.params.project.replace(/^www\./, "")])).rows[0] as { session_id: string; at: Date } | undefined;
+    let latestRun: unknown;
+    if (last) {
+      const snap = readJson(path.join(await ensureRunDir(last.session_id).catch(() => ""), "registry.json"), {}) as { counts?: { thisRun?: unknown; active?: number }; modules?: unknown[]; defects?: { bug_no: number; seenThisRun: boolean; change: string }[] };
+      latestRun = { sessionId: last.session_id, at: last.at, thisRun: snap.counts?.thisRun ?? null, modules: snap.modules ?? [], seen: (snap.defects ?? []).filter((d) => d.seenThisRun).map((d) => d.bug_no), changes: Object.fromEntries((snap.defects ?? []).filter((d) => d.change !== "unchanged").map((d) => [d.bug_no, d.change])) };
+    }
+    return { project: req.params.project, counts: REG.countsOf(rows), defects: rows, latestRun };
+  });
+  // One defect's evidence: the latest run that checked it, and the occurrences (page, screenshot, steps to reproduce) of the latest run that saw it.
+  r.get("/registry/:project/:bug/evidence", auth(), async (req, reply) => {
+    const e = await defectEvidence(req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, "")), (sid) => ensureRunDir(sid));
+    return e ?? reply.code(404).send({ error: "no such defect" });
+  });
   r.get("/registry/:project/:bug/observations", auth(), async (req) => (await db().query(`SELECT o.session_id, o.observed_at, o.seen, o.covered, o.confidence, o.status, o.status_reason, o.severity, o.defect_ids, o.pages, o.scan_profile
       FROM app_defect_observations o JOIN app_defect_registry r USING (workspace_id, project, fingerprint) WHERE o.workspace_id=$1 AND o.project=$2 AND r.bug_no=$3 ORDER BY o.observed_at DESC LIMIT 100`,
       [req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, ""))])).rows);
+  // Visual baselines: the run's comparisons (each grid capture against the approved one) and their images. An image is
+  // looked up from the run's own results by index, so no file path ever comes from the request.
+  r.get("/sessions/:id/visual", auth(), async (req) => {
+    const dir = await runDir(req);
+    const vb = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, "visual-baseline.json"), "utf8")) as { maxRatio?: number; results?: { cell: string; route: string; status: string; ratio?: number; diff?: string; baseline?: string }[] }; } catch { return undefined; } })();
+    return { maxRatio: vb?.maxRatio, results: (vb?.results ?? []).map((x, i) => ({ i, cell: x.cell, route: x.route, status: x.status, ratio: x.ratio, hasDiff: !!x.diff, hasBaseline: !!x.baseline && fs.existsSync(x.baseline) })) };
+  });
+  r.get("/sessions/:id/visual/:i/:kind", auth(), async (req, reply) => {
+    const dir = await runDir(req), i = Number(req.params.i), kind = req.params.kind;
+    const vb = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, "visual-baseline.json"), "utf8")) as { results?: { current: string; diff?: string; baseline?: string }[] }; } catch { return undefined; } })();
+    const x = Number.isInteger(i) ? vb?.results?.[i] : undefined;
+    const f = !x ? undefined : kind === "current" ? path.join(dir, x.current) : kind === "diff" && x.diff ? path.join(dir, x.diff) : kind === "baseline" ? x.baseline : undefined;
+    if (!f || !fs.existsSync(f)) return reply.code(404).send({ error: "not found" });
+    reply.header("cache-control", "private, max-age=300");
+    return sendFile(reply, f, "image/png");
+  });
+  // Visual baselines: a person approves a run's grid captures as the site's baselines (all, or chosen "cell|route" keys).
+  r.post("/sessions/:id/visual/approve", auth(), async (req) => {
+    const s = await I.getSession(req.user!, req.params.id), dir = await runDir(req);
+    const only = Array.isArray((req.body as { only?: unknown })?.only) ? ((req.body as { only: unknown[] }).only.filter((x) => typeof x === "string") as string[]).slice(0, 500) : undefined;
+    return { approved: approveRun(dir, new URL(s.target_url).hostname, only) };
+  });
+  // The defect's history: every status change with its reason, run and evidence (app_defect_events).
+  r.get("/registry/:project/:bug/events", auth(), async (req) => REG.defectEvents(req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, ""))));
   r.patch("/registry/:project/:bug", { ...auth(), ...text("status", "reason") }, async (req, reply) => {
     const st = String(req.body?.status ?? "");
     if (!["FALSE_POSITIVE", "WONT_FIX", "AUTO"].includes(st)) return reply.code(400).send({ error: "status must be FALSE_POSITIVE, WONT_FIX or AUTO" });
@@ -288,6 +331,14 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     if (!shot || !f.startsWith(path.resolve(dir) + path.sep) || !f.endsWith(".png") || !fs.existsSync(f)) return reply.code(404).send({ error: "no capture for this cell" });
     reply.header("cache-control", "private, max-age=300");
     return sendFile(reply, f, "image/png");
+  });
+  // A screenshot of the run by its path in the run folder (evidence of a defect: shots/, explore/evidence/, grid/...).
+  r.get("/sessions/:id/evidence", auth(), async (req, reply) => {
+    const dir = path.resolve(await runDir(req)), rel = String((req.query as { p?: string })?.p ?? "");
+    const f = path.resolve(dir, rel);
+    if (!rel || !f.startsWith(dir + path.sep) || !/\.(png|jpe?g)$/i.test(f) || !fs.existsSync(f)) return reply.code(404).send({ error: "no such image" });
+    reply.header("x-content-type-options", "nosniff").header("cache-control", "private, max-age=300");
+    return sendFile(reply, f, /\.png$/i.test(f) ? "image/png" : "image/jpeg");
   });
   r.get("/sessions/:id/files/:name", auth(), async (req, reply) => {
     const name = req.params.name;
@@ -371,6 +422,27 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     M.updateSchedule(req.user!, req.params.id, { enabled: req.body?.enabled as boolean | undefined, everyMinutes: req.body?.everyMinutes === undefined ? undefined : Number(req.body.everyMinutes) }));
   r.delete("/schedules/:id", auth(), async (req) => { await M.deleteSchedule(req.user!, req.params.id); return { ok: true }; });
   r.get("/alerts", auth(), async (req) => M.listAlerts(req.user!.workspaceId, (["open", "resolved"] as const).find((x) => x === (req.query as { state?: string }).state)));
+  // The workspace's read-only database connection (Settings → Database): stored in the vault, never shown again,
+  // never offered to the AI agent; "check" runs the read-only integrity checks once, so an admin sees it works.
+  r.get("/settings/data", auth(), async (req) => { const v = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET); return { connected: !!v, hint: v?.hint, id: v?.id, env: !!process.env.QA_DATA_DATABASE_URL }; });
+  r.post("/settings/data", { ...auth("admin"), ...text("url") }, async (req) => {
+    const url = str(req.body?.url, 2000);
+    let u: URL; try { u = new URL(url); } catch { throw Object.assign(new Error("a postgres:// connection URL is needed"), { status: 400 }); }
+    if (!/^postgres(ql)?:$/.test(u.protocol)) throw Object.assign(new Error("only PostgreSQL is supported: postgres://user:password@host:5432/database"), { status: 400 });
+    const old = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET);
+    if (old) await deleteSecret(req.user!, old.id);
+    const v = await putSecret(req.user!, I.DATA_SECRET, "token", url);
+    await audit(req.user!.workspaceId, req.user!.id, "settings.data", { host: u.hostname, database: u.pathname.slice(1) });
+    return { connected: true, hint: v.hint, id: v.id };
+  });
+  r.delete("/settings/data", auth("admin"), async (req) => { const v = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET); if (v) await deleteSecret(req.user!, v.id); return { connected: false }; });
+  r.post("/settings/data/check", auth("admin"), async (req) => {
+    const v = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET);
+    const url = v ? (await revealForRun(req.user!.workspaceId, [v.id]))[I.DATA_SECRET] : process.env.QA_DATA_DATABASE_URL;
+    const r0 = await dataIntegrity(url, { timeoutMs: 15_000 });
+    const clean = (t: string) => (url ? t.split(url).join("[connection]") : t);
+    return { ran: r0.ran, note: clean(r0.note), database: r0.database, schemas: r0.schemas, tables: r0.tables, findings: r0.findings.length };
+  });
   r.get("/settings/alerts", auth(), async (req) => M.getAlertSettings(req.user!.workspaceId));
   r.post("/settings/alerts", { ...auth("admin"), ...body({ webhook: { type: ["string", "null"], maxLength: 2000 } }) }, async (req) => {
     await M.setAlertSettings(req.user!, req.body?.webhook ? str(req.body.webhook, 2000) : null); return M.getAlertSettings(req.user!.workspaceId);
