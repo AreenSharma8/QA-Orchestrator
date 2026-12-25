@@ -71,7 +71,7 @@ export function loadSiteProfile(host: string, dir = SITE_DIR): SiteProfile | und
   return { site: String(raw.site ?? host), requireSignIn: req, journey, exploreRest: raw.explore_rest !== false, file, ...(raw.survey === false ? { survey: false } : {}) };
 }
 
-export interface JourneyResult { step: string; name: string; result: "pass" | "fail" | "skipped"; details: string[]; url?: string; screenshot?: string }
+export interface JourneyResult { step: string; name: string; result: "pass" | "fail" | "skipped"; details: string[]; url?: string; screenshot?: string; /** The assertions that decided it (explore/assertions.ts). */ assertions?: { id: string; expected: string; actual: string; passed: boolean }[] }
 export interface JourneyContext {
   page: Page; origin: string; data?: TestData; evidenceDir?: string; say: (l: string) => void; deadline: number;
   /** Orders this run may place: "off", Cash on Delivery, or a gateway in test mode (proved by the site's own scripts). */

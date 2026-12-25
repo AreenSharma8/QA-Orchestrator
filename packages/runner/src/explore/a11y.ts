@@ -23,7 +23,8 @@ export async function runAxe(page: Page, o: { rules?: string[] } = {}): Promise<
     // pages (pop-ups), which broke the check on some pages ("Target page, context or browser has been closed").
     const b = new AxeBuilder({ page }).setLegacyMode(true).options(o.rules?.length
       ? { runOnly: { type: "rule", values: o.rules } }
-      : { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }, resultTypes: ["violations"] });
+      // WCAG 2.2 AA rules (e.g. target-size) are an option (QA_AXE_WCAG22=1): they add findings older runs did not have.
+      : { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", ...(process.env.QA_AXE_WCAG22 === "1" ? ["wcag22aa"] : [])] }, resultTypes: ["violations"] });
     const res = await b.analyze();
     return {
       violations: res.violations.map((v) => ({ rule: v.id, impact: (v.impact ?? "minor") as Impact, help: v.help, helpUrl: v.helpUrl, wcag: v.tags.filter((t) => /^wcag\d/.test(t)),

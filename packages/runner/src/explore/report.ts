@@ -1,3 +1,4 @@
+import { casesRun, uniqueFailures } from "@qa/core/coverage.ts";
 import { coverage, toMermaid, type Edge, type ElementRecord, type ExploreGraph } from "./graph.ts";
 import type { AssertionResult } from "./playbook.ts";
 
@@ -36,10 +37,10 @@ export interface Report {
  * coverage is never shown as test success. Rates are fractions (0–1).
  */
 export interface Ledger {
-  pages: { discovered: number; inspected: number; light: number; reused: number; notReached: number; failedToOpen: number };
+  pages: { discovered: number; inspected: number; /** opened and checked in this run (not reused) */ inspectedNow: number; light: number; reused: number; notReached: number; failedToOpen: number };
   elements: { discovered: number; interactive: number; actedOn: number };
   components: { shared: number; onPages: number };
-  tests: { planned: number; executed: number; passed: number; failed: number; skipped: number; blocked: number; deferred: number; escalated: number; reusedPass: number };
+  tests: { planned: number; executed: number; passed: number; failed: number; /** distinct problems among the failures (core/coverage.ts uniqueFailures) */ problems: number; /** distinct test cases run (executed counts page checks) */ casesRun: number; skipped: number; blocked: number; deferred: number; escalated: number; reusedPass: number };
   accessibility: { pagesChecked: number; violations: Record<"critical" | "serious" | "moderate" | "minor", number> };
   findings: { total: number; confirmed: number; suspected: number; not_reproduced: number; unverified: number };
   regression: { written: number; discarded: number };
@@ -58,10 +59,10 @@ export function ledgerOf(g: ExploreGraph): Ledger {
   const checked = pages.filter((p) => p.a11y && !p.a11y.error).length, inspected = pages.filter((p) => !p.sentTo && p.status !== undefined).length;
   const r = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 1000 : 0);
   return {
-    pages: { discovered: pages.length + notReached, inspected: pages.filter((p) => !p.light).length, light: pages.filter((p) => p.light).length, reused: pages.filter((p) => p.reused).length, notReached, failedToOpen: (m?.gaps ?? []).filter((x) => /could not be opened/.test(x)).length },
+    pages: { discovered: pages.length + notReached, inspected: pages.filter((p) => !p.light).length, inspectedNow: pages.filter((p) => !p.light && !p.reused).length, light: pages.filter((p) => p.light).length, reused: pages.filter((p) => p.reused).length, notReached, failedToOpen: (m?.gaps ?? []).filter((x) => /could not be opened/.test(x)).length },
     elements: { discovered: els.length, interactive: els.filter((e) => /button|link|textbox|checkbox|radio|combobox|menuitem|tab|switch|searchbox|slider/.test(e.role)).length, actedOn: els.filter((e) => e.status === "acted" || e.status === "covered").length },
     components: { shared: (m?.components ?? []).filter((c) => c.pages.length > 1).length, onPages: (m?.components ?? []).reduce((n, c) => n + c.pages.length, 0) },
-    tests: { planned: cases.length, executed, passed, failed, skipped: res.filter((x) => x.result === "skipped").length, blocked: dec("BLOCK") + (g.survey?.blocked?.length ?? 0), deferred: dec("DEFER"), escalated: dec("ESCALATE"), reusedPass: dec("SKIP") },
+    tests: { planned: cases.length, executed, passed, failed, problems: uniqueFailures(res).problems, casesRun: casesRun(res).cases, skipped: res.filter((x) => x.result === "skipped").length, blocked: dec("BLOCK") + (g.survey?.blocked?.length ?? 0), deferred: dec("DEFER"), escalated: dec("ESCALATE"), reusedPass: dec("SKIP") },
     accessibility: { pagesChecked: checked, violations: imp },
     findings: { total: fl.length, confirmed: lab("confirmed"), suspected: lab("suspected"), not_reproduced: lab("not_reproduced"), unverified: lab("unverified") },
     regression: { written: (g.regression ?? []).filter((x) => x.kept).length, discarded: (g.regression ?? []).filter((x) => !x.kept).length },

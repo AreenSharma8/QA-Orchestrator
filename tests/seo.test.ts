@@ -220,3 +220,14 @@ test("security findings join the registry: headers confirmed, traffic and ZAP ne
   assert.equal(coveredBy({ category: "security", check: "zap:x_frame_options", element: "", route: "*", pages: ["/"] }, cov), false, "ZAP did not run: its alerts are not resolved");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("SEO, expanded: Open Graph is a suggestion; redirect chains and loops; duplicate content by text", () => {
+  const head = parseHead(`<html><head><title>Mugs and cups</title><meta property="og:title" content="Mugs"></head><body><p>${"Handmade mugs. ".repeat(20)}</p></body></html>`);
+  assert.equal(head.ogTitle, true); assert.equal(head.ogImage, false); assert.ok(head.contentHash);
+  const page = (path: string, x: object = {}) => ({ path, status: 200, title: `Title of ${path}`, description: `About ${path}`, canonical: [`https://shop.test${path}`], viewport: true, noindex: false, noindexHeader: false, h1: 1, hreflang: [], jsonLd: [], badLinks: [], clientRendered: false, ogTitle: true, ogImage: true, ...x });
+  const r: SeoResult = { origin: "https://shop.test", robots: { status: 404, disallowAll: false, sitemaps: [], invalid: [] }, sitemap: { url: "https://shop.test/sitemap.xml", status: 200, urls: 1, valid: true, broken: [], checked: 0 }, rendered: 0, ms: 1, checks: [],
+    pages: [page("/a", { contentHash: "h1" }), page("/b", { contentHash: "h1" }), page("/c", { redirects: ["/c2", "/c3"] }), page("/d", { redirects: ["/e", "/d"], redirectLoop: true }), page("/f", { ogImage: false })] };
+  const f = seoFindings(r).map((x) => `${x.check} ${x.path}`).sort();
+  assert.deepEqual(f, ["duplicate_content /a", "duplicate_content /b", "og_missing /f", "redirect_chain /c", "redirect_loop /d"]);
+  assert.equal(SEO_RULES.og_missing.severity, "INFO", "a suggestion, never a defect");
+});

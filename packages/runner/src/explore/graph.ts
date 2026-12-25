@@ -27,6 +27,10 @@ export interface ElementRecord {
   intent?: string; confidence?: number; intentSource?: "rule" | "model" | "none" | "verified" | "human"; intentReason?: string;
   /** The key used to decide whether this control was already tried somewhere (site-wide controls share one). */
   key: string;
+  /** Its edge in the session's coverage graph (core/coverage-graph.ts): links by destination route, header/footer by name. */
+  ckey?: string; global?: boolean;
+  /** How often it was used here, the state it led to, and whether the last use failed (the action or a check after it). */
+  visits?: number; leadsTo?: string; result?: "ok" | "failed";
 }
 
 export interface StateNode {
@@ -42,6 +46,8 @@ export interface StateNode {
   visits: number;
   /** The fingerprint of what shows without scrolling: reopening the page is recognised from it, without scrolling again. */
   eager?: string;
+  /** Audits done for this state, once each (axe-core, Lighthouse, responsive): what ran, or "page" when its page was audited. */
+  audits?: Partial<Record<"axe" | "lighthouse" | "responsive", string>>;
 }
 
 export interface Outcome {
@@ -113,8 +119,12 @@ export interface ExploreGraph {
   regression?: import("./regress.ts").RegressionResult[];
   /** Lighthouse audits (page speed, SEO, best practices) of a few key pages. */
   perf?: import("./perf.ts").PerfPage[];
+  /** With lighthouse.defer: the pages to audit and the signed-in state to audit them with (the caller runs Lighthouse later). */
+  perfPlan?: { urls: string[]; storageState?: unknown };
   /** Signing in before exploring: how (a new account made by the run, or a test account), as whom, and whether it worked. */
   signIn?: { mode: "signup" | "account"; email: string; ok: boolean; note: string; steps: string[] };
+  /** The session's State & Navigation Coverage Graph (core/coverage-graph.ts): states, controls, who tested what. */
+  coverageGraph?: ReturnType<import("@qa/core/coverage-graph.ts").SiteCoverageGraph["toJSON"]>;
   /** Step 6: when this run replayed an earlier one, step by step what matched. */
   replay?: { of: string; steps: { recorded: number; step?: number; result: "same" | "other-state" | "other-checks" | "diverged"; note?: string }[] };
 }
@@ -211,6 +221,7 @@ export function toMarkdown(g: ExploreGraph): string {
     `**Coverage:** ${c.percent}% (${c.acted} of ${c.controls - c.blocked} controls acted on; ${c.blocked} blocked by guardrails, ${c.needsData} waiting for form data, ${c.skipped} skipped, ${c.untried} not reached).`, "",
     ...(g.labels ? [`**Labels:** ${g.labels.human ? `${g.labels.human} set by a person, ` : ""}${g.labels.verified ? `${g.labels.verified} verified on earlier runs, ` : ""}${g.labels.rule} by rule, ${g.labels.model} by the model, ${g.labels.unknown} unknown${g.labels.modelConfigured ? ` (${g.labels.calls} model call(s), ${g.labels.failedCalls} failed)` : " (no model configured)"}.`, ""] : []),
     ...(g.playbooks ? [`**Playbooks:** ${g.playbooks.names.join(", ") || "none"} (${{ set: "chosen for this run", model: "suggested by the model", detected: "detected from what was found", none: "none matched" }[g.playbooks.source]}${g.playbooks.reason ? `: ${esc(g.playbooks.reason)}` : ""}).${g.data ? ` Form data: seed ${g.data.seed}, locale ${g.data.locale}.` : ""}`, ""] : []),
+    ...(g.coverageGraph ? [(() => { const c = g.coverageGraph.stats; return `**UI coverage (State & Navigation graph):** ${c.percent}% of ${c.elementsFound - c.ignored} distinct control(s) tested (${c.elementsTested}; ${c.failed} failed, ${c.unvisited} untested, ${c.ignored} not to be used) across ${c.uniqueStates} UI state(s) on ${c.routes} route(s); ${c.statesComplete} state(s) fully explored; ${c.globalTestedOnce} site-wide control(s) tested once for every page; by engine: ${Object.entries(c.byEngine).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}.`; })(), ""] : []),
     ...findingsMd(g),
     "```mermaid", toMermaid(g), "```", "", "## States", "",
   ];

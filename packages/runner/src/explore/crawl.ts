@@ -1,3 +1,4 @@
+import { exploreStepMs } from "@qa/core/scan-profile.ts";
 import type { Page } from "playwright";
 import { COD, decide, PLACE_ORDER } from "@qa/core/policy.ts";
 import type { AiCall } from "@qa/ai/client.ts";
@@ -15,6 +16,8 @@ import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, State
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
 import { checkLoginGate, loadSiteProfile, runJourney, SITE_DIR, type JourneyResult, type SiteProfile } from "./journey.ts";
 import { caseRunner, checkSignUp, loadCases, startTrace, walkthrough, type PreviousPage, type WalkResult } from "./survey.ts";
+import { controlKey, normalizeRoute, SiteCoverageGraph } from "@qa/core/coverage-graph.ts";
+import { runAxe } from "./a11y.ts";
 import { Manager, type ManagerStats } from "./manager.ts";
 import { verifyFinding, type VerificationLabel } from "./verify.ts";
 import { writeRegressionTests, type RegressionResult } from "./regress.ts";
@@ -50,7 +53,14 @@ import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, load
  * else detected from what was found.
  */
 export interface ExploreOptions {
-  maxSteps?: number; maxDepth?: number; maxMinutes?: number;
+  /**
+   * The session's coverage graph, shared with the other engines of the run (the AI agent reads it): a control one
+   * engine tested is not tested again. The explorer makes its own when none is given.
+   */
+  coverage?: SiteCoverageGraph;
+  /** Run axe-core once on each new state opened inside a page (a drawer, modal or tab the walk-through never saw). */
+  auditNewStates?: boolean;
+  maxSteps?: number; maxDepth?: number; maxMinutes?: number; /** time limit of one step (core/scan-profile.ts exploreStepMs) */ stepMs?: number;
   /** Whether a URL belongs to the site under test. Default: same host or a subdomain of the start URL's host. */
   onSite?: (url: string) => boolean;
   isStopped?: () => boolean;
@@ -100,7 +110,7 @@ export interface ExploreOptions {
    */
   openContext?: (o: { storageState?: unknown }) => Promise<{ page: Page; close: () => Promise<void> }>;
   /** Lighthouse audits of a few key pages before logging out (pages: how many; deadline: when to stop). */
-  lighthouse?: { pages: number; deadline?: number };
+  lighthouse?: { pages: number; deadline?: number; /** pick the pages and keep the signed-in state, but leave the audits to the caller (its Performance phase) */ defer?: boolean };
   /** Worker lanes (concurrent browsers), default 4 when openContext is given. */
   workers?: number;
   /** Pages recorded by earlier runs on this site (the knowledge store): unchanged ones are reused, not inspected again. */
@@ -161,6 +171,9 @@ const keyOf = (e: Interactable, url: string) => (e.href || (e.region && CHROME.h
 
 export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptions = {}): Promise<ExploreGraph> {
   const t0 = Date.now();
+  // The session's coverage graph (shared with the run's other engines when given) and the new-state audits done.
+  const cov = o.coverage ?? new SiteCoverageGraph(), siteHost = new URL(startUrl).hostname;
+  let axeStates = 0;
   const budget: Budget = { maxSteps: o.maxSteps ?? 200, maxDepth: o.maxDepth ?? 6, maxMs: (o.maxMinutes ?? 15) * 60_000 };
   const host = new URL(startUrl).hostname.replace(/^www\./, "");
   const onSite = o.onSite ?? ((u: string) => { try { const h = new URL(u).hostname.replace(/^www\./, ""); return h === host || h.endsWith(`.${host}`); } catch { return false; } });
@@ -183,11 +196,13 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   page.on("download", (d) => { ev.download = d.suggestedFilename(); d.cancel().catch(() => {}); });
   // New windows are noted and closed, except while a payment gateway needs its own (its test bank page).
   let keepPopups = false;
-  page.context().on("page", (p) => {
+  const onPopup = (p: Page) => {
     if (p === page || keepPopups) return;
     const done = () => { ev.tab = p.url(); void p.close().catch(() => {}); };
     if (p.url() !== "about:blank") done(); else p.waitForLoadState("domcontentloaded", { timeout: 5000 }).then(done, done);
-  });
+  };
+  // Detached when the exploration ends: later steps of the run open their own tabs in this context.
+  page.context().on("page", onPopup);
   const resetEv = () => { ev.http = []; ev.console = []; ev.dialog = ev.tab = ev.download = undefined; };
 
   const settle = async () => { await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {}); await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {}); await page.mouse.move(0, 0).catch(() => {}); await page.waitForTimeout(200); };
@@ -254,6 +269,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const labelsLater = new Map<string, { e: Enumeration; fp: Fingerprint }>();
   const register = async (e: Enumeration, fp: Fingerprint, depth: number, parent?: StateNode["parent"], eager?: string, deferLabels = false): Promise<{ node: StateNode; isNew: boolean }> => {
     let known = states.get(fp.id);
+    if (known) cov.registerState(known.id, known.normUrl, []);
     // One more variant of a page that already has enough (a filter ticked, a slide moved): treated as that page.
     if (!known) { const same = [...states.values()].filter((s) => s.normUrl === fp.url); if (same.length >= (o.maxVariantsPerPage ?? 3)) { known = same[0]; say(`state ${fp.id}: another variant of ${new URL(e.url).pathname}, explored as ${known.id} (limit ${o.maxVariantsPerPage ?? 3} per page)`); } }
     if (known) {
@@ -282,6 +298,21 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     elements.sort((a, b) => rank(a) - rank(b));
     const node: StateNode = { id: fp.id, url: e.url, normUrl: fp.url, title: e.title, depth, parent, elements, firstSeenStep: step, visits: 1, ...(eager ? { eager } : {}) };
     states.set(fp.id, node);
+    // The coverage graph: each control an edge, already VISITED when another engine (or another state) tested it.
+    for (const r of elements) { const k = controlKey({ role: r.role, name: r.name, href: r.href, region: r.region }, e.url, siteHost); r.ckey = k.key; r.global = k.global; }
+    cov.registerState(fp.id, fp.url, elements.map((r) => ({ key: r.ckey!, label: `${r.role}: ${r.name}`.slice(0, 80), global: !!r.global, ...(r.status === "blocked" ? { ignore: r.reason ?? "blocked" } : {}) })));
+    // Audits once per state: a state opened inside a page (a drawer, modal or tab) gets its own axe-core pass.
+    if (o.auditNewStates && parent && axeStates < 10 && fp.url === states.get(parent.state)?.normUrl && cov.claimAudit(fp.id, "axe", "state")) {
+      axeStates++; node.audits = { ...node.audits, axe: "state" };
+      const a = await runAxe(page).catch(() => undefined);
+      const opener = states.get(parent.state)?.elements.find((x) => x.id === parent.element)?.name ?? parent.element;
+      for (const v of a?.violations ?? []) {
+        if (findings.some((f) => f.playbook === "a11y" && f.check === v.rule)) continue; // the rule is already reported for the site
+        findings.push({ kind: "fail", playbook: "a11y", check: v.rule, description: v.help, expected: `no violation of ${v.rule}`, state: fp.id, elementName: v.nodes[0]?.target ?? opener,
+          actual: `${v.nodes.length} element(s) break ${v.rule} (${v.impact}) in the state opened by "${opener.slice(0, 40)}" on ${new URL(e.url).pathname}`, url: e.url, oracle: "objective",
+          verifyNote: "found in a state opened inside the page (a drawer, modal or tab): re-checking needs the steps that open it" });
+      }
+    }
     say(`state ${fp.id} ${e.url} (${elements.length} element(s), depth ${depth})`);
     return { node, isNew: true };
   };
@@ -311,7 +342,11 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
 
   const pick = (): { node: StateNode; rec: ElementRecord } | undefined => {
-    const fresh = (n: StateNode) => { for (const r of n.elements) { if (r.status !== "untried") continue; if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; continue; } return r; } return undefined; };
+    const fresh = (n: StateNode) => { for (const r of n.elements) { if (r.status !== "untried") continue; if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; continue; }
+      // Tested already in the coverage graph: the same destination (a link) or the same site-wide control, by any engine.
+      // (Another engine only: the explorer's own finer identities, above, decide among its own actions.)
+      const cs = r.ckey ? cov.statusOf(r.ckey) : "UNVISITED"; if ((cs === "VISITED" || cs === "FAILED") && cov.testedBy(r.ckey!) !== "explorer") { r.status = "covered"; r.reason = `${r.ckey!.startsWith("link:") ? "the same destination" : "the same control"} was tested by the ${cov.testedBy(r.ckey!)}`; continue; }
+      return r; } return undefined; };
     const cur = states.get(here); const r0 = cur && fresh(cur); if (cur && r0) return { node: cur, rec: r0 };
     for (const n of [...states.values()].sort((a, b) => a.depth - b.depth || a.firstSeenStep - b.firstSeenStep)) { const r = fresh(n); if (r) return { node: n, rec: r }; }
     return undefined;
@@ -511,6 +546,8 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       for (const a of failed) findings.push({ kind: "fail", playbook: a.playbook, check: a.id, description: a.description, step, state: node.id, element: rec.id, elementName: rec.name, expected: a.expected, actual: a.actual, url: page.url(), screenshot: shot });
       say(`step ${step}: ${failed.length} check(s) failed: ${failed.map((a) => `${a.playbook}/${a.id}`).join(", ")}`);
     }
+    rec.visits = (rec.visits ?? 0) + 1; rec.leadsTo = to; rec.result = ok && !failed.length ? "ok" : "failed";
+    if (rec.ckey) cov.markTested(rec.ckey, { by: "explorer", failed: rec.result === "failed", leadsTo: to, stateHash: node.id });
     const edge: Edge = { step, from: node.id, to, element: rec.id, elementName: rec.name, role: rec.role, action, intent: rec.intent, status: ok ? "ok" : "failed", error, outcome, ...(fills?.length ? { fills } : {}), ...(payment ? { payment } : {}), assertions };
     edges.push(edge); progress();
     say(`step ${step}: ${action} "${rec.name.slice(0, 40)}" (${rec.id}${rec.intent ? `, ${rec.intent}` : ""}) in ${node.id} -> ${to}${isNew ? " (new)" : to === node.id ? " (same state)" : ""}${error ? ` [${error}]` : ""}`);
@@ -642,6 +679,17 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     so.siteMap = walk.map; so.cases = walk.cases; so.results = walk.results; so.blocked = walk.blocked; so.pagesToSave = walk.pagesToSave;
     so.agents = { ...mgr.stats(), laneCount: lanes, ms: Date.now() - tw };
     findings.push(...walk.findings);
+    // The walk-through's link, card and social-link cases tested those destinations: the explorer does not click them again.
+    for (const c of walk.cases) {
+      if (!["link_works", "card_opens", "social_link"].includes(c.type) || !c.target?.href) continue;
+      const r = walk.results.find((x) => x.name.startsWith(`${c.id} `)); if (!r || r.result === "skipped") continue;
+      cov.markTested(controlKey({ name: c.title, href: c.target.href }, new URL(c.page, origin).toString(), siteHost).key, { by: "walk-through", failed: r.result === "fail" });
+    }
+    // Every page the walk-through opened is a tested destination: the explorer does not click links just to reach it
+    // again; it acts on what changes a page (buttons, forms, menus) and is done once those are done.
+    for (const p of walk.map.pages) cov.markTested(controlKey({ name: p.path, href: new URL(p.path, origin).toString() }, origin, siteHost).key, { by: "walk-through", failed: (p.status ?? 200) >= 400 });
+    // Pages the walk-through audited with axe-core: their states count as audited (never audited twice in a run).
+    for (const p of walk.map.pages) if (p.a11y && !p.a11y.error) cov.auditRoute(normalizeRoute(new URL(p.path, origin).toString()), "axe", "page");
     say(`walk-through done in ${Math.round((Date.now() - tw) / 1000)} s: ${walk.map.pages.length} page(s), ${walk.cases.length} test case(s), ${walk.results.filter((x) => x.result === "pass").length} pass, ${walk.results.filter((x) => x.result === "fail").length} fail${walk.blocked.length ? `, ${walk.blocked.length} plan item(s) blocked` : ""}`);
     here = "";
     if (signIn?.ok) await reanchor();
@@ -663,6 +711,19 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const exploreRest = !site || site.exploreRest;
 
   let stoppedBecause: ExploreGraph["stoppedBecause"] = "done";
+  // Every step has a time limit: a page or control that never settles is recorded as timed out, the page is reset to
+  // the start, and the explorer goes on (the time budget and a cancel are checked between steps, so neither waits).
+  const stepMs = o.stepMs ?? exploreStepMs(), TIMED_OUT = Symbol("timed out");
+  const stepWithin = async <T,>(fn: () => Promise<T>, what: string): Promise<T | typeof TIMED_OUT> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const r = await Promise.race([fn().catch((e: Error) => { throw e; }), new Promise<typeof TIMED_OUT>((res) => { timer = setTimeout(() => res(TIMED_OUT), stepMs); })]).finally(() => clearTimeout(timer));
+    if (r === TIMED_OUT) {
+      say(`step timed out after ${Math.round(stepMs / 1000)} s on ${what}: the page is reset to the start and the explorer goes on`);
+      await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
+      here = ""; // unknown now: the next step reaches its state from the start page
+    }
+    return r;
+  };
   const replaySteps: NonNullable<ExploreGraph["replay"]>["steps"] = [];
   const recorded = o.replay ? [...o.replay.edges] : undefined;
   for (;;) {
@@ -683,7 +744,9 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if (e.action === "order") { const p = await orderPlan(node); if ("refused" in p) { replaySteps.push({ recorded: e.step, result: "diverged", note: p.refused }); continue; } next.plan = p; }
     } else {
       const n = pick(); if (!n) break;
-      if (!(await reach(n.node.id))) {
+      const reached = await stepWithin(() => reach(n.node.id), `reaching ${n.node.id}`);
+      if (reached === TIMED_OUT) { for (const r of n.node.elements) if (r.status === "untried") { r.status = "skipped"; r.reason = `reaching this state took longer than ${Math.round(stepMs / 1000)} s`; } continue; }
+      if (!reached) {
         for (const r of n.node.elements) if (r.status === "untried") { r.status = "skipped"; r.reason = "this state could not be reached again"; }
         say(`state ${n.node.id} could not be reached again; its remaining elements are skipped`);
         continue;
@@ -691,7 +754,9 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       next = n;
       if (n.rec.order) { const p = await orderPlan(n.node); if ("refused" in p) { n.rec.status = "blocked"; n.rec.reason = `order not placed: ${p.refused}`; say(`order not placed on "${n.rec.name}": ${p.refused}`); continue; } next.plan = p; }
     }
-    const edge = await actOn(next.node, next.rec, { plan: next.plan, logout: next.logout });
+    const acted = await stepWithin(() => actOn(next!.node, next!.rec, { plan: next!.plan, logout: next!.logout }), `"${next.rec.name}"`);
+    if (acted === TIMED_OUT) { next.rec.status = "skipped"; next.rec.reason = `timed out: the action did not finish within ${Math.round(stepMs / 1000)} s (timed out; the page was reset)`; continue; }
+    const edge = acted;
     if (recorded && edge) {
       const was = o.replay!.edges.find((x) => x.element === edge.element && x.from === edge.from && !replaySteps.some((r) => r.recorded === x.step))!;
       const failsWas = (was.assertions ?? []).filter((a) => !a.pass).map((a) => `${a.playbook}/${a.id}`).sort().join(","), failsNow = (edge.assertions ?? []).filter((a) => !a.pass).map((a) => `${a.playbook}/${a.id}`).sort().join(",");
@@ -754,12 +819,17 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   }
 
   // ---- Lighthouse: page speed, SEO and best practices of a few key pages, signed in, before logging out ----
-  let perf: PerfPage[] | undefined;
-  if (o.lighthouse && !recorded && o.evidenceDir) {
+  let perf: PerfPage[] | undefined, perfPlan: { urls: string[]; storageState?: Awaited<ReturnType<typeof stateNow>> } | undefined;
+  const perfUrls = () => {
     const origin = new URL(startUrl).origin, seen = new Set<string>(), urls: string[] = [];
     for (const p of [new URL(startUrl).pathname, ...(surveyOut?.siteMap?.pages ?? []).filter((x) => !x.light && (x.status ?? 200) < 400).map((x) => x.path)]) {
-      if (urls.length >= o.lighthouse.pages || seen.has(p) || /\/(login|signin|sign-in|logout)\b/i.test(p)) continue; seen.add(p); urls.push(new URL(p, origin).toString());
+      if (urls.length >= (o.lighthouse?.pages ?? 0) || seen.has(p) || /\/(login|signin|sign-in|logout)\b/i.test(p)) continue; seen.add(p); urls.push(new URL(p, origin).toString());
     }
+    return urls;
+  };
+  if (o.lighthouse?.defer && !recorded && o.evidenceDir) perfPlan = { urls: perfUrls(), storageState: signIn?.ok ? await stateNow() : undefined };
+  if (o.lighthouse && !o.lighthouse.defer && !recorded && o.evidenceDir) {
+    const urls = perfUrls();
     const tl = Date.now();
     perf = await lighthouseAudit(urls, { outDir: o.evidenceDir, storageState: signIn?.ok ? await stateNow() : undefined, deadline: o.lighthouse.deadline, say: (m) => say(m) });
     for (const { page: p, problems } of perfFindings(perf)) findings.push({ kind: "fail", playbook: "perf", check: "lighthouse", description: `Lighthouse (desktop) on ${p.path}: ${problems.join("; ")}`, expected: "performance, SEO and best practices at least 50; LCP under 4 s, CLS under 0.25, TBT under 600 ms",
@@ -806,6 +876,14 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   for (const s of states.values()) for (const r of s.elements) if (r.status === "untried" || (r.status === "skipped" && r.reason?.startsWith("deeper than") && acted.has(r.key))) {
     if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; } else { r.status = "skipped"; r.reason = `the ${stoppedBecause === "steps" ? "step" : stoppedBecause === "time" ? "time" : "run"} budget ran out`; }
   }
+  // The coverage graph's final word: everything the explorer acted on is VISITED there, what a guardrail refused IGNORED;
+  // the states carry the audits their pages had (Lighthouse pages).
+  for (const s of states.values()) for (const r of s.elements) if (r.ckey) {
+    if (r.status === "acted" && cov.statusOf(r.ckey) === "UNVISITED") cov.markTested(r.ckey, { by: "explorer", stateHash: s.id });
+    else if (r.status === "blocked") cov.markIgnored(r.ckey, r.reason ?? "blocked by a guardrail");
+  }
+  for (const p of perf ?? []) if (!p.error) cov.auditRoute(normalizeRoute(new URL(p.path, startUrl).toString()), "lighthouse", "page");
+  for (const s of states.values()) { const n = cov.nodes.get(s.id); if (n && Object.keys(n.audits).length) s.audits = { ...n.audits }; }
   const labelled = [...states.values()].flatMap((s) => s.elements);
   const labels = classifier ? { rule: labelled.filter((x) => x.intentSource === "rule").length, model: labelled.filter((x) => x.intentSource === "model").length, unknown: labelled.filter((x) => x.intentSource === "none").length,
     verified: labelled.filter((x) => x.intentSource === "verified").length, human: labelled.filter((x) => x.intentSource === "human").length, stale: classifier.reuse.stale,
@@ -824,9 +902,10 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   if (o.checks?.functional !== false) for (const c of caps.filter((x) => x.status === "absent" && sure.has(x.playbook))) findings.push({ kind: "absent", playbook: c.playbook, check: c.id, description: c.description, statesSearched: c.statesSearched.length, expected: c.description, actual: `not found on any of the ${c.statesSearched.length} state(s) reached`, ...(startShot ? { screenshot: startShot } : {}),
     oracle: "subjective", verification: { label: "suspected", note: "expected content for this kind of site: a judgment, not a measured fact", at: new Date().toISOString(), ms: 0 } });
   if (verification) verification.suspected += findings.filter((f) => f.kind === "absent").length;
+  page.context().off("page", onPopup);
   return { start: start.id, startUrl, states: reached, edges, stoppedBecause, budget, steps: step, ms: Date.now() - t0, log, labels,
     playbooks: { names, source, ...(suggestion && !chosen ? { reason: suggestion.reason } : {}), checksFrom: checkPlaybooks.map((p) => p.name) }, capabilities: caps, findings, ...(data ? { data: { seed: data.seed, locale: data.locale } } : {}),
     ai: { ...aiCost([...aiLog, ...(classifier?.aiLog ?? [])]), ...(o.maxAiUsd !== undefined ? { budgetUsd: o.maxAiUsd, budgetSpent } : {}) },
     ...(logout ? { logout } : {}), ...(signIn ? { signIn } : {}), ...(site ? { site: { file: path.basename(site.file), loginGate, journey } } : {}), ...(surveyOut ? { survey: surveyOut } : {}), ...(o.replay ? { replay: { of: o.replay.startUrl, steps: replaySteps } } : {}),
-    ...(verification ? { verification } : {}), ...(regression.length ? { regression } : {}), ...(perf ? { perf } : {}) };
+    ...(verification ? { verification } : {}), ...(regression.length ? { regression } : {}), ...(perf ? { perf } : {}), ...(perfPlan ? { perfPlan } : {}), coverageGraph: cov.toJSON() };
 }

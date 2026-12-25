@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { pathPattern } from "@qa/core/catalog/inventory.ts";
+import { normalizeRoute } from "@qa/core/coverage-graph.ts";
 import type { Enumeration, Interactable } from "./enumerate.ts";
 
 /**
@@ -7,19 +8,14 @@ import type { Enumeration, Interactable } from "./enumerate.ts";
  * the same fingerprint are the same node of the state graph.
  *
  * - URL: origin + path pattern (ids, numbers, uuids and long hashes collapse to `:id`) + the query's KEYS (values
- *   dropped, so ?q=shirt and ?q=shoe are one state); the #fragment is ignored.
+ *   dropped, so ?q=shirt and ?q=shoe are one state; tracking keys such as utm_source are dropped); the #fragment is ignored.
  * - Structure: the set of the page's controls by role and accessible name (numbers masked, so "Cart (2)" and
  *   "Cart (3)" are the same control), with link paths. Text that is not a control (prices, counts, dates, news) does
  *   not take part, and neither do controls that only appear inside an opened menu or panel (`revealedBy`): those are
  *   part of the state, not a different one.
  */
-export function normUrl(u: string): string {
-  try {
-    const x = new URL(u);
-    const keys = [...new Set([...x.searchParams.keys()])].sort();
-    return `${x.origin}${pathPattern(x.pathname)}${keys.length ? `?${keys.join("&")}` : ""}`;
-  } catch { return u; }
-}
+/** The state's route (core/coverage-graph.ts): tracking parameters (utm_*, gclid, fbclid, ...) are dropped too. */
+export function normUrl(u: string): string { return normalizeRoute(u); }
 
 const mask = (s: string) => s.toLowerCase().replace(/\d+([.,:/-]\d+)*/g, "#").replace(/\s+/g, " ").trim().slice(0, 60);
 const linkPath = (h?: string) => { if (!h) return ""; try { return pathPattern(new URL(h).pathname); } catch { return ""; } };
