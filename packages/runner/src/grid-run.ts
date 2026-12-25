@@ -4,6 +4,7 @@ import type { Defect, GridCell } from "@qa/core/events.ts";
 import type { QaConfig, Scope, VisualViewport } from "@qa/core/types.ts";
 import { executeStep, runners, type Isolation } from "./executor.ts";
 import { thumbnail, VIEWPORTS, type Cell } from "./runners/visual.ts";
+import { compareWithBaselines } from "./visual-baseline.ts";
 
 /**
  * The cross-browser grid of a web run: the pages the run visited, captured in every chosen browser at every chosen
@@ -30,7 +31,7 @@ export interface GridOptions {
   emit: (cell: GridCell) => void;
   isCancelled?: () => Promise<boolean>;
 }
-export interface GridResult { cells: GridCell[]; defects: Defect[]; isolation: Isolation; note?: string }
+export interface GridResult { cells: GridCell[]; defects: Defect[]; isolation: Isolation; note?: string; /** Visited pages beyond the page limit: listed, never silently dropped. */ pagesSkipped: string[]; pagesTotal: number }
 
 /** The strongest tier this machine has: microVM (KVM host), else hardened Docker, else a local process (not isolated). */
 export async function gridTier(forced?: Isolation): Promise<{ tier: Isolation; note?: string }> {
@@ -41,13 +42,30 @@ export async function gridTier(forced?: Isolation): Promise<{ tier: Isolation; n
   return { tier: "local", note: `Docker is not available (${d.reason}): each cell runs as its own local process with its own browser profile and folder, not in a sandbox` };
 }
 
+/**
+ * Which visited pages the grid checks within its page limit: the start page, then the core journey pages (sign-in,
+ * cart, checkout, account), then one page per URL template (/product/12 and /product/40 are one template), then the
+ * rest in visit order. The limit covers the most different layouts instead of four pages of the same kind.
+ */
+const CORE = /(log-?in|sign-?in|sign-?up|register|cart|basket|checkout|account|profile)/i;
+const template = (r: string) => "/" + r.split("/").filter(Boolean).map((s) => (/\d/.test(s) || s.length > 24 ? ":id" : s.toLowerCase())).join("/");
+export function pickGridRoutes(routes: string[], max: number): string[] {
+  const out: string[] = [], tpl = new Set<string>();
+  const take = (r: string) => { if (out.length < max && !out.includes(r)) { out.push(r); tpl.add(template(r)); } };
+  if (routes.includes("/")) take("/"); else if (routes[0]) take(routes[0]);
+  for (const r of routes) if (CORE.test(r) && !tpl.has(template(r))) take(r);
+  for (const r of routes) if (!tpl.has(template(r))) take(r);
+  for (const r of routes) take(r);
+  return out;
+}
+
 const cellId = (b: string, v: string) => `${b.replace(/[^a-z0-9-]+/gi, "-")}-${v}`;
 const issueTitle = (c: GridCell, what: string) => `[${c.browser} · ${c.viewport} ${c.width}px] ${what}`;
 
 export async function runGrid(o: GridOptions): Promise<GridResult> {
   const origin = new URL(o.target).origin;
   const routes = [...new Set(o.pages.map((p) => { try { const u = new URL(p, origin); return u.origin === origin ? u.pathname || "/" : undefined; } catch { return undefined; } }).filter((x): x is string => !!x))];
-  const use = (routes.length ? routes : ["/"]).slice(0, o.maxPages ?? 4);
+  const all = routes.length ? routes : ["/"], use = pickGridRoutes(all, o.maxPages ?? 4), pagesSkipped = all.filter((r) => !use.includes(r));
   const chosen = await gridTier(o.isolation);
   let tier = chosen.tier; const note = chosen.note;
   const cells: GridCell[] = o.browsers.flatMap((b) => o.viewports.map((v) => ({ id: cellId(b, v), browser: b, viewport: v, width: VIEWPORTS[v].width, height: VIEWPORTS[v].height, status: "queued" as const, isolation: tier, pages: use.length })));
@@ -118,6 +136,8 @@ export async function runGrid(o: GridOptions): Promise<GridResult> {
     }
   }
   for (const c of cells) if (c.status === "done") o.emit({ ...c });
-  fs.writeFileSync(path.join(o.outDir, "grid.json"), JSON.stringify({ isolation: tier, note, pages: use, cells: cells.map(({ thumb: _t, ...c }) => c) }, null, 2));
-  return { cells, defects, isolation: tier, note };
+  // Each capture against the site's approved baseline (visual-baseline.json); a run with nothing approved yet sets none.
+  try { compareWithBaselines(o.outDir, new URL(o.target).hostname, [...raws.entries()].flatMap(([cell, rs]) => rs.filter((r) => r.current).map((r) => ({ cell, route: r.route, current: path.join("grid", cell, r.current!).split(path.sep).join("/") })))); } catch { /* baselines are optional */ }
+  fs.writeFileSync(path.join(o.outDir, "grid.json"), JSON.stringify({ isolation: tier, note, pages: use, pagesSkipped, pagesTotal: all.length, cells: cells.map(({ thumb: _t, ...c }) => c) }, null, 2));
+  return { cells, defects, isolation: tier, note, pagesSkipped, pagesTotal: all.length };
 }

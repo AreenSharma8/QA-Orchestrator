@@ -74,7 +74,7 @@ async function layoutChecks(page: Page): Promise<Layout> {
   });
 }
 
-function diffPng(current: string, baseline: string, out: string): { ratio: number; sizeChanged: boolean } {
+export function diffPng(current: string, baseline: string, out: string): { ratio: number; sizeChanged: boolean } {
   const a = PNG.sync.read(fs.readFileSync(current)), b = PNG.sync.read(fs.readFileSync(baseline));
   if (a.width !== b.width || a.height !== b.height) {
     // Compare the shared area; the size change itself is reported.

@@ -86,3 +86,10 @@ test("grid, Docker tier: each cell in its own hardened container, run at the sam
     assert.deepEqual(left, [], "every cell's container is removed");
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
+
+test("grid page choice: the start page, core journey pages, then one page per template", async () => {
+  const { pickGridRoutes } = await import("@qa/runner/grid-run.ts");
+  const visited = ["/", "/product/12", "/product/40", "/product/77", "/about", "/cart", "/blog/2024/hello", "/blog/2025/again"];
+  assert.deepEqual(pickGridRoutes(visited, 4), ["/", "/cart", "/product/12", "/about"]);
+  assert.deepEqual(pickGridRoutes(visited, 20).length, 8, "with room, every page");
+});

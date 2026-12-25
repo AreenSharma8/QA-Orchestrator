@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { APIRequestContext } from "playwright";
 import { PRIVATE_PATH, SEO_RULES } from "@qa/core/seo-rules.ts";
 import type { Severity } from "@qa/core/triage.ts";
@@ -14,6 +15,8 @@ export interface SeoPage {
   /** What only the rendered page had (the server HTML did not). */
   renderedOnly?: ("title" | "description" | "canonical" | "viewport")[];
   blockedBy?: string; error?: string;
+  /** Open Graph title and image; a hash of the page's visible text (for duplicate content); the redirect hops to reach it. */
+  ogTitle?: boolean; ogImage?: boolean; contentHash?: string; redirects?: string[]; redirectLoop?: boolean;
 }
 export interface RobotsRules { groups: { agents: string[]; rules: { allow: boolean; path: string }[] }[]; sitemaps: string[]; invalid: string[] }
 export interface SeoResult {
@@ -55,6 +58,9 @@ export function parseHead(html: string): Omit<SeoPage, "path" | "status" | "noin
     badLinks: anchors.filter((a) => { const h = attr(a, "href"); return h === undefined ? /\sonclick\s*=/i.test(a) && !/\s(name|id)\s*=/i.test(a) : /^\s*javascript:(?!\s*void\(0\)\s*;?\s*$)/i.test(h); }).map((a) => a.slice(0, 120)),
     // Little text in the server HTML and scripts present: the page is built by JavaScript.
     clientRendered: text.length < 200 && /<script\b/i.test(body),
+    ogTitle: metas.some((m) => /^og:title$/i.test(attr(m, "property") ?? "")), ogImage: metas.some((m) => /^og:image$/i.test(attr(m, "property") ?? "")),
+    // Only pages with real text are compared (a near-empty shell is not "duplicate content").
+    contentHash: text.length >= 200 ? createHash("sha1").update(text.toLowerCase()).digest("hex").slice(0, 16) : undefined,
   };
 }
 
@@ -119,9 +125,21 @@ export async function seoAudit(req: APIRequestContext, origin: string, paths: st
   const pages: SeoPage[] = []; let rendered = 0;
   for (const p of [...new Set(paths)].slice(0, o.max ?? 40)) {
     if (Date.now() > deadline) break;
-    const url = new URL(p, base).toString(), r = await get(url);
+    const url = new URL(p, base).toString();
+    // The redirect hops to reach the page (followed by hand, at most 10, as Google does).
+    const redirects: string[] = []; let redirectLoop = false;
+    { let at = url; const seen = new Set([url]);
+      for (let i = 0; i < 10; i++) {
+        const h = await req.fetch(at, { method: "GET", maxRedirects: 0, timeout: 15_000, failOnStatusCode: false }).catch(() => undefined);
+        const loc = h && h.status() >= 300 && h.status() < 400 ? h.headers()["location"] : undefined;
+        await h?.dispose().catch(() => {});
+        if (!loc) break;
+        at = new URL(loc, at).toString(); redirects.push(new URL(at).pathname + new URL(at).search);
+        if (seen.has(at)) { redirectLoop = true; break; } seen.add(at);
+      } }
+    const r = await get(url);
     if (!r.status || r.status >= 400 || !/<html|<head|<title/i.test(r.text)) { pages.push({ path: p, status: r.status, viewport: false, noindex: false, noindexHeader: false, h1: 0, hreflang: [], jsonLd: [], badLinks: [], clientRendered: false, canonical: [], error: r.status ? `HTTP ${r.status}` : (r as { error?: string }).error ?? "no answer" }); continue; }
-    const page: SeoPage = { path: p, status: r.status, noindexHeader: /\b(noindex|none)\b/i.test(r.headers["x-robots-tag"] ?? ""), ...parseHead(r.text) };
+    const page: SeoPage = { path: p, status: r.status, noindexHeader: /\b(noindex|none)\b/i.test(r.headers["x-robots-tag"] ?? ""), ...parseHead(r.text), ...(redirects.length ? { redirects } : {}), ...(redirectLoop ? { redirectLoop } : {}) };
     const missing = (x: SeoPage) => [!x.title && "title", !x.description && "description", !x.canonical?.length && "canonical", !x.viewport && "viewport"].filter(Boolean) as NonNullable<SeoPage["renderedOnly"]>;
     // Google renders JavaScript: what the server HTML lacks is looked for again in the rendered page.
     if (o.render && missing(page).length && Date.now() < deadline) {
@@ -184,8 +202,14 @@ export function seoFindings(r: SeoResult): SeoFinding[] {
     if (badLd.length) f("structured_data_invalid", p.path, `${badLd.length} JSON-LD block(s) do not parse: ${badLd[0].error}`);
     if (p.badLinks.length) f("links_not_crawlable", p.path, `${p.badLinks.length} anchor(s), e.g. ${p.badLinks[0]}`);
     if (!p.h1) f("h1_missing", p.path, "no <h1>");
+    if (!p.ogTitle || !p.ogImage) f("og_missing", p.path, `no ${[!p.ogTitle && "og:title", !p.ogImage && "og:image"].filter(Boolean).join(" or ")}`);
+    if (p.redirectLoop) f("redirect_loop", p.path, `${p.path} → ${(p.redirects ?? []).join(" → ")} (back to an address already visited)`);
+    else if ((p.redirects?.length ?? 0) > 1) f("redirect_chain", p.path, `${p.redirects!.length} hops: ${p.path} → ${p.redirects!.join(" → ")}`);
   }
   for (const [t, ps] of byTitle) if (ps.length > 1) for (const p of ps) f("title_duplicate", p, `"${t.slice(0, 80)}" is the title of ${ps.length} pages: ${ps.slice(0, 6).join(", ")}${ps.length > 6 ? ", …" : ""}`);
+  const byText = new Map<string, string[]>();
+  for (const p of ok) if (p.contentHash) byText.set(p.contentHash, [...(byText.get(p.contentHash) ?? []), p.path]);
+  for (const ps of byText.values()) if (ps.length > 1) for (const p of ps) f("duplicate_content", p, `the same text as ${ps.filter((x) => x !== p).slice(0, 5).join(", ")}`);
   for (const [t, ps] of byDesc) if (ps.length > 1) for (const p of ps) f("description_duplicate", p, `"${t.slice(0, 80)}" is the description of ${ps.length} pages: ${ps.slice(0, 6).join(", ")}${ps.length > 6 ? ", …" : ""}`);
   return out;
 }
