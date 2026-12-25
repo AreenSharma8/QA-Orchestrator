@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { ensureRunDir } from "@qa/data/evidence.ts";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { db, audit } from "@qa/data/db.ts";
 import type { AuthUser } from "@qa/core/roles.ts";
@@ -8,12 +9,15 @@ import type { Defect } from "@qa/data/bus.ts";
 import { consoleAround, type ConsoleMsg } from "@qa/core/evidence.ts";
 import { createDrafts, harAround, toAdf } from "./jira.ts";
 import { runsDir } from "@qa/data/runs.ts";
-import { runTimeline, runsOf } from "@qa/data/runstore.ts";
 import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
 import type { UiPage } from "@qa/runner/uireview.ts";
 import type { SecResult } from "@qa/runner/websec.ts";
 import { customerReportHtml } from "./customer-report.ts";
 import { customerReportData } from "./customer-data.ts";
+import { BUG_DOC_CSS, bugDocsHtml, bugRows, buildBugDocs, imageFrom, sortBugDocs, suggestionsHtml, type RegistryDefectSnap } from "./bug-doc.ts";
+import { COVERAGE_CSS, coverageRows, coverageTableHtml } from "./coverage-table.ts";
+import { moduleChaptersHtml, MODULE_CHAPTER_CSS } from "./module-chapters.ts";
+import type { ModuleResult } from "@qa/data/registry.ts";
 
 /**
  * QA Issue Reports as PDF (same eight sections as the Jira report): one defect, or a whole run with a cover page.
@@ -54,6 +58,27 @@ async function printPdf(html: string, file: string, footerLabel: string) {
   } finally { await browser.close().catch(() => {}); }
 }
 
+/** The report templates: a saved PDF older than any of them was made by older code and is rebuilt. */
+const TEMPLATE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const newestFile = (files: string[]) => Math.max(0, ...files.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }));
+/**
+ * A PDF already saved for this run is sent as it is when nothing it is made from changed since: the run's data files,
+ * its drafts, the workspace's defect registry and the report templates. Rendering a large run takes a
+ * minute or more, so without this every click re-rendered it (and a slow render could outlast the connection).
+ */
+export async function savedPdfIsFresh(file: string, dir: string, ws: string, sid: string): Promise<boolean> {
+  let at: number; try { at = fs.statSync(file).mtimeMs; } catch { return false; }
+  const data = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f));
+  const code = fs.existsSync(TEMPLATE_DIR) ? fs.readdirSync(TEMPLATE_DIR).filter((f) => f.endsWith(".ts")).map((f) => path.join(TEMPLATE_DIR, f)) : [];
+  if (!code.length || newestFile([...data, ...code]) >= at) return false;
+  const q = await db().query(`SELECT GREATEST(
+      (SELECT max(updated_at) FROM app_drafts WHERE workspace_id=$1 AND session_id=$2),
+      (SELECT max(updated_at) FROM app_defect_registry WHERE workspace_id=$1)) AS t`, [ws, sid]).catch(() => undefined);
+  if (!q) return false;
+  const t = q.rows[0]?.t as Date | null;
+  return !t || t.getTime() < at;
+}
+
 async function sessionFacts(ws: string, sid: string) {
   const s = (await db().query("SELECT target_url, run FROM app_test_sessions WHERE id=$1 AND workspace_id=$2", [sid, ws])).rows[0];
   if (!s) throw err(404, "session not found");
@@ -76,16 +101,40 @@ export async function draftPdf(u: AuthUser, draftId: string): Promise<{ file: st
   return { file, name };
 }
 
+/** The run report's bug part: the cover index, the coverage table and the bug pages grouped by testing module. */
+function bugsPart(docs: ReturnType<typeof sortBugDocs>, modules?: ModuleResult[], chapters?: { dir: string; security?: PdfSecurity; ui: PdfUiPage[] }) {
+  const cov = modules?.length ? coverageRows(modules) : undefined;
+  // One chapter per selected module, in the module order: KPIs and charts, its defects, how to improve (module-chapters.ts).
+  if (cov && chapters) {
+    const bugs = docs.filter((d) => !d.suggestion), suggestions = docs.filter((d) => d.suggestion);
+    const order = new Map(cov.map((m, i) => [m.id, i]));
+    const ordered = [...bugs].sort((a, b) => (order.get(a.moduleId) ?? 99) - (order.get(b.moduleId) ?? 99));
+    return { rows: bugRows(ordered), html: moduleChaptersHtml({ dir: chapters.dir, modules: cov, docs: ordered, security: chapters.security, ui: chapters.ui }) + suggestionsHtml(suggestions),
+      css: `${BUG_DOC_CSS}\n${COVERAGE_CSS}\n${MODULE_CHAPTER_CSS}`, coverage: coverageTableHtml(cov) };
+  }
+  const order = new Map((cov ?? []).map((m, i) => [m.id, i]));
+  const bugs = docs.filter((d) => !d.suggestion), suggestions = docs.filter((d) => d.suggestion); // suggestions are listed, not written up as bugs
+  const ordered = cov ? [...bugs].sort((a, b) => (order.get(a.moduleId) ?? 99) - (order.get(b.moduleId) ?? 99)) : bugs; // stable: priority order kept within a module
+  return { rows: bugRows(ordered), html: bugDocsHtml(ordered, cov) + suggestionsHtml(suggestions), css: `${BUG_DOC_CSS}\n${COVERAGE_CSS}`, coverage: cov ? coverageTableHtml(cov) : undefined };
+}
+
 /** Every defect of a run in one PDF: cover page with the issue list, then one report per defect. */
 export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; name: string }> {
   const { s, dir, defects, consoleMsgs } = await sessionFacts(u.workspaceId, sid);
+  const savedName = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, saved = path.join(dir, "reports", savedName);
+  if (await savedPdfIsFresh(saved, dir, u.workspaceId, sid)) return { file: saved, name: savedName };
   const load = async () => (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY issue_no NULLS LAST, defect_id", [u.workspaceId, sid])).rows as DraftRow[];
   let drafts = await load();
   // The run writes its drafts in the background (with the AI, slow on a small model): any still missing are made now, without it.
   if (drafts.length < defects.length) { await createDrafts(u.workspaceId, sid); drafts = await load(); }
   const sec = readJson<SecResult | null>(path.join(dir, "security.json"), null), ui = readJson<UiPage[]>(path.join(dir, "ui.json"), []);
-  if (!drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
-  if (!drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");
+  const envName = (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined;
+  // The bugs of this run, each as a JIRA-style bug document, numbered as in the defect registry (registry.json).
+  const reg = readJson<{ project: string; defects: RegistryDefectSnap[]; modules?: ModuleResult[] } | null>(path.join(dir, "registry.json"), null);
+  const seen = (reg?.defects ?? []).filter((x) => x.seenThisRun);
+  const docs = reg ? sortBugDocs(buildBugDocs({ dir, project: reg.project, defects: seen, summary: readJson(path.join(dir, "summary.json"), {}), environmentName: envName, consoleMsgs, image: imageFrom(dir) })) : [];
+  if (!reg && !drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
+  if (!docs.length && !drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");
   const dataUrl = (rel?: string) => (rel && fs.existsSync(path.join(dir, rel)) ? `data:image/png;base64,${fs.readFileSync(path.join(dir, rel)).toString("base64")}` : undefined);
   const security: PdfSecurity | undefined = sec ? { findings: sec.findings, zapNote: sec.zap.note, checked: sec.checked } : undefined;
   const uiPages: PdfUiPage[] = ui.map((p) => ({ label: p.label, url: p.url, desktop: dataUrl(p.desktopShot), mobile: dataUrl(p.mobileShot), checks: p.checks, suggestions: p.suggestions, suggestionsBy: p.suggestionsBy }));
@@ -95,21 +144,24 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
   const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "", image: dataUrl(x.screenshot) }));
   const run = s.run ?? {};
-  const latest = (await runsOf(sid))[0];
-  const timeline = latest ? await runTimeline(latest.id) : [];
   const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
-    environment: (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined }, { security, ui: uiPages, timeline, others });
+    environment: envName }, reg?.modules?.length
+    // the module chapters carry Security and the UI review in their own chapters
+    ? { others, bugs: bugsPart(docs, reg.modules, { dir, security, ui: uiPages }) }
+    : { security, ui: uiPages, others, bugs: reg ? bugsPart(docs, reg.modules) : undefined });
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, file = path.join(dir, "reports", name);
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);
   await db().query("UPDATE app_drafts SET pdf_at=now() WHERE session_id=$1 AND workspace_id=$2", [sid, u.workspaceId]);
-  await audit(u.workspaceId, u.id, "session.pdf", { sid, issues: issues.length });
+  await audit(u.workspaceId, u.id, "session.pdf", { sid, issues: reg ? docs.length : issues.length });
   return { file, name };
 }
 
 /** The customer-facing report: 15 sections built from the defect registry and the run's measurements only. */
 export async function customerPdf(u: AuthUser, sid: string): Promise<{ file: string; name: string }> {
   const { s, dir } = await sessionFacts(u.workspaceId, sid);
+  const savedName = `QA-assessment-${safeName(new URL(s.target_url).hostname.replace(/^www\./, ""))}-${sid}.pdf`, saved = path.join(dir, "reports", savedName);
+  if (await savedPdfIsFresh(saved, dir, u.workspaceId, sid)) return { file: saved, name: savedName };
   const data = await customerReportData(u.workspaceId, sid, dir, s.target_url);
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-assessment-${safeName(data.site)}-${sid}.pdf`, file = path.join(dir, "reports", name);

@@ -95,7 +95,7 @@ const EXPECTED: Record<string, (d: Defect) => string> = {
   page_error: () => "No uncaught JavaScript exceptions.",
   ui_error: () => "The page loads its data without showing an error message.",
   expectation_failed: (d) => d.title.replace(/^(Expectation|AI check) not met:\s*/, ""),
-  check_failed: (d) => /^Slow page/.test(d.title) ? "The page is ready and its requests settle within 10 seconds." : /Broken image/.test(d.title) ? "All images load." : /Login/.test(d.title) ? "The test account can sign in." : /Cart/.test(d.title) ? "The cart shows the item and a total." : "The check passes.",
+  check_failed: (d) => /^Slow page/.test(d.title) ? "The page is ready (the load event and the site's own data requests finished) within 10 seconds." : /Broken image/.test(d.title) ? "All images load." : /Login/.test(d.title) ? "The test account can sign in." : /Cart/.test(d.title) ? "The cart shows the item and a total." : "The check passes.",
 };
 interface RunStep { text: string; status: string; at: string }
 /** Steps a person can follow: the navigation and actions that led up to the defect, then what to observe. */

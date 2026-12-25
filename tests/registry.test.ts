@@ -163,7 +163,7 @@ test("customer report: 15 sections from the registry; what was not measured says
   const html = customerReportHtml(data);
   for (let n = 1; n <= 15; n++) assert.match(html, new RegExp(`<h2><span>${n}\.</span>`), `section ${n}`);
   assert.match(html, /Load, stress and scalability[\s\S]*NOT (TESTED|SELECTED)/, "never a result for load testing");
-  assert.match(html, /REQUIRES ACCESS/);
+  assert.match(html, /requires access/i);
   assert.match(html, new RegExp(snap.defects.find((x: { status: string }) => x.status === "REOPENED").bug));
 });
 
@@ -229,4 +229,62 @@ test("a module that was not selected cannot resolve a defect, even when the run'
   const s = scopedCoverage(structuredClone(cov), ["security", "seo"]);
   assert.equal(coveredBy(a11y, s), false, "a reused page's old axe result is not a fresh check");
   assert.equal(s.perf.size + s.passedCases.size, 0); assert.equal(s.explore, false);
+});
+
+// ---------------- identity v2 and the defect history ----------------
+test("identity v2: SHA-256 over a structured identity, the same grouping as v1, wording is not identity", async () => {
+  const { canonicalJson, fingerprintV2, identityOf, legacyFingerprint } = await import("@qa/core/defect-identity.ts");
+  const crypto = await import("node:crypto");
+  const a = triage(d({ kind: "console_error", title: "Console error: x", detail: "TypeError: cannot read properties of undefined (reading 'id') in chunk 1234" }), ctx);
+  const b = triage(d({ id: "D2", kind: "console_error", title: "Console error: y", detail: "TypeError: cannot read properties of undefined (reading 'id') in chunk 98" }), ctx);
+  assert.match(a.fingerprint, /^v2-[0-9a-f]{32}$/);
+  assert.equal(a.fingerprint, b.fingerprint, "the same message with other numbers is the same defect");
+  assert.deepEqual(a.identity, { v: 2, project: HOST, category: "console", rule: "console_error", discriminators: [a.identity.discriminators[0]] });
+  // v1 compatibility: the legacy fingerprint is exactly the triage-6 formula, so rows created before v2 are found.
+  const v1 = crypto.createHash("sha1").update([HOST, "console", "console_error", ...a.identity.discriminators].join("|")).digest("hex").slice(0, 16);
+  assert.equal(a.legacyFingerprint, v1);
+  // Different rules on the same page are different defects; key order never changes the hash.
+  const c1 = triage(d({ kind: "check_failed", title: 'Explore: a11y/color-contrast failed on ".x"', verification: "confirmed" }), ctx);
+  const c2 = triage(d({ kind: "check_failed", title: 'Explore: a11y/image-alt failed on ".x"', verification: "confirmed" }), ctx);
+  assert.notEqual(c1.fingerprint, c2.fingerprint);
+  assert.equal(canonicalJson({ b: 1, a: [2, { d: 3, c: 4 }] }), canonicalJson({ a: [2, { c: 4, d: 3 }], b: 1 }));
+  const id = identityOf("www.shop.test", "http", "http_500", ["POST", "shop.test", "/api/cart/add", "500"]);
+  assert.equal(id.project, "shop.test"); assert.equal(fingerprintV2(id), fingerprintV2({ ...id })); assert.notEqual(legacyFingerprint(id), fingerprintV2(id));
+  assert.equal(groupRun([a, b]).length, 1);
+});
+
+test("identity upgrade keeps the BUG number; every status change is recorded once in the defect history", { skip }, async () => {
+  const P = "legacy.test", lctx = { host: P };
+  // A console error: a later run that opens the same page and does not see it resolves it.
+  const err: Defect = { id: "D1", kind: "console_error", title: "Console error", detail: "ReferenceError: foo is not defined", url: `https://${P}/`, at: "", verification: "confirmed" };
+  const t = triage(err, lctx);
+  // A row created by triage-6: keyed by the v1 fingerprint, no v2 identity, BUG-0007.
+  await dbm.db().query(`INSERT INTO app_defect_registry(workspace_id, project, fingerprint, bug_no, category, check_id, title, severity, severity_reason, status, status_reason, confidence, route, history, times_seen, first_seen, first_session, triage_version)
+    VALUES ('ws_t',$1,$2,7,'console','console_error','Console error','LOW','x','OPEN','reproduced','confirmed','/','[]',1,now(),'old','triage-6')`, [P, t.legacyFingerprint]);
+  const mk = async (sid: string, defects: Defect[]) => {
+    const dir = path.join(tmp, sid); fs.mkdirSync(path.join(dir, "explore"), { recursive: true });
+    await dbm.db().query("INSERT INTO app_test_sessions(id, workspace_id, target_url, state) VALUES ($1,'ws_t',$2,'defect_detected') ON CONFLICT DO NOTHING", [sid, `https://${P}/`]);
+    fs.writeFileSync(path.join(dir, "defects.json"), JSON.stringify(defects));
+    fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify({ pages: [`https://${P}/`] }));
+    return reg.reconcileRun({ workspaceId: "ws_t", project: P, sessionId: sid, outDir: dir, at: new Date(Date.UTC(2026, 11, 10, 10, Number(sid.replace(/\D/g, "")))).toISOString() });
+  };
+  const r1 = await mk("l1", [err]);
+  assert.equal(r1.rows.length, 1, "matched through the v1 fingerprint: no second defect");
+  assert.equal(r1.rows[0].bug, "BUG-0007"); assert.equal(r1.rows[0].change, "persistent");
+  const row = (await dbm.db().query("SELECT fingerprint, fingerprint_v2, identity FROM app_defect_registry WHERE project=$1", [P])).rows[0];
+  assert.equal(row.fingerprint, t.legacyFingerprint, "the key is kept (observations and events point to it)");
+  assert.equal(row.fingerprint_v2, t.fingerprint); assert.equal(row.identity.rule, "console_error");
+  // Next run: found by v2 directly; a run that re-checked the page and did not see it resolves it.
+  const r2 = await mk("l2", []);
+  assert.equal(r2.rows[0].status, "RESOLVED");
+  await mk("l2", []); // reconciling again adds nothing
+  await reg.setManualStatus("ws_t", P, 7, "WONT_FIX", "accepted");
+  const ev = await reg.defectEvents("ws_t", P, 7);
+  assert.deepEqual(ev.map((e: { kind: string; from_status: string | null; to_status: string }) => `${e.kind}:${e.from_status ?? "-"}>${e.to_status}`),
+    ["identity_upgraded:OPEN>OPEN", "status:OPEN>RESOLVED", "manual:RESOLVED>WONT_FIX"]);
+  // A new defect starts its history with "created" and gets a v2 key.
+  const r3 = await mk("l3", [{ ...err, id: "D5", detail: "ReferenceError: bar is not defined" }]);
+  const fresh = r3.rows.find((x) => x.bug !== "BUG-0007")!;
+  assert.match(fresh.fingerprint, /^v2-/); assert.equal(fresh.bug, "BUG-0008");
+  assert.deepEqual((await reg.defectEvents("ws_t", P, 8)).map((e: { kind: string }) => e.kind), ["created"]);
 });

@@ -209,26 +209,30 @@ const otherHtml = (rows: PdfOtherFinding[]) => `<div class="report"><h1>Findings
   <p>Each finding was re-run in a fresh browser. Only reproduced findings with an objective check (an HTTP status, a console error, an accessibility rule, a saved value) are confirmed bugs, listed above. These are listed separately: <b>suspected</b> ones are judgments that need a person to look, <b>not reproduced</b> ones did not happen again (likely flaky), and <b>unverified</b> ones could not be re-run automatically.</p>
   <table class="idx"><thead><tr><th>ID</th><th>Finding</th><th>Label</th><th>Why</th></tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r.id)}</b></td><td>${esc(r.title)}</td><td>${esc(r.label.replace("_", " "))}</td><td>${esc(r.note)}</td></tr>`).join("")}</tbody></table>
   ${rows.filter((r) => r.image).map((r) => `<div class="panel"><div class="ph">${esc(r.id)} · ${esc(r.title).slice(0, 120)}</div><img src="${r.image}" alt="${esc(r.id)} screenshot" style="width:100%;display:block"></div>`).join("")}</div>`;
-export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[]; others?: PdfOtherFinding[] } = {}): string {
+/** The run's bugs as JIRA-style bug documents (bug-doc.ts): the index rows for the cover, the pages and their CSS. */
+export interface PdfBugs { rows: { id: string; title: string; module: string; priority: string; severity: string; status: string }[]; html: string; css: string;
+  /** The test coverage table (coverage-table.ts): its own page after the cover. */ coverage?: string }
+export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[]; others?: PdfOtherFinding[]; bugs?: PdfBugs } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
-  const secRows = (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");
-  const allHigh = reports.filter((r) => /high/i.test(r.priority ?? "")).length + secRows.filter((f) => f.risk === "High").length;
+  const secRows = extra.bugs ? [] : (extra.security?.findings ?? []).filter((f) => f.risk !== "Info");
+  const allHigh = (extra.bugs ? extra.bugs.rows.filter((r) => /critical|high/i.test(r.priority)).length : reports.filter((r) => /high/i.test(r.priority ?? "")).length) + secRows.filter((f) => f.risk === "High").length;
   const keySteps = (cover?.steps ?? []).filter((s) => /^Step \d ·|^(Account created|Logged in|Login did not succeed|Sign-up did not succeed|The site says the account already exists)/.test(s.text));
   const coverHtml = cover ? `<div class="cover">
     <div class="brand"><span class="logo">QA</span>AI QA Orchestrator</div>
     <h1>${esc(cover.title)}</h1><div class="sub">${esc(cover.target)} · run ${esc(cover.runId)}${cover.startedAt ? ` · ${esc(cover.startedAt.replace("T", " ").slice(0, 19))} UTC` : ""}</div>
-    <div class="kpis"><div class="kpi"><b>${reports.length + secRows.length}</b><span>defects and findings</span></div><div class="kpi"><b>${allHigh}</b><span>high priority</span></div>
+    <div class="kpis"><div class="kpi"><b>${(extra.bugs?.rows.length ?? reports.length) + secRows.length}</b><span>defects and findings</span></div><div class="kpi"><b>${allHigh}</b><span>high priority</span></div>
       <div class="kpi"><b>${cover.requests ?? "-"}</b><span>requests checked</span></div><div class="kpi"><b>${cover.durationMs ? `${Math.round(cover.durationMs / 1000)} s` : "-"}</b><span>run time</span></div></div>
     ${keySteps.length ? `<div class="flow"><b>What the test did</b><ol>${keySteps.map((s) => `<li class="${esc(s.status)}">${esc(s.text)}</li>`).join("")}</ol></div>` : ""}
-    <table class="idx"><thead><tr><th>ID</th><th>Defect</th><th>Priority</th></tr></thead><tbody>
-      ${parts.map((p) => `<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.i.summary.replace(/^\[[^\]]+\]\s*/, ""))}</td><td><span class="dot ${esc((p.i.priority ?? "medium").toLowerCase())}">${esc(p.i.priority ?? "Medium")}</span></td></tr>`).join("")}
-      ${secRows.map((f) => `<tr><td><b>${esc(f.id)}</b></td><td>Security: ${esc(f.title)}</td><td><span class="dot ${esc(riskClass(f.risk))}">${esc(f.risk)}</span></td></tr>`).join("")}
-      ${!parts.length && !secRows.length ? `<tr><td colspan="3">No defects found in this run.</td></tr>` : ""}
+    <table class="idx"><thead><tr><th>ID</th><th>Defect</th>${extra.bugs ? "<th>Module</th>" : ""}<th>Priority</th>${extra.bugs ? "<th>Severity</th><th>Status</th>" : ""}</tr></thead><tbody>
+      ${extra.bugs ? extra.bugs.rows.map((r) => `<tr><td><b style="white-space:nowrap">${esc(r.id)}</b></td><td>${esc(r.title)}</td><td>${esc(r.module.replace(/ testing$/, ""))}</td><td>${esc(r.priority)}</td><td>${esc(r.severity)}</td><td>${esc(r.status)}</td></tr>`).join("") : ""}
+      ${(extra.bugs ? [] : parts).map((p) => `<tr><td><b>${esc(p.id)}</b></td><td>${esc(p.i.summary.replace(/^\[[^\]]+\]\s*/, ""))}</td><td><span class="dot ${esc((p.i.priority ?? "medium").toLowerCase())}">${esc(p.i.priority ?? "Medium")}</span></td></tr>`).join("")}
+      ${secRows.map((f) => `<tr><td><b>${esc(f.id)}</b></td><td>Security: ${esc(f.title)}</td><td><span class="dot ${esc(riskClass(f.risk))}">${esc(f.risk)}</span></td>${extra.bugs ? "<td></td><td>finding</td>" : ""}</tr>`).join("")}
+      ${!(extra.bugs?.rows.length ?? parts.length) && !secRows.length ? `<tr><td colspan="6">No defects found in this run.</td></tr>` : ""}
     </tbody></table>
     <div class="note">Environment: ${esc(cover.environment ?? "-")} · Browser: ${esc(cover.browser ?? "-")}. Screenshots are real captures; the Console and Network views are drawn from data captured during the run. Root-cause analysis is a hypothesis from the evidence; review it before acting. Security results come from a passive baseline, not a penetration test.</div>
   </div>` : "";
-  const body = parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
+  const body = extra.bugs ? extra.bugs.html : parts.map((p) => `<div class="report"><h1>${esc(p.i.summary)}</h1>
     <div class="meta"><span>Type <b>${esc(p.i.type)}</b></span><span>Priority <b>${esc(p.i.priority ?? "-")}</b></span><span>Labels <b>${esc(p.i.labels.join(", ") || "-")}</b></span><span>Reported <b>${esc(p.i.created.replace("T", " ").slice(0, 19))} UTC</b></span></div>
     ${p.card}${p.extra}</div>`).join("");
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}</style><div class="doc">${coverHtml}${body}${extra.others?.length ? otherHtml(extra.others) : ""}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}${extra.timeline?.length ? `<div class="report">${timelineHtml(extra.timeline)}</div>` : ""}</div></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(cover?.title ?? reports[0]?.summary ?? "QA report")}</title><style>${REPORT_CSS}\n${PDF_CSS}\n${EXTRA_CSS}\n${extra.bugs?.css ?? ""}</style><div class="doc">${coverHtml}${extra.bugs?.coverage ? `<div class="report"><h1>Test coverage</h1>${extra.bugs.coverage}</div>` : ""}${body}${!extra.bugs && extra.others?.length ? otherHtml(extra.others) : ""}${extra.security ? securityHtml(extra.security) : ""}${extra.ui?.length ? uiHtml(extra.ui) : ""}${extra.timeline?.length ? `<div class="report">${timelineHtml(extra.timeline)}</div>` : ""}</div></html>`;
 }
