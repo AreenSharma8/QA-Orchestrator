@@ -1,5 +1,7 @@
 "use client";
-import type { GridCell, GridSettings } from "@/lib/api";
+import { useState } from "react";
+import { api, type GridCell, type GridSettings } from "@/lib/api";
+import { useResource } from "@/components/states";
 import { BrowserIcon, type BrowserName } from "@/components/browser-icons";
 
 /**
@@ -50,7 +52,7 @@ export function GridTile({ cell, sid }: { cell: GridCell; sid: string }) {
     : body;
 }
 
-export function GridView({ cells, sid }: { cells: GridCell[]; sid: string }) {
+export function GridView({ cells, sid, finished }: { cells: GridCell[]; sid: string; finished?: boolean }) {
   const sorted = [...cells].sort((a, b) => (ORDER[a.viewport] ?? 9) - (ORDER[b.viewport] ?? 9) || a.browser.localeCompare(b.browser));
   const done = cells.filter((c) => c.status === "done").length, running = cells.filter((c) => c.status === "running" || c.status === "starting").length;
   const issues = cells.reduce((s, c) => s + (c.issues ?? 0), 0);
@@ -64,7 +66,60 @@ export function GridView({ cells, sid }: { cells: GridCell[]; sid: string }) {
         <span className="ml-auto">{tier === "local" ? "Docker is unavailable: each cell runs as its own process, not sandboxed." : `Each cell has its ${tier === "microvm" ? "own microVM" : "own hardened container"}, network and browser profile. Nothing is shared.`}</span>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">{sorted.map((c) => <GridTile key={c.id} cell={c} sid={sid} />)}</div>
+      {finished && <VisualBaselines sid={sid} />}
     </div>
+  );
+}
+
+interface VisualRow { i: number; cell: string; route: string; status: "same" | "changed" | "size-changed" | "new"; ratio?: number; hasDiff: boolean; hasBaseline: boolean }
+const VSTATUS: Record<VisualRow["status"], [string, string]> = { same: ["bg-emerald-50 text-emerald-700", "Same as approved"], changed: ["bg-amber-100 text-amber-800", "Changed"], "size-changed": ["bg-amber-100 text-amber-800", "Size changed"], new: ["bg-slate-100 text-fg-2", "No baseline yet"] };
+/**
+ * Visual baselines: each grid capture compared with the look a person approved. Changed ones show the approved image,
+ * this run's and the difference; approving sets this run's captures as the new baseline (all, or one at a time).
+ */
+export function VisualBaselines({ sid }: { sid: string }) {
+  const v = useResource<{ maxRatio?: number; results: VisualRow[] }>(`/sessions/${sid}/visual`);
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const rows = v.data?.results ?? [];
+  if (!rows.length) return null;
+  const n = (s: VisualRow["status"]) => rows.filter((r) => r.status === s).length;
+  const review = rows.filter((r) => r.status !== "same");
+  const approve = async (only?: string[]) => {
+    setBusy(true); setMsg("");
+    try { const r = await api<{ approved: number }>(`/sessions/${sid}/visual/approve`, { body: only ? { only } : {} }); setMsg(`${r.approved} capture(s) approved as the baseline. The next run compares against them.`); v.reload(); }
+    catch (e) { setMsg(`Could not approve: ${(e as Error).message}`); } finally { setBusy(false); }
+  };
+  const img = (r: VisualRow, k: "baseline" | "current" | "diff") => `/api/sessions/${sid}/visual/${r.i}/${k}`;
+  return (
+    <section className="mt-4 rounded-2xl border border-line bg-surface p-3 sm:p-4" aria-label="Visual baselines">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[14px] font-semibold">Visual baselines</h3>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{n("same")}</b> same</span>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-amber-700">{n("changed") + n("size-changed")}</b> changed</span>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{n("new")}</b> without a baseline</span>
+        <button type="button" disabled={busy || !review.length} onClick={() => approve()} className="btn-primary ml-auto px-3 py-1.5 text-xs disabled:opacity-50">{busy ? "Approving…" : `Approve all ${rows.length} as the baseline`}</button>
+      </div>
+      <p className="mt-1 text-[12px] text-subtle">Each capture is compared with the approved one (more than {((v.data?.maxRatio ?? 0.002) * 100).toFixed(1)} % of pixels different counts as changed). Approve when the new look is intended; leave it to keep flagging the change.</p>
+      {msg && <p className="mt-2 text-[12.5px] text-fg-2" role="status">{msg}</p>}
+      <ul className="mt-3 space-y-3">
+        {review.slice(0, 30).map((r) => (
+          <li key={r.i} className="rounded-xl border border-line p-2.5">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className={`badge ${VSTATUS[r.status][0]}`}>{VSTATUS[r.status][1]}</span>
+              <span className="font-mono text-fg">{r.route}</span><span className="text-muted">{r.cell.replace("-", " · ")}</span>
+              {r.ratio !== undefined && r.status !== "new" && <span className="text-muted">{(r.ratio * 100).toFixed(2)} % of pixels differ</span>}
+              <button type="button" disabled={busy} onClick={() => approve([`${r.cell}|${r.route}`])} className="btn-quiet ml-auto text-xs">Approve this one</button>
+            </div>
+            <div className={`grid gap-2 ${r.hasBaseline ? "grid-cols-3" : "grid-cols-1 sm:max-w-sm"}`}>
+              {r.hasBaseline && <figure className="m-0"><img src={img(r, "baseline")} alt={`Approved look of ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">Approved</figcaption></figure>}
+              <figure className="m-0"><img src={img(r, "current")} alt={`This run's capture of ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">This run</figcaption></figure>
+              {r.hasDiff && <figure className="m-0"><img src={img(r, "diff")} alt={`Differences on ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">Differences</figcaption></figure>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {review.length > 30 && <p className="mt-2 text-[12px] text-subtle">{review.length - 30} more not shown; Approve all covers them too.</p>}
+    </section>
   );
 }
 
@@ -74,7 +129,7 @@ export function GridPreview({ g }: { g?: GridSettings }) {
   if (!g.enabled) return <p className="mt-4 text-xs text-muted">The cross-browser grid is off. An admin can turn it on in Settings → Browser.</p>;
   return (
     <div className="mt-6 w-full max-w-md rounded-2xl border border-line bg-white/80 p-4 text-left shadow-[var(--shadow-card)]">
-      <p className="text-xs font-semibold uppercase tracking-wide text-subtle">Every run also checks</p>
+      <p className="text-xs font-semibold text-subtle">Every run also checks</p>
       <div className="mt-2 flex flex-wrap gap-1.5">{g.browsers.map((b) => <span key={b} className="pill gap-1.5 py-0.5 text-xs text-fg"><BrowserIcon name={NAME[b] ?? "Chromium"} size={14} />{browserLabel(b)}</span>)}</div>
       <div className="mt-1.5 flex flex-wrap gap-1.5">{g.viewports.map((v) => <span key={v} className="pill py-0.5 text-xs capitalize">{v}</span>)}</div>
       <p className="mt-2 text-xs text-muted">{g.browsers.length * g.viewports.length} cells at once, {g.concurrency} at a time, each in its {g.isolation.tier === "microvm" ? "own microVM" : g.isolation.tier === "docker" ? "own hardened container" : "own process (Docker unavailable)"}.</p>
