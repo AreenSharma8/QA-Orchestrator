@@ -101,7 +101,7 @@ docker compose up -d
 docker compose ps
 ```
 
-This starts Postgres on `127.0.0.1:15432` (database `qa`), Redis on `127.0.0.1:6379` and the S3 evidence store on `127.0.0.1:8333`. The database tables are created by the API on its first start. Postgres keeps its data in the Docker volume `pgdata`, so it survives restarts. There is no database folder in the repository.
+This starts Postgres on `127.0.0.1:15432` (database `qa`), Redis on `127.0.0.1:16379` and the S3 evidence store on `127.0.0.1:8333`. The database tables are created by the API on its first start. Postgres keeps its data in the Docker volume `pgdata`, so it survives restarts. There is no database folder in the repository.
 
 ### 4. Create your settings file
 
@@ -114,7 +114,7 @@ Open `.env` and set at least:
 
 ```ini
 DATABASE_URL=postgres://postgres:qa_local_only@127.0.0.1:15432/qa
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://127.0.0.1:16379
 APP_ORIGIN=http://localhost:3000
 QA_VAULT_KEY=<the 64 characters printed above>
 QA_WEB_RUN_LIMIT_S=1800
