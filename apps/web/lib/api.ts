@@ -19,7 +19,8 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
 
 export type Role = "owner" | "admin" | "member";
 export interface Me { user: { id: string; email: string; name: string; role: Role; mustChangePassword: boolean; sso: boolean }; workspaceId: string; workspaces: { id: string; name: string; role: Role }[] }
-export interface Option { value: string; label: string; /** Second line (what it covers). */ hint?: string; /** Support badge: available, partial, not_available, requires_access. */ badge?: string; /** What this version runs, or what it needs. */ note?: string }
+export interface ModuleReadiness { runs: "yes" | "limited" | "no"; reason?: string; fix?: { profile?: string; settings?: string } }
+export interface Option { value: string; label: string; /** Second line (what it covers). */ hint?: string; /** Support badge: available, partial, not_available, requires_access. */ badge?: string; /** What this version runs, or what it needs. */ note?: string; /** Testing modules: whether it will run, per scan profile. */ readiness?: Record<string, ModuleReadiness> }
 export type Question =
   | { id: string; kind: "confirm"; prompt: string; required: true }
   | { id: string; kind: "choice"; prompt: string; options: Option[]; required: boolean; default?: string }
@@ -56,7 +57,7 @@ export interface NetEntry { id: number; method: string; url: string; status: num
 export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; consoleShot?: string; networkShot?: string; highlighted?: boolean; requestId?: number; source?: "rules" | "ai";
   verification?: "confirmed" | "suspected" | "not_reproduced" | "unverified"; verificationNote?: string; regression?: string }
 /** WICE: the walk-through's live counters (discovery, testing and verification apart) and the manager's lanes. */
-export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
+export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; /** checked in this run (not reused) */ inspectedNow?: number; /** distinct problems among the failed cases */ problems?: number; /** distinct test cases run (executed counts page checks) */ casesRun?: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
 export interface AgentsView { queued: number; started: number; done: number; failed: number; deferred: number; lanes: { lane: number; state: "idle" | "busy" | "closed"; task?: string; kind?: string; since?: number; done: number; failed: number }[] }
 export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }
 export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
@@ -87,6 +88,13 @@ export interface RegistryCounts {
   thisRun: { seen: number; new: number; reopened: number; resolved: number; persistent: number };
 }
 export interface RegistryProject { project: string; total: number; active: number; updated_at: string }
+/** The latest completed run of a site, as the Defects page shows it. */
+export interface LatestRun { sessionId: string; at: string; thisRun: { new: number; persistent: number; reopened: number; resolved: number } | null; modules: ModuleResult[]; seen: number[]; changes: Record<number, string> }
+/** One defect's evidence: the latest run that checked it, and the occurrences of the latest run that saw it. */
+export interface DefectEvidence {
+  bug: string; latest?: { sessionId: string; at: string; seen: boolean; covered: boolean; status: string; reason?: string }; seenIn?: { sessionId: string; at: string };
+  occurrences: { id: string; title: string; url: string; page: string; screenshot?: string; steps: string[]; expected?: string; actual?: string; detail: string; environment?: string }[];
+}
 
 /** One testing module in one run (the registry snapshot). NOT_TESTED / NOT_SELECTED / REQUIRES_ACCESS are never passed. */
-export interface ModuleResult { id: string; label: string; support: string; selected: boolean; ran: boolean; status: "PASSED" | "FAILED" | "WARNING" | "NOT_TESTED" | "NOT_SELECTED" | "REQUIRES_ACCESS"; active: number; unconfirmed: number; detail: string }
+export interface ModuleResult { id: string; label: string; support: string; selected: boolean; ran: boolean; status: "PASSED" | "FAILED" | "WARNING" | "PARTIAL" | "NOT_TESTED" | "NOT_SELECTED" | "REQUIRES_ACCESS"; active: number; unconfirmed: number; detail: string; tests?: { planned: number; executed: number; passed: number; failed: number; skipped: number; blocked: number; carriedOver: number; timedOut?: number; inconclusive?: number; flaky?: number; percent?: number } }

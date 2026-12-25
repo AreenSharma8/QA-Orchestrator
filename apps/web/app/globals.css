@@ -1,89 +1,102 @@
 @import 'tailwindcss';
 
 /*
-  Design system, after layerscache.com's language (our own components and mark):
-  a paper canvas (#F6F8F2) with ink text (#13231C), one lime accent (#D3F15D / #A9C93A) for the primary action and
-  "live" states, hairline grid lines. Headings are Archivo, heavy, uppercase and slightly condensed; body text is
-  Space Grotesk; labels, ids and numbers are JetBrains Mono. Cards 14px, buttons 10px. Colour carries meaning only
-  (state, severity), never decoration.
+  Design system (v2): a calm product UI.
+  - Neutral zinc greys on a soft canvas, white surfaces, hairline borders, small shadows only where something floats.
+  - One accent (indigo) for the primary action, links, focus and selection. Red, amber and green carry status only,
+    always with a word or icon next to the colour.
+  - Inter for text and headings (sentence case, semibold), JetBrains Mono for ids, URLs and numbers.
+  - Radius: 8px controls, 12px cards. Spacing on a 4px grid.
+  The old token names (lime, night, brand…) are kept and point at the new palette, so every page follows it.
 */
 @theme {
-  --color-canvas: #f6f8f2;      /* paper */
+  --color-canvas: #f6f7f9;
   --color-surface: #ffffff;
-  --color-sunken: #eef2e6;      /* inputs, insets, hover rows */
-  --color-fg: #13231c;          /* ink: headings and primary text */
-  --color-fg-2: #2f3d33;        /* body text */
-  --color-muted: #4b574a;       /* secondary text */
-  --color-subtle: #5a6759;      /* hints, timestamps (≥ 4.5:1 on paper and on white) */
-  --color-line: #dfe5d6;        /* hairlines */
-  --color-line-strong: #c4cdb8; /* control outlines */
-  --color-brand: #a9c93a;       /* lime */
-  --color-brand-deep: #3e5a0c;  /* olive: text and links on light surfaces (7:1 on white) */
-  --color-brand-soft: #eef7cf;
-  --color-lime: #d3f15d;        /* the primary button */
-  --color-night: #0e1a15;       /* dark sections and the secondary button */
-  --color-night-2: #13231c;
-  --color-crimson: #d64545;
-  --color-ink: #eef2e6;
-  --color-panel: #eef2e6;
+  --color-sunken: #f1f2f5;        /* inputs, insets, hover rows */
+  --color-fg: #111827;            /* headings and primary text */
+  --color-fg-2: #374151;          /* body text */
+  --color-muted: #4b5563;         /* secondary text */
+  --color-subtle: #6b7280;        /* hints, timestamps (4.6:1 on white) */
+  --color-line: #e5e7eb;          /* hairlines */
+  --color-line-strong: #d1d5db;   /* control outlines */
 
-  /* The old blue / indigo / sky / slate scales now follow the palette, so every component changes with it. */
-  --color-blue-50: #f4f9e4; --color-blue-100: #e8f3c4; --color-blue-200: #d6ea95; --color-blue-300: #c2de63; --color-blue-400: #a9c93a;
-  --color-blue-500: #8fae26; --color-blue-600: #6a8419; --color-blue-700: #4f6713; --color-blue-800: #3e5110; --color-blue-900: #2c3a0d;
-  --color-indigo-50: #f4f9e4; --color-indigo-100: #e8f3c4; --color-indigo-700: #4f6713;
-  --color-sky-50: #f4f9e4; --color-sky-100: #e8f3c4; --color-sky-700: #4f6713;
-  --color-slate-50: #f6f8f2; --color-slate-100: #edf1e6; --color-slate-200: #dde4d3; --color-slate-300: #c4cdb8; --color-slate-400: #97a392;
-  --color-slate-500: #6c786b; --color-slate-600: #4b574a; --color-slate-700: #3a473d; --color-slate-800: #24302a; --color-slate-900: #13231c;
+  --color-accent: #4f46e5;        /* indigo-600: primary action */
+  --color-accent-hover: #4338ca;
+  --color-accent-soft: #eef2ff;
+  --color-accent-ink: #3730a3;    /* text and links on light surfaces */
 
-  --font-sans: var(--font-space), "Space Grotesk", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
-  --font-display: var(--font-archivo), Archivo, "Arial Narrow", ui-sans-serif, system-ui, sans-serif;
+  /* Old names, new values. */
+  --color-brand: #6366f1;         /* progress, active marks */
+  --color-brand-deep: #4338ca;    /* links */
+  --color-brand-soft: #eef2ff;
+  --color-lime: #a5b4fc;          /* light accent: text on dark chips */
+  --color-night: #111827;         /* dark chips, tooltips */
+  --color-night-2: #1f2937;
+  --color-crimson: #dc2626;
+  --color-ink: #f1f2f5;
+  --color-panel: #f1f2f5;
+
+  /* The blue / indigo / sky scales are the accent; slate is the neutral grey. */
+  --color-blue-50: #eef2ff; --color-blue-100: #e0e7ff; --color-blue-200: #c7d2fe; --color-blue-300: #a5b4fc; --color-blue-400: #818cf8;
+  --color-blue-500: #6366f1; --color-blue-600: #4f46e5; --color-blue-700: #4338ca; --color-blue-800: #3730a3; --color-blue-900: #312e81;
+  --color-sky-50: #eef2ff; --color-sky-100: #e0e7ff; --color-sky-700: #4338ca;
+  --color-slate-50: #f9fafb; --color-slate-100: #f3f4f6; --color-slate-200: #e5e7eb; --color-slate-300: #d1d5db; --color-slate-400: #9ca3af;
+  --color-slate-500: #6b7280; --color-slate-600: #4b5563; --color-slate-700: #374151; --color-slate-800: #1f2937; --color-slate-900: #111827;
+
+  --font-sans: var(--font-inter), Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-display: var(--font-inter), Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-mono: var(--font-jetbrains), "JetBrains Mono", ui-monospace, Consolas, monospace;
 
-  --shadow-card: 0 1px 0 rgb(19 35 28 / 0.04), 0 1px 2px rgb(19 35 28 / 0.05);
-  --shadow-pop: 0 18px 40px -18px rgb(19 35 28 / 0.28), 0 2px 6px rgb(19 35 28 / 0.06);
+  --shadow-card: 0 1px 2px rgb(17 24 39 / 0.04);
+  --shadow-pop: 0 12px 32px -12px rgb(17 24 39 / 0.18), 0 2px 6px rgb(17 24 39 / 0.06);
+
+  --animate-fade-in: fade-in 160ms ease-out;
+  @keyframes fade-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 }
 
 @layer base {
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-line); }
-  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-  body { background: var(--color-canvas); color: var(--color-fg-2); font-family: var(--font-sans); }
-  h1, h2, h3 { font-family: var(--font-display); color: var(--color-fg); font-weight: 800; letter-spacing: -0.01em; font-stretch: 90%; }
-  label, p, td, li { font-weight: 400; }
+  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss01"; }
+  body { background: var(--color-canvas); color: var(--color-fg-2); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; }
+  h1, h2, h3 { font-family: var(--font-sans); color: var(--color-fg); font-weight: 600; letter-spacing: -0.011em; }
   button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
-  input::placeholder, textarea::placeholder { color: var(--color-subtle); }
-  ::selection { background: var(--color-lime); color: var(--color-night); }
-  :focus-visible { outline: 2px solid var(--color-brand-deep); outline-offset: 2px; }
+  input::placeholder, textarea::placeholder { color: #9ca3af; }
+  ::selection { background: #c7d2fe; color: #111827; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
   select { background-color: var(--color-surface); }
+  a { text-underline-offset: 2px; }
 }
 
 /* ---------- controls ---------- */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] px-3.5 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50;
 }
-/* Lime with a 1px inset ink ring, as on the reference site. */
 @utility btn-primary {
-  @apply btn;
-  background: var(--color-lime); color: #0b1408;
-  box-shadow: inset 0 0 0 1px rgb(11 20 8 / 0.25);
-  &:hover:not(:disabled) { background: #c6e64a; }
-  &:active:not(:disabled) { transform: translateY(1px); }
+  @apply btn text-white;
+  background: var(--color-accent);
+  box-shadow: 0 1px 2px rgb(79 70 229 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.12);
+  &:hover:not(:disabled) { background: var(--color-accent-hover); }
+  &:active:not(:disabled) { transform: translateY(0.5px); }
 }
 @utility btn-dark {
-  @apply btn;
-  background: var(--color-night); color: #eef3ea;
-  &:hover:not(:disabled) { background: #1b2d24; }
+  @apply btn text-white;
+  background: var(--color-night);
+  &:hover:not(:disabled) { background: #1f2937; }
 }
 @utility btn-ghost {
   @apply btn bg-surface text-fg-2 hover:bg-sunken hover:text-fg;
   box-shadow: inset 0 0 0 1px var(--color-line-strong);
 }
+@utility btn-quiet {
+  @apply btn bg-transparent text-muted hover:bg-sunken hover:text-fg;
+}
 @utility btn-danger {
   @apply btn bg-surface text-red-700 hover:bg-red-50;
-  box-shadow: inset 0 0 0 1px rgb(214 69 69 / 0.35);
+  box-shadow: inset 0 0 0 1px rgb(220 38 38 / 0.35);
 }
 @utility input {
-  @apply w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-fg transition placeholder:text-subtle focus:border-brand-deep focus:outline-hidden;
-  &:focus { box-shadow: 0 0 0 3px rgb(169 201 58 / 0.35); }
+  @apply w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg transition placeholder:text-slate-400 focus:border-accent focus:outline-hidden;
+  &:focus { box-shadow: 0 0 0 3px rgb(79 70 229 / 0.15); }
 }
 @utility label {
   @apply mb-1.5 block text-[13px] font-medium text-fg-2;
@@ -91,95 +104,81 @@
 
 /* ---------- surfaces ---------- */
 @utility card {
-  @apply rounded-[14px] border border-line bg-surface;
+  @apply rounded-xl border border-line bg-surface;
   box-shadow: var(--shadow-card);
 }
-/* A dark card (KPI highlights, the registry header). */
+/* A highlighted summary card (was dark): now a white card with an accent edge. */
 @utility card-dark {
-  @apply rounded-[14px] text-[#eef3ea];
-  background: radial-gradient(120% 120% at 0% 0%, #1b2d24 0%, var(--color-night) 60%);
-  box-shadow: var(--shadow-pop);
+  @apply rounded-xl border border-line bg-surface text-fg;
+  box-shadow: inset 3px 0 0 var(--color-accent), var(--shadow-card);
 }
 @utility pane-title {
-  @apply flex items-center justify-between border-b border-line bg-surface px-4 py-3 text-[13px] font-semibold text-fg;
+  @apply flex items-center justify-between border-b border-line bg-surface px-4 py-2.5 text-[13px] font-semibold text-fg;
 }
 @utility badge {
-  @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium;
+  @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium;
 }
-/* A pill with a hairline outline: labels, chips, filters. */
 @utility pill {
-  @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-[13px] text-fg-2;
+  @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12.5px] text-fg-2;
 }
-/* Mono "eyebrow" label above headings: // SECTION */
+/* Small label above a heading. */
 @utility eyebrow {
-  @apply inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.14em] text-brand-deep uppercase;
+  @apply inline-flex items-center gap-2 text-[12px] font-medium text-subtle;
 }
-/* Display headings: Archivo, heavy, uppercase, condensed. */
+/* Page titles (sentence case; the size comes from the page). */
 @utility display {
-  font-family: var(--font-display);
-  @apply font-black text-fg uppercase;
-  font-stretch: 82%;
-  letter-spacing: -0.015em;
-  line-height: 0.95;
+  @apply font-semibold text-fg;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
-/* A lime highlighter behind a word in a display heading. */
-@utility mark-lime {
-  background: linear-gradient(transparent 58%, var(--color-lime) 58%, var(--color-lime) 92%, transparent 92%);
-  padding: 0 0.08em;
-}
-/* Hairline grid behind hero areas, fading towards the edges. */
-@utility bg-grid {
-  background-image: linear-gradient(to right, rgb(19 35 28 / 0.06) 1px, transparent 1px), linear-gradient(to bottom, rgb(19 35 28 / 0.06) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse 75% 65% at 50% 30%, #000 40%, transparent 100%);
-}
-/* Thin vertical rails that frame the page content. */
-@utility rails {
-  @apply relative mx-auto max-w-[1180px] border-x border-line;
-}
-/* Numbered step chip in pane titles. */
+@utility mark-lime { color: var(--color-accent); }
+@utility bg-grid { background: none; }
+@utility rails { @apply relative mx-auto max-w-[1180px]; }
 @utility step {
-  @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-night px-1.5 font-mono text-[10px] font-semibold text-lime;
+  @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-sunken px-1.5 font-mono text-[10.5px] font-semibold text-muted;
 }
-/* Translucent paper header with a blurred backdrop and a hairline edge. */
 @utility glass {
-  background: rgb(246 248 242 / 0.82);
-  -webkit-backdrop-filter: saturate(160%) blur(16px);
-  backdrop-filter: saturate(160%) blur(16px);
+  background: rgb(255 255 255 / 0.9);
+  -webkit-backdrop-filter: saturate(160%) blur(12px);
+  backdrop-filter: saturate(160%) blur(12px);
   border-bottom: 1px solid var(--color-line);
 }
-/*
-  Capsule tags (main navigation, tabs): plain text; hover gives a pale lime fill; the current page is an ink pill with
-  lime text; keyboard focus gets a visible ring.
-*/
+/* Tabs and segmented choices: plain text; the current one is a white chip with a hairline. */
 @utility capsule {
-  @apply inline-flex shrink-0 items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-sm font-medium text-fg-2 transition;
-  &:hover { background: var(--color-brand-soft); color: var(--color-fg); }
-  &[aria-current="page"], &[aria-selected="true"] { background: var(--color-night); color: var(--color-lime); }
-  &:focus-visible { outline: 2px solid var(--color-brand-deep); outline-offset: 2px; }
+  @apply inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] font-medium text-muted transition-colors;
+  &:hover { background: var(--color-sunken); color: var(--color-fg); }
+  &[aria-current="page"], &[aria-selected="true"] { background: var(--color-surface); color: var(--color-fg); box-shadow: 0 0 0 1px var(--color-line), 0 1px 2px rgb(17 24 39 / 0.06); }
+  &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 }
-/* KPI tile: big mono number, small label. */
+/* A row of capsules in a grey track. */
+@utility segmented {
+  @apply inline-flex items-center gap-0.5 rounded-lg bg-sunken p-0.5;
+}
 @utility kpi {
-  @apply flex flex-col gap-1 rounded-[14px] border border-line bg-surface p-4;
+  @apply flex flex-col gap-1 rounded-xl border border-line bg-surface p-4;
 }
 @utility kpi-value {
-  @apply font-mono text-3xl font-semibold tracking-tight text-fg tabular-nums;
+  @apply text-2xl font-semibold tracking-tight text-fg tabular-nums;
 }
 @utility kpi-label {
-  @apply font-mono text-[11px] tracking-[0.12em] text-subtle uppercase;
+  @apply text-[12.5px] font-medium text-subtle;
 }
-/* Severity chips: colour plus the word (never colour alone). */
-@utility sev { @apply inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tracking-wide uppercase; }
-@utility sev-critical { @apply sev bg-[#2b0c0c] text-[#ffb4b4]; }
-@utility sev-high { @apply sev bg-red-100 text-red-800; }
-@utility sev-medium { @apply sev bg-amber-100 text-amber-800; }
-@utility sev-low { @apply sev bg-[#e8f3c4] text-[#3e5110]; }
-@utility sev-info { @apply sev bg-sunken text-muted; }
-/* Skeleton block while a section loads. */
+/* Sidebar navigation item. */
+@utility nav-item {
+  @apply flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium text-muted transition-colors;
+  &:hover { background: var(--color-sunken); color: var(--color-fg); }
+  &[aria-current="page"] { background: var(--color-accent-soft); color: var(--color-accent-ink); }
+}
+/* Severity chips: colour plus the word. */
+@utility sev { @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium; }
+@utility sev-critical { @apply sev bg-red-600 text-white; }
+@utility sev-high { @apply sev bg-red-50 text-red-700 ring-1 ring-red-200 ring-inset; }
+@utility sev-medium { @apply sev bg-amber-50 text-amber-800 ring-1 ring-amber-200 ring-inset; }
+@utility sev-low { @apply sev bg-sky-50 text-blue-800 ring-1 ring-blue-200 ring-inset; }
+@utility sev-info { @apply sev bg-sunken text-muted ring-1 ring-line ring-inset; }
 @utility skeleton {
   @apply animate-pulse rounded-md bg-slate-100;
 }
-/* Swipeable rows without a visible scrollbar. */
 @utility no-scrollbar {
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }
