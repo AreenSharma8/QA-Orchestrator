@@ -25,11 +25,28 @@ test("module status: never PASSED unless selected and run; access-bound modules 
   assert.equal(moduleStatus(m("accessibility"), { selected: false, ran: false, active: 2, unconfirmed: 0 }), "NOT_SELECTED");
   assert.equal(moduleStatus(m("accessibility"), { selected: true, ran: true, active: 2, unconfirmed: 0 }), "FAILED");
   assert.equal(moduleStatus(m("accessibility"), { selected: true, ran: true, active: 0, unconfirmed: 1 }), "WARNING");
-  assert.equal(moduleStatus(m("load"), { selected: true, ran: true, active: 0, unconfirmed: 0 }), "NOT_TESTED");
-  assert.equal(moduleStatus(m("infrastructure"), { selected: true, ran: true, active: 0, unconfirmed: 0 }), "REQUIRES_ACCESS");
+  // Load, reliability, data and infrastructure run only behind an approval or the owner's connection: each says what it needs.
+  for (const id of ["load", "reliability", "data", "infrastructure"]) { assert.equal(m(id).support, "partial"); assert.ok(m(id).needs, id); }
+  assert.equal(moduleStatus(m("load"), { selected: true, ran: false, active: 0, unconfirmed: 0 }), "NOT_TESTED", "blocked without an approval: not run, never passed");
   assert.equal(moduleOf({ category: "http", check: "http_500", route: "/cart", request: { path: "/api/cart" } }), "api");
   assert.equal(moduleOf({ category: "http", check: "http_500", route: "/status", request: { path: "/status" } }), "functional");
   assert.equal(moduleOf({ category: "visual", check: "cross_browser" }), "crossBrowser");
 });
 
 // SEO rules are tested in tests/seo.test.ts.
+
+test("before the run: which selected modules will not run under a scan profile, and why", async () => {
+  const { moduleReadiness } = await import("@qa/core/modules.ts");
+  const env = { gridEnabled: true, loadApproved: false, dataConnected: false, telemetryConnected: false };
+  assert.deepEqual(moduleReadiness("crossBrowser", "quick", env), { runs: "no", reason: "a Quick scan does not include the cross-browser grid", fix: { profile: "standard" } });
+  assert.equal(moduleReadiness("crossBrowser", "standard", env).runs, "yes");
+  assert.match(moduleReadiness("crossBrowser", "full", { ...env, gridEnabled: false }).reason ?? "", /turned off in Settings/);
+  assert.equal(moduleReadiness("functional", "quick", env).runs, "limited", "no control-by-control exploration in a Quick scan");
+  assert.equal(moduleReadiness("functional", "standard", env).runs, "yes");
+  assert.equal(moduleReadiness("performance", "quick", env).runs, "limited", "no Lighthouse in a Quick scan");
+  assert.equal(moduleReadiness("load", "full", env).runs, "no", "never without an approval record");
+  assert.equal(moduleReadiness("data", "standard", env).runs, "no");
+  assert.equal(moduleReadiness("data", "standard", { ...env, dataConnected: true }).runs, "yes");
+  assert.equal(moduleReadiness("infrastructure", "standard", { ...env, telemetryConnected: true }).runs, "yes");
+  for (const id of ["api", "security", "visual", "accessibility", "seo", "reliability"] as const) assert.equal(moduleReadiness(id, "quick", env).runs, "yes", id);
+});

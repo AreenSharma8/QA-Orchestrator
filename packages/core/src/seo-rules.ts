@@ -36,6 +36,10 @@ export const SEO_RULES: Record<string, SeoRule> = {
   sitemap_invalid: { label: "Sitemap is not a valid sitemap", severity: "LOW", why: "a sitemap that is not <urlset> or <sitemapindex> XML is ignored" },
   sitemap_broken: { label: "Sitemap lists pages that do not load", severity: "LOW", why: "search engines are sent to broken or missing pages" },
   h1_missing: { label: "Page has no main heading (h1)", severity: "INFO", why: "a main heading states what the page is about" },
+  og_missing: { label: "No Open Graph title or image", severity: "INFO", why: "links shared on social networks and chat apps show no title or picture (Open Graph protocol)" },
+  redirect_chain: { label: "Page reached through a chain of redirects", severity: "LOW", why: "each extra hop costs time and crawl budget; link to the final address (Google follows up to 10 hops)" },
+  redirect_loop: { label: "Redirect loop", severity: "MEDIUM", why: "the page redirects in a circle: neither visitors nor crawlers can reach it" },
+  duplicate_content: { label: "Several pages have the same content", severity: "LOW", why: "search engines pick one of the copies; set a canonical URL or merge the pages" },
 };
 /** Paths where noindex is intended. */
 export const PRIVATE_PATH = /\/(log-?in|sign-?in|sign-?up|register|account|profile|my-?account|cart|basket|checkout|orders?|search|admin|dashboard|password|reset|logout)(\/|$|\?)/i;
