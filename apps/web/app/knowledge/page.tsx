@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import { PasswordGate, TopBar, useMe } from "@/components/shell";
+import { PasswordGate, useMe, AppShell } from "@/components/shell";
 import { Boundary, EmptyState, Load, useResource } from "@/components/states";
 
 /**
@@ -19,7 +19,7 @@ const SOURCE: Record<Source, { label: string; cls: string; help: string }> = {
   llm_unverified: { label: "Unverified", cls: "bg-slate-100 text-fg-2 ring-1 ring-line-strong", help: "The model's guess; not reused" },
 };
 const FILTERS: [string, string][] = [["all", "All"], ["human", "Set by people"], ["verified", "Verified"], ["llm_unverified", "Unverified"]];
-const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-subtle";
+const th = "px-3 py-2 text-left text-[12px] font-medium text-subtle";
 const when = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—");
 
 export default function Knowledge() {
@@ -29,11 +29,10 @@ export default function Knowledge() {
   useEffect(() => { if (!domain && sites.data?.length) setDomain(sites.data[0].domain); }, [sites.data, domain]);
   return (
     <PasswordGate me={me} status={status} error={error} onRetry={reload}>
-      <div className="flex h-screen flex-col">
-        <TopBar me={me} />
-        <main className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[1180px] px-4 py-8 sm:px-6 sm:py-10">
-          <h1 className="display mb-2 text-3xl sm:text-4xl">Knowledge</h1>
-          <p className="mb-6 max-w-3xl text-sm text-muted">What the explorer learnt about each site: the intent of every control it met. It reuses a label only when an action on that control passed every check, or when someone set it here. Fix a wrong label and every later run uses yours.</p>
+      <AppShell me={me}>
+        <div><div className="mx-auto max-w-[1120px] px-4 py-6 sm:px-8 sm:py-8">
+          <h1 className="display text-2xl">Knowledge</h1>
+          <p className="mb-6 mt-1 max-w-2xl text-[13.5px] text-muted">What the explorer learnt about each site: the intent of every control it met. It reuses a label only when an action on that control passed every check, or when someone set it here. Fix a wrong label and every later run uses yours.</p>
           <Boundary what="the knowledge">
             <Load r={sites} what="the sites" rows={2} empty={(d) => !d.length && (
               <EmptyState title="Nothing learnt yet">
@@ -56,8 +55,8 @@ export default function Knowledge() {
               )}
             </Load>
           </Boundary>
-        </div></main>
-      </div>
+        </div></div>
+      </AppShell>
     </PasswordGate>
   );
 }
