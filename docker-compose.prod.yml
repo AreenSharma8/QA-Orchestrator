@@ -1,0 +1,85 @@
+# Production on one server: HTTPS proxy, web app, API, run worker, PostgreSQL, Redis, daily backups.
+# Start and update it with scripts/deploy.mjs (README, "Production"); settings come from .env.production.
+name: qa-orchestrator
+x-app: &app
+  image: qa-app:${VERSION:?set by scripts/deploy.mjs}
+  build: { context: ., dockerfile: docker/Dockerfile.app, args: { VERSION: "${VERSION}" } }
+  env_file: [.env.production]
+  init: true
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: &logs { driver: json-file, options: { max-size: "20m", max-file: "5" } }
+  volumes: ["appdata:/data"]
+  depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy } }
+x-app-env: &app-env
+  DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set it in .env.production}@postgres:5432/qa
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env.production}@redis:6379
+  APP_ORIGIN: ${APP_ORIGIN:?set it in .env.production, e.g. https://qa.example.com}
+  QA_VAULT_KEY: ${QA_VAULT_KEY:?set it in .env.production}
+  QA_WEB_WORKER: "0"            # runs belong to the worker container
+  QA_GRID: "0"                  # the cross-browser grid starts Docker containers, which these containers must not do
+  QA_TRUST_PROXY: uniquelocal   # the proxy below is the only way in
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    environment: { SITE_ADDRESS: "${SITE_ADDRESS:?set it in .env.production, e.g. qa.example.com}" }
+    volumes: ["./docker/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    logging: *logs
+    depends_on: [api, web]
+  web:
+    image: qa-web:${VERSION}
+    build: { context: ., dockerfile: docker/Dockerfile.web }
+    init: true
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging: *logs
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 10s, timeout: 5s, start_period: 20s, retries: 6 }
+  api:
+    <<: *app
+    environment: *app-env
+    stop_grace_period: 15s
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 10s, timeout: 5s, start_period: 60s, retries: 6 }
+  worker:
+    <<: *app
+    command: ["node", "--import", "tsx", "apps/worker/src/main.ts"]
+    environment: { <<: *app-env, QA_WORKER_HEALTH_PORT: "8091" }
+    shm_size: 1gb                # Chromium
+    stop_grace_period: 20m       # an update waits for the running test instead of cutting it off
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, start_period: 60s, retries: 6 }
+    depends_on: { api: { condition: service_healthy } } # the API brings the database up to date first
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", POSTGRES_DB: qa }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    shm_size: 256mb
+    logging: *logs
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d qa"], interval: 5s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
+    environment: { REDIS_PASSWORD: "${REDIS_PASSWORD}" }
+    volumes: ["redisdata:/data"]
+    logging: *logs
+    healthcheck: { test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"], interval: 5s, retries: 20 }
+  backup:
+    image: pgvector/pgvector:pg16
+    entrypoint: ["sh", "/backup.sh"]
+    command: ["loop"]
+    init: true
+    restart: unless-stopped
+    environment: { PGHOST: postgres, PGUSER: postgres, PGPASSWORD: "${POSTGRES_PASSWORD}", PGDATABASE: qa, BACKUP_KEEP: "${BACKUP_KEEP:-14}", BACKUP_EVERY_S: "${BACKUP_EVERY_S:-86400}" }
+    volumes: ["./docker/backup.sh:/backup.sh:ro", "${QA_BACKUP_DIR:-./backups}:/backups"]
+    logging: *logs
+    depends_on: { postgres: { condition: service_healthy } }
+    healthcheck: { test: ["CMD", "sh", "/backup.sh", "healthy"], interval: 60s, start_period: 300s, retries: 3 }
+volumes:
+  pgdata: {}
+  redisdata: {}
+  appdata: {}
+  caddy: {}

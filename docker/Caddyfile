@@ -1,0 +1,26 @@
+# The only door to the outside. Caddy gets and renews the HTTPS certificate for SITE_ADDRESS by itself.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# Operations pages are for the inside only.
+	@ops path /metrics /ops/* /readyz /healthz
+	respond @ops 404
+	handle /api/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+			lb_try_duration 20s
+		}
+	}
+	handle {
+		reverse_proxy web:3000 {
+			lb_try_duration 20s
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
