@@ -12,9 +12,30 @@ import { isPrivateHost } from "@qa/core/scope.ts";
  * response-header and cookie checks on the target, and checks on the traffic the run captured.
  * Findings are things to review and report; none of this is an active penetration test.
  */
-export interface SecFinding { id: string; risk: "High" | "Medium" | "Low" | "Info"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }
-export interface SecResult { findings: SecFinding[]; zap: { ran: boolean; note: string; alerts: number }; checked: string[]; /** The exposed-file and security.txt checks ran. */ filesChecked?: boolean }
+export interface SecFinding { id: string; risk: "High" | "Medium" | "Low" | "Info"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string; falsePositive?: string }
+export interface SecResult { findings: SecFinding[]; /** Alerts known to be false alarms, each with its reason: listed as such, not counted. */ dismissed?: SecFinding[]; zap: { ran: boolean; note: string; alerts: number }; checked: string[]; /** The exposed-file and security.txt checks ran. */ filesChecked?: boolean }
 export interface PageNotes { tokenKeys: string[]; loginPostUrl?: string }
+
+/** Pages whose job is to show code: documentation, guides, articles, and the text copies of them made for AI tools. */
+export const DOC_PAGE = /(^|\/)(docs?|documentation|learn|guides?|tutorials?|blog|articles?|reference|examples?|handbook|wiki)(\/|$)|\/llms(-full)?\.txt$/i;
+const CODE_ALERT = /^Source Code Disclosure\b/i;
+/** Alerts that only say a public answer can be cached. The scan is signed out: everything it sees is public. */
+const CACHE_ALERT = /^(Re-examine Cache-control Directives|(Non-)?Storable( (and|but) (Non-)?Cacheable)? Content)$/i;
+/**
+ * Alerts that are not problems, each with its reason. Code alerts match text that looks like code: on documentation that
+ * is the content; anywhere else it stays a finding.
+ */
+export function dismissFalseAlarms(all: SecFinding[]): { findings: SecFinding[]; dismissed: SecFinding[] } {
+  const why = (f: SecFinding) => (CODE_ALERT.test(f.title) && f.where.length > 0 && f.where.every((w) => DOC_PAGE.test(w)) ? "the matched text is a code example or prose on documentation pages, not leaked source code"
+    : CACHE_ALERT.test(f.title) && f.source === "OWASP ZAP baseline" ? "the scan was signed out, so these are public pages: storing them in a cache is normal and makes the site faster" : undefined);
+  return { findings: all.filter((f) => !why(f)), dismissed: all.flatMap((f) => { const falsePositive = why(f); return falsePositive ? [{ ...f, falsePositive }] : []; }) };
+}
+/** Optional isolation headers: ZAP rates them Low on every site, whether or not they would help. Stated as information, with what they do and may break. */
+const OPTIONAL_HEADERS: [RegExp, string, string][] = [
+  [/^Cross-Origin-Embedder-Policy/i, "An opt-in header that only pages using shared memory or precise timers (SharedArrayBuffer) need. With \"require-corp\", files from other sites that do not opt in (fonts, analytics, images, videos) are blocked.", "Do not add it unless a page needs cross-origin isolation."],
+  [/^Cross-Origin-Opener-Policy/i, "An optional protection that stops other sites' windows from keeping a link to this page. It helps most on pages with accounts or private data.", "Optional: Cross-Origin-Opener-Policy: same-origin. Test sign-in or payment pop-ups first; they can stop working."],
+  [/^Cross-Origin-Resource-Policy/i, "An optional protection that stops other sites from embedding this site's files. It helps most for files with private data.", "Optional: Cross-Origin-Resource-Policy: same-origin for private files. Leave it off images and files that other sites should be able to show."],
+];
 
 const RISK_ORDER = { High: 0, Medium: 1, Low: 2, Info: 3 } as const;
 const strip = (h: string) => String(h ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -96,6 +117,24 @@ export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes)
   return out;
 }
 
+/** The first pages of an alert. For code alerts, pages that are not documentation come first, so the cut never hides one. */
+const wherePaths = (name: string, paths: string[]) => { const u = [...new Set(paths)]; return (CODE_ALERT.test(name) ? u.sort((a, b) => Number(DOC_PAGE.test(a)) - Number(DOC_PAGE.test(b))) : u).slice(0, 6); };
+export interface ZapReport { site?: { alerts?: { name: string; riskcode: string; desc: string; solution: string; cweid?: string; /** ZAP lists only a few of the pages. */ systemic?: boolean; instances?: { uri: string; evidence?: string }[] }[] }[] }
+/** ZAP's report as findings. Its integrity alert on Google Fonts is information: that stylesheet differs per browser, so a fixed hash would block it. */
+export function zapFindings(z: ZapReport): SecFinding[] {
+  const out: SecFinding[] = [];
+  for (const site of z.site ?? []) for (const a of site.alerts ?? []) {
+    const list = a.instances ?? [], risk = (({ "3": "High", "2": "Medium", "1": "Low" } as Record<string, SecFinding["risk"]>)[a.riskcode] ?? "Info");
+    const where = wherePaths(a.name, list.map((x) => pathOf(x.uri)));
+    if (CODE_ALERT.test(a.name) && a.systemic) where.splice(5, 1, "(and pages the scanner did not list)");
+    const fonts = /^Sub Resource Integrity/i.test(a.name) && list.length > 0 && list.every((x) => /(href|src)=["']https:\/\/fonts\.googleapis\.com\//i.test(x.evidence ?? ""));
+    const optional = OPTIONAL_HEADERS.find(([re]) => re.test(a.name));
+    out.push({ id: "", risk: fonts || optional ? "Info" : risk, title: a.name, where, source: "OWASP ZAP baseline", cwe: a.cweid && a.cweid !== "-1" ? a.cweid : undefined,
+      description: fonts ? "Every listed case is the Google Fonts stylesheet. Google sends different contents to different browsers, so an integrity hash would block the fonts for some visitors: do not add one." : optional?.[1] ?? strip(a.desc).slice(0, 500),
+      solution: fonts ? "Nothing is required. To remove the dependency on Google, host the font files on your own site." : optional?.[2] ?? strip(a.solution).slice(0, 400) });
+  }
+  return out;
+}
 export interface ZapResult { ran: boolean; note: string; findings: SecFinding[] }
 /**
  * OWASP ZAP baseline in Docker (passive): returns alerts as findings. The container is named so that a timeout or
@@ -125,12 +164,7 @@ export async function zapBaseline(target: string, outDir: string, timeoutMs: num
   writeSteady(path.join(dir, "zap.log"), log);
   const f = path.join(dir, "zap.json");
   if (!fs.existsSync(f)) return { ran: false, note: `OWASP ZAP did not produce a report${/timed out/.test(log) ? " in time" : ""} (see zap/zap.log).`, findings: [] };
-  const z = JSON.parse(fs.readFileSync(f, "utf8")) as { site?: { alerts?: { name: string; riskcode: string; desc: string; solution: string; cweid?: string; instances?: { uri: string }[] }[] }[] };
-  const findings: SecFinding[] = [];
-  for (const site of z.site ?? []) for (const a of site.alerts ?? []) {
-    const risk = (({ "3": "High", "2": "Medium", "1": "Low" } as Record<string, SecFinding["risk"]>)[a.riskcode] ?? "Info");
-    findings.push({ id: "", risk, title: a.name, where: [...new Set((a.instances ?? []).map((x) => pathOf(x.uri)))].slice(0, 6), description: strip(a.desc).slice(0, 500), solution: strip(a.solution).slice(0, 400), source: "OWASP ZAP baseline", cwe: a.cweid && a.cweid !== "-1" ? a.cweid : undefined });
-  }
+  const findings = zapFindings(JSON.parse(fs.readFileSync(f, "utf8")) as ZapReport);
   return { ran: true, note: `OWASP ZAP baseline ran (passive scan, 1-minute spider): ${findings.length} alert type(s).`, findings };
 }
 
@@ -138,20 +172,39 @@ export async function zapBaseline(target: string, outDir: string, timeoutMs: num
 const KEY: [RegExp, string][] = [[/content security policy|csp/i, "csp"], [/clickjacking|x-frame/i, "frame"], [/x-content-type/i, "nosniff"], [/strict-transport|hsts/i, "hsts"], [/x-powered-by|server leaks|version (information )?disclos|technology or version/i, "server"]];
 const keyOf = (t: string) => KEY.find(([re]) => re.test(t))?.[1];
 
+/** An https site must not also answer on plain http: visitors who type the address stay on a connection anyone can read or change. */
+export async function plainHttpCheck(target: string, get: typeof fetch = fetch): Promise<SecFinding[]> {
+  const u = new URL(target); if (u.protocol !== "https:" || u.port) return [];
+  u.protocol = "http:"; u.search = "";
+  let next = u.toString();
+  for (let i = 0; i < 4; i++) {
+    const r = await get(next, { redirect: "manual", headers: { "user-agent": "AgenticQA-SecurityCheck/1.0" }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+    if (!r || r.status >= 400) return []; // http is closed, or refuses
+    const to = r.status >= 300 ? r.headers.get("location") : undefined;
+    if (!to) return r.status >= 300 ? [] : [{ id: "", risk: "Medium", title: "Site opens over plain HTTP without switching to HTTPS", where: [u.pathname], source: "Header check", cwe: "319",
+      description: `${next} answers with the page itself (HTTP ${r.status}) instead of sending visitors to https. On a shared network, someone could read or change what they see.`,
+      solution: "Redirect every http:// address to https:// (on Cloudflare: SSL/TLS, Edge Certificates, Always Use HTTPS). Then add Strict-Transport-Security." }];
+    next = new URL(to, next).toString(); if (next.startsWith("https:")) return [];
+  }
+  return [];
+}
+
 export async function securityCheck(target: string, outDir: string, net: NetEntry[], notes: PageNotes, o: { zapTimeoutMs?: number; zap?: Promise<ZapResult> } = {}): Promise<SecResult> {
   // o.zap: a scan the runner started at the beginning of the run (it only needs the public site)
-  const [hdr, zap, files] = await Promise.all([headerChecks(target), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000), exposureChecks(target).catch(() => [] as SecFinding[])]);
+  const [hdr, plain, zap, files] = await Promise.all([headerChecks(target), plainHttpCheck(target).catch(() => [] as SecFinding[]), o.zap ?? zapBaseline(target, outDir, o.zapTimeoutMs ?? 480_000), exposureChecks(target).catch(() => [] as SecFinding[])]);
   const traffic = trafficChecks(target, net, notes);
   const merged: SecFinding[] = [];
-  for (const f of [...zap.findings, ...hdr, ...traffic, ...files]) {
+  for (const f of [...zap.findings, ...hdr, ...plain, ...traffic, ...files]) {
     const k = keyOf(f.title), same = k ? merged.find((m) => keyOf(m.title) === k) : undefined;
     if (same) { if (!same.source.includes(f.source)) same.source += ` + ${f.source}`; same.where = [...new Set([...same.where, ...f.where])].slice(0, 6); continue; }
     merged.push({ ...f });
   }
   merged.sort((a, b) => RISK_ORDER[a.risk] - RISK_ORDER[b.risk]);
-  merged.forEach((f, i) => (f.id = `S${i + 1}`));
-  const res: SecResult = { findings: merged, zap: { ran: zap.ran, note: zap.note, alerts: zap.findings.length },
-    checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage", "Exposed files (.git, .env, .DS_Store, server-status)", "security.txt (RFC 9116)"], filesChecked: true };
+  const { findings, dismissed } = dismissFalseAlarms(merged);
+  findings.forEach((f, i) => (f.id = `S${i + 1}`));
+  const left = dismissed.length ? ` Left out as a false alarm: ${dismissed.map((f) => `${f.title} (${f.falsePositive})`).join("; ")}.` : "";
+  const res: SecResult = { findings, ...(dismissed.length ? { dismissed } : {}), zap: { ran: zap.ran, note: zap.note + left, alerts: zap.findings.length },
+    checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Plain HTTP moves to HTTPS", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage", "Exposed files (.git, .env, .DS_Store, server-status)", "security.txt (RFC 9116)"], filesChecked: true };
   writeSteady(path.join(outDir, "security.json"), JSON.stringify(res, null, 2));
   return res;
 }
