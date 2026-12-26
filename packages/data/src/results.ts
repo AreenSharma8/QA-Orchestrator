@@ -173,6 +173,7 @@ export function buildResults(outDir: string, runId: string, host: string, module
     const rules = latencyRules();
     for (const [route, t] of timings) for (const m of PAGE_METRICS) {
       const base = { moduleId: "performance" as const, ruleId: `latency:${m.replace(/Ms$/, "")}`, routeTemplate: route, target: t.path, title: `${rules[m].label} · ${t.path}`, source: "measurement" as const };
+      if (t.unreliable && m !== "cls") { add({ ...base, status: "INCONCLUSIVE", reason: `not judged: ${t.unreliable}` }); continue; }
       if (m === "readyMs" && t.readyTimeout) {
         // The main window waits past the limit, so not ready there is a measured fail; a walk-through tab waits less: unknown.
         if (t.where === "main" || t.maxWaitMs > rules.readyMs.poor) add({ ...base, status: "FAILED", advisory: true, assertions: [{ id: "ready", expected: `≤ ${formatMetric(m, rules.readyMs.poor)}`, actual: `not ready after ${formatMetric(m, t.maxWaitMs)}`, passed: false, message: t.pending?.length ? `the site's own requests still running: ${t.pending.join(", ")}` : "the page had not finished loading (no load event)" }] });

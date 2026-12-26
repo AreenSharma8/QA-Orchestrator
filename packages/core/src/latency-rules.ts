@@ -61,6 +61,31 @@ export interface PageTiming {
   where: "main" | "walk-through"; maxWaitMs: number;
   /** Why FCP and LCP are unknown (paint times could not be trusted), when they are. */
   paintNote?: string;
+  /** Why this load says nothing about the page's speed (the connection to the site was slow), when it does not. */
+  unreliable?: string;
+}
+
+/** Setting up a connection (TCP and TLS) takes 2 to 3 round trips: above 1 s, the line is slow, whatever the page does. */
+export const SLOW_CONNECT_MS = 1000;
+/** One bare round trip. The far side of the world is about 300 ms away. */
+export const SLOW_ROUND_TRIP_MS = 500;
+export const slowConnection = (t: { connectMs?: number }) => ((t.connectMs ?? 0) > SLOW_CONNECT_MS
+  ? `connecting to the site alone took ${formatMetric("ttfbMs", t.connectMs!)}, so the time measured is not the page's own speed` : undefined);
+
+/**
+ * Is a page that was slow once really slow? `again`: the same page opened again. `roundTrips`: bare connections to the
+ * site (undefined: no answer). Slow only when every load was, on a connection that is not itself the reason.
+ */
+export function judgeSlowPage(first: PageTiming, again: PageTiming[], roundTrips: (number | undefined)[]): { verdict: "slow" | "once" | "connection"; reason: string } {
+  const poor = (t: PageTiming) => !!t.readyTimeout || rate("readyMs", t.readyMs ?? 0) === "poor";
+  const say = (t: PageTiming) => (t.readyTimeout ? `not ready after ${(t.maxWaitMs / 1000).toFixed(0)} s` : `${((t.readyMs ?? 0) / 1000).toFixed(1)} s`);
+  const fast = again.find((t) => !poor(t));
+  if (fast) return { verdict: "once", reason: `it took ${say(first)} once, then ${say(fast)}` };
+  const trips = roundTrips.map((x) => x ?? Infinity).sort((a, b) => a - b), mid = trips.length ? trips[trips.length >> 1] : 0;
+  if (mid > SLOW_ROUND_TRIP_MS) return { verdict: "connection", reason: mid === Infinity ? "the site did not accept a bare connection within 5 s" : `one round trip to the site took ${Math.round(mid)} ms` };
+  const loads = [first, ...again], bad = loads.filter((t) => slowConnection(t));
+  if (bad.length === loads.length) return { verdict: "connection", reason: slowConnection(bad[0])! };
+  return { verdict: "slow", reason: again.length ? `slow in all ${loads.length} loads (${loads.map(say).join(", ")})${trips.length ? `; one round trip to the site takes ${Math.round(mid)} ms` : ""}` : "measured once (no time left to open it again)" };
 }
 
 /**

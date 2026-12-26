@@ -1,5 +1,6 @@
-import type { Page, Request } from "playwright";
-import type { PageTiming } from "@qa/core/latency-rules.ts";
+import type { BrowserContext, Page, Request } from "playwright";
+import net from "node:net";
+import { slowConnection, type PageTiming } from "@qa/core/latency-rules.ts";
 import { NAME_SHIM } from "./discovery/discover.ts";
 
 /**
@@ -115,6 +116,36 @@ export async function measurePage(page: Page, t: RequestTracker, o: { where: Pag
     path: p, url, at: new Date().toISOString(), ...b,
     // Ready = the later of the load event and the last of the site's own requests (both from navigation start).
     ...(ready.timeout ? { readyTimeout: true, pending: pending.slice(0, 5) } : { readyMs: Math.max(ready.readyMs ?? 0, b.loadMs ?? 0) }),
-    requests: t.count(), where: o.where, maxWaitMs: o.maxWaitMs, ...(paintNote ? { paintNote } : {}),
+    requests: t.count(), where: o.where, maxWaitMs: o.maxWaitMs, ...(paintNote ? { paintNote } : {}), ...(slowConnection(b) ? { unreliable: slowConnection(b) } : {}),
   };
+}
+
+/** The time of bare connections to the site, one after another: the line's round trip, without any work by the site. */
+export async function roundTrips(url: string, n = 3, timeoutMs = 5000): Promise<(number | undefined)[]> {
+  const u = new URL(url), port = Number(u.port) || (u.protocol === "https:" ? 443 : 80), host = u.hostname.replace(/^\[|\]$/g, ""), out: (number | undefined)[] = [];
+  for (let i = 0; i <= n; i++) {
+    const ms = await new Promise<number | undefined>((res) => {
+      const t = performance.now(), s = net.connect({ host, port }), end = (v?: number) => { s.destroy(); res(v); };
+      s.setTimeout(timeoutMs, () => end()); s.once("connect", () => end(performance.now() - t)); s.once("error", () => end());
+    });
+    if (i || ms === undefined) out.push(ms); // the first one also looked up the name: not counted when it worked
+    if (out.length === n) break;
+  }
+  return out;
+}
+
+/** Opens a page again in tabs of its own (the run's page is left alone) until it is fast, at most `max` times. */
+export async function measureAgain(ctx: BrowserContext, url: string, site: string, o: { isSlow: (t: PageTiming) => boolean; maxWaitMs: number; deadline: number; max?: number }): Promise<PageTiming[]> {
+  const out: PageTiming[] = [];
+  for (let i = 0; i < (o.max ?? 2) && Date.now() + o.maxWaitMs + 5000 < o.deadline; i++) {
+    const p = await ctx.newPage().catch(() => undefined); if (!p) break;
+    try {
+      const t = trackRequests(p, site, { frames: true }); await t.ready; t.started = Date.now();
+      const r = await p.goto(url, { waitUntil: "commit", timeout: o.maxWaitMs }).then((x) => x, () => null);
+      if (r && r.status() >= 400) { t.stop(); break; } // refused or failing now: says nothing about speed
+      out.push(await measurePage(p, t, { where: "main", maxWaitMs: o.maxWaitMs }));
+    } catch { break; } finally { await p.close().catch(() => {}); }
+    if (!o.isSlow(out.at(-1)!)) break;
+  }
+  return out;
 }
