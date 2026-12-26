@@ -1,0 +1,4 @@
+# Scripts that run inside Linux containers must keep LF line endings, whatever git does on Windows.
+*.sh text eol=lf
+docker/Caddyfile text eol=lf
+docker/Dockerfile.* text eol=lf
