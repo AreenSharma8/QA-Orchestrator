@@ -1,3 +1,4 @@
+import { pageOf, readCursor } from "@qa/data/page.ts";
 import fs from "node:fs";
 import { ensureRunDir } from "@qa/data/evidence.ts";
 import { redactText } from "@qa/core/redaction.ts";
@@ -72,7 +73,7 @@ async function client(ws: string) {
     const text = await r.text(); let j: unknown; try { j = JSON.parse(text); } catch { j = text; }
     if (!r.ok) {
       const e = j as { errorMessages?: string[]; errors?: Record<string, string> };
-      throw err(r.status === 401 || r.status === 403 ? 502 : 400, `Jira ${r.status}: ${[...(e.errorMessages ?? []), ...Object.entries(e.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join("; ") || String(text).slice(0, 200)}`);
+      throw Object.assign(err(r.status === 401 || r.status === 403 ? 502 : 400, `Jira ${r.status}: ${[...(e.errorMessages ?? []), ...Object.entries(e.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join("; ") || String(text).slice(0, 200)}`), { jiraStatus: r.status });
     }
     return j;
   };
@@ -255,6 +256,11 @@ export async function aiAnalyseDraft(u: AuthUser, id: string) {
   await audit(u.workspaceId, u.id, "draft.ai_rca", { draft: id, model: rca.by });
   return (await db().query("SELECT * FROM app_drafts WHERE id=$1", [id])).rows[0];
 }
+export async function getDraft(ws: string, id: string) {
+  const d = (await db().query("SELECT * FROM app_drafts WHERE id=$1 AND workspace_id=$2", [id, ws])).rows[0];
+  if (!d) throw err(404, "draft not found");
+  return d;
+}
 export async function listDrafts(ws: string, sid: string) {
   return (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY created_at, defect_id", [ws, sid])).rows;
 }
@@ -309,19 +315,34 @@ export function harAround(dir: string, at: string): Buffer | undefined {
 
 export async function pushDraft(u: AuthUser, id: string) {
   // Claim the draft first so two clicks cannot create two tickets.
-  const d = (await db().query("UPDATE app_drafts SET status='failed', error='push in progress', updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status<>'exported' AND (error IS DISTINCT FROM 'push in progress' OR updated_at < now() - interval '5 minutes') RETURNING *", [id, u.workspaceId])).rows[0];
+  // "was_unsure": an earlier push was sent to Jira and its answer never arrived, so the ticket may already exist.
+  const d = (await db().query(`WITH was AS (SELECT id, push_unsure FROM app_drafts WHERE id=$1 AND workspace_id=$2 FOR UPDATE)
+    UPDATE app_drafts d SET status='failed', error='push in progress', updated_at=now() FROM was
+     WHERE d.id=was.id AND d.status<>'exported' AND (d.error IS DISTINCT FROM 'push in progress' OR d.updated_at < now() - interval '5 minutes') RETURNING d.*, was.push_unsure AS was_unsure`, [id, u.workspaceId])).rows[0];
   if (!d) {
     const cur = (await db().query("SELECT status FROM app_drafts WHERE id=$1 AND workspace_id=$2", [id, u.workspaceId])).rows[0];
     throw err(cur ? 409 : 404, cur ? (cur.status === "exported" ? "already exported" : "a push for this draft is already running") : "draft not found");
   }
+  const unsure = (v: boolean) => db().query("UPDATE app_drafts SET push_unsure=$3 WHERE id=$1 AND workspace_id=$2", [id, u.workspaceId, v]);
   try {
     const { s, call } = await client(u.workspaceId);
+    const mark = `qa-ref-${String(id).replace(/[^\w-]/g, "")}`; // on the ticket, so that it can be found again
     // The external-report exit of central redaction: nothing secret goes to Jira, whatever the draft text holds.
-    const fields = { project: { key: s.projectKey }, issuetype: { name: s.issueType }, summary: redactText(d.summary), description: toAdf(redactText(d.description)), labels: d.labels, ...(d.priority ? { priority: { name: d.priority } } : {}) };
-    let created: { id: string; key: string };
-    try { created = (await call("POST", "/rest/api/3/issue", JSON.stringify({ fields }), { "content-type": "application/json" })) as { id: string; key: string }; }
+    const fields = { project: { key: s.projectKey }, issuetype: { name: s.issueType }, summary: redactText(d.summary), description: toAdf(redactText(d.description)), labels: [...d.labels, mark], ...(d.priority ? { priority: { name: d.priority } } : {}) };
+    let created: { id: string; key: string } | undefined;
+    if (d.was_unsure) {
+      const q = new URLSearchParams({ jql: `project = "${s.projectKey}" AND labels = "${mark}"`, fields: "summary", maxResults: "1" });
+      const found = (await call("GET", `/rest/api/3/search/jql?${q}`).catch((e: Error) => { throw err(502, `An earlier push may have created this ticket, and Jira could not be asked (${e.message}). Try again shortly.`); })) as { issues?: { id: string; key: string }[] };
+      created = found.issues?.[0];
+    }
+    const reused = !!created;
+    await unsure(true);
+    if (!created) try { created = (await call("POST", "/rest/api/3/issue", JSON.stringify({ fields }), { "content-type": "application/json" })) as { id: string; key: string }; }
     catch (e) { // some projects hide the priority field; retry once without it
-      if (!/priority/i.test((e as Error).message)) throw e;
+      const st = (e as { jiraStatus?: number }).jiraStatus;
+      if (st && st < 500) await unsure(false); // Jira refused it: nothing was created
+      if (!/priority/i.test((e as Error).message) || !st || st >= 500) throw e;
+      await unsure(true);
       const { priority: _p, ...rest } = fields; created = (await call("POST", "/rest/api/3/issue", JSON.stringify({ fields: rest }), { "content-type": "application/json" })) as { id: string; key: string };
     }
     const dir = await ensureRunDir(d.session_id), defect = readJson<Defect[]>(path.join(dir, "defects.json"), []).find((x) => x.id === d.defect_id);
@@ -335,16 +356,26 @@ export async function pushDraft(u: AuthUser, id: string) {
       addFile(Buffer.from((lines.join("\n") || `No console errors or warnings within 30 s of ${defect.at}.`) + "\n"), "text/plain", `${d.defect_id}-console.log`);
     }
     let attachNote = "";
+    // A ticket found from an earlier push may already have its files: they are added only when it has none.
+    if (reused && files) { const have = (await call("GET", `/rest/api/3/issue/${created.key}`).catch(() => undefined)) as { fields?: { attachment?: unknown[] } } | undefined; if (have?.fields?.attachment?.length) files = 0; }
     if (files) await call("POST", `/rest/api/3/issue/${created.key}/attachments`, form, { "x-atlassian-token": "no-check" }).catch((e: Error) => { attachNote = ` (issue created, attachments failed: ${e.message})`; });
     const url = `${s.baseUrl}/browse/${created.key}`;
-    await db().query("UPDATE app_drafts SET status='exported', jira_key=$3, jira_url=$4, error=$5, exported_by=$6, exported_at=now(), updated_at=now() WHERE id=$1 AND workspace_id=$2",
+    await db().query("UPDATE app_drafts SET status='exported', push_unsure=false, jira_key=$3, jira_url=$4, error=$5, exported_by=$6, exported_at=now(), updated_at=now() WHERE id=$1 AND workspace_id=$2",
       [id, u.workspaceId, created.key, url, attachNote || null, u.id]);
-    await audit(u.workspaceId, u.id, "jira.push", { draft: id, key: created.key, attachments: files });
+    await audit(u.workspaceId, u.id, "jira.push", { draft: id, key: created.key, attachments: files, ...(reused ? { foundFromEarlierPush: true } : {}) });
   } catch (e) {
     await db().query("UPDATE app_drafts SET status='failed', error=$3, updated_at=now() WHERE id=$1 AND workspace_id=$2", [id, u.workspaceId, (e as Error).message.slice(0, 500)]);
     throw e;
   }
   return (await db().query("SELECT * FROM app_drafts WHERE id=$1", [id])).rows[0];
+}
+/** One page of the exported tickets, newest first. */
+export async function pageExports(ws: string, limit: number, cursor?: string) {
+  const at = cursor ? readCursor(cursor) : undefined;
+  return pageOf((await db().query(`SELECT d.id, d.jira_key, d.jira_url, d.summary, d.priority, d.exported_at, d.error, d.session_id, s.target_url, u.email AS exported_by, d.exported_at::text AS cur
+      FROM app_drafts d JOIN app_test_sessions s ON s.id=d.session_id LEFT JOIN app_users u ON u.id=d.exported_by
+     WHERE d.workspace_id=$1 AND d.status='exported' AND ($2::timestamptz IS NULL OR (d.exported_at, d.id) < ($2::timestamptz, $3))
+     ORDER BY d.exported_at DESC, d.id DESC LIMIT $4`, [ws, at?.at ?? null, at?.id ?? "", limit + 1])).rows, limit);
 }
 /** Exported tickets log for the workspace. */
 export async function exportsLog(ws: string) {
