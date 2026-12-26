@@ -23,6 +23,7 @@ before(async () => {
       case "/spa": return html(`<p>SPA page, content long enough.</p><script>history.replaceState({}, "", "/a")</script>`);
       case "/fr": return html(`<p>Localised page content, long enough.</p><script>if ((navigator.language||"").toLowerCase().startsWith("fr")) { console.error("locale crash: missing fr bundle"); }</script>`);
       case "/nolang": return html("<p>No language attribute on this page, content long enough.</p>", false);
+      case "/llms.txt": case "/plain": res.writeHead(200, { "content-type": "text/plain" }); return void res.end("# Shop\nA text file, long enough to look real.");
       default: res.writeHead(404); res.end("not found");
     }
   });
@@ -58,6 +59,8 @@ test("locale: a page that errors only in French is caught; a page with no lang i
   const problems = await checkLocale(browser, origin, ["/fr", "/nolang"], { locale: "fr-FR", max: 5 });
   assert.ok(problems.some((p) => p.kind === "locale_error" && p.page === "/fr"), JSON.stringify(problems));
   assert.ok(problems.some((p) => p.kind === "missing_lang" && p.page === "/nolang"), JSON.stringify(problems));
+  // A text file has no <html> of its own, whatever its address looks like.
+  assert.deepEqual(await checkLocale(browser, origin, ["/llms.txt", "/plain"], { locale: "fr-FR" }), []);
   // A page fine in both languages (/a) produces nothing.
   const clean = await checkLocale(browser, origin, ["/a"], { locale: "fr-FR" });
   assert.equal(clean.length, 0, JSON.stringify(clean));

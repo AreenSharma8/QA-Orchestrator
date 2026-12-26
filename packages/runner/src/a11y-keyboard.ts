@@ -29,22 +29,25 @@ export async function keyboardCheck(page: Page, o: { maxTabs?: number } = {}): P
   }).catch(() => {});
   const seen = new Set<string>(), noFocusStyle: string[] = [];
   let same = 0, last = "", trap: string | undefined, tabs = 0;
-  for (; tabs < Math.min(maxTabs, Math.max(3, focusables + 2)); tabs++) {
+  let inside = 0; // Tab stops within a player or frame do not use up the page's share
+  for (; tabs - inside < Math.min(maxTabs, Math.max(3, focusables + 2)); tabs++) {
     await page.keyboard.press("Tab").catch(() => {});
     const f = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null;
       if (!el || el === document.body || el === document.documentElement) return null;
       const name = `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""} "${(el.innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim().replace(/\s+/g, " ").slice(0, 30)}"`;
       const key = (el: Element) => { const cs = getComputedStyle(el); return [cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 ? `${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineColor}` : "", cs.boxShadow, cs.borderColor, cs.borderWidth, cs.backgroundColor, cs.color, cs.textDecorationLine].join("|"); };
+      // A player, frame or shadow host has its own Tab stops inside. Taking the focus away and giving it back would start
+      // those from the beginning each time, and look like a trap: left alone, and its own focus ring is not ours to judge.
+      const inner = el.tagName === "IFRAME" || !!el.shadowRoot || ((el.tagName === "VIDEO" || el.tagName === "AUDIO") && (el as HTMLMediaElement).controls);
       const focused = key(el);
       // The same element without focus: blur, read, focus again (the focus stays where Tab put it).
-      el.blur(); const plain = key(el); el.focus({ preventScroll: true });
-      // An iframe or shadow host keeps focus inside: its own focus ring is not ours to judge.
-      const inner = el.tagName === "IFRAME" || !!el.shadowRoot;
-      return { name, visible: inner || focused !== plain, path: (() => { const p: string[] = []; let n: Element | null = el; while (n && p.length < 6) { p.unshift(`${n.tagName}:${Array.from(n.parentElement?.children ?? []).indexOf(n)}`); n = n.parentElement; } return p.join(">"); })() };
+      let plain = focused; if (!inner) { el.blur(); plain = key(el); el.focus({ preventScroll: true }); }
+      return { name, inner, visible: inner || focused !== plain, path: (() => { const p: string[] = []; let n: Element | null = el; while (n && p.length < 6) { p.unshift(`${n.tagName}:${Array.from(n.parentElement?.children ?? []).indexOf(n)}`); n = n.parentElement; } return p.join(">"); })() };
     }).catch(() => null);
     if (!f) { same = 0; last = ""; continue; }
-    if (f.path === last) { if (++same >= 3 && seen.size < focusables) { trap = f.name; break; } } else same = 0;
+    if (f.path === last && f.inner) inside++;
+    if (f.path === last) { if (++same >= (f.inner ? 25 : 3) && seen.size < focusables) { trap = f.name; break; } } else same = 0;
     last = f.path;
     if (!seen.has(f.path)) { seen.add(f.path); if (!f.visible && noFocusStyle.length < 8) noFocusStyle.push(f.name); }
   }
@@ -53,7 +56,10 @@ export async function keyboardCheck(page: Page, o: { maxTabs?: number } = {}): P
   // Reflow at 320 px, then fixed bars on a 390 × 844 phone.
   await page.setViewportSize({ width: 320, height: 640 }).catch(() => {}); await page.waitForTimeout(400);
   const reflow = await page.evaluate(() => {
-    const vw = document.documentElement.clientWidth, over = document.documentElement.scrollWidth - vw;
+    // What a person can really scroll: content that the page clips (a moving banner) makes it wider only on paper.
+    const de = document.documentElement, vw = de.clientWidth, ox = getComputedStyle(de).overflowX, view = ox === "visible" ? getComputedStyle(document.body).overflowX : ox;
+    const y = window.scrollY, at = (x: number) => { window.scrollTo({ left: x, top: y, behavior: "instant" as ScrollBehavior }); return Math.abs(window.scrollX); };
+    const over = /hidden|clip/.test(view) ? 0 : Math.max(at(1e5), at(-1e5)); at(0);
     const offenders = over > 1 ? Array.from(document.querySelectorAll("body *")).filter((e) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 0 && r.right > vw + 1 && cs.position !== "fixed" && !(e.parentElement && e.parentElement.getBoundingClientRect().right > vw + 1); })
       .slice(0, 4).map((e) => `${e.tagName.toLowerCase()}${typeof e.className === "string" && e.className.trim() ? `.${e.className.trim().split(/\s+/)[0]}` : ""}`) : [];
     return { overflow: Math.max(0, over), offenders };

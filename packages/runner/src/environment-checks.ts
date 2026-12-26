@@ -60,7 +60,7 @@ export async function checkBackForward(ctx: BrowserContext, origin: string, path
 }
 
 /** Console/page errors on a page, in a context of the given locale and time zone. */
-async function errorsOn(ctx: BrowserContext, url: string): Promise<{ errors: string[]; lang: string | null; ok: boolean }> {
+async function errorsOn(ctx: BrowserContext, url: string): Promise<{ errors: string[]; lang: string | null; ok: boolean; html: boolean }> {
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 200)); });
@@ -68,7 +68,8 @@ async function errorsOn(ctx: BrowserContext, url: string): Promise<{ errors: str
   try {
     const r = await page.goto(url, { waitUntil: "networkidle", timeout: 20_000 }).catch(() => undefined);
     const lang = await page.evaluate(() => document.documentElement.getAttribute("lang")).catch(() => null);
-    return { errors, lang, ok: !!r && r.ok() };
+    // A text, JSON or XML file is shown inside a page the browser makes up: that page's markup is not the site's.
+    return { errors, lang, ok: !!r && r.ok(), html: /html/i.test(r?.headers()["content-type"] ?? "") };
   } finally { await page.close().catch(() => {}); }
 }
 
@@ -81,8 +82,9 @@ export async function checkLocale(browser: Browser, origin: string, paths: strin
     for (const p of [...new Set(paths)].slice(0, opts.max ?? 5)) {
       if (opts.deadline && Date.now() > opts.deadline) break;
       const url = new URL(p, origin).toString();
-      const b = await errorsOn(base, url), o = await errorsOn(other, url);
-      if (b.lang === null) problems.push({ kind: "missing_lang", page: path(url), severity: "low", title: `Page has no language set: ${path(url)}`, detail: `${path(url)} has no lang attribute on <html>.\nExpected: <html lang="…"> so screen readers and translators know the language (WCAG 3.1.1)\nGot: no lang` });
+      const b = await errorsOn(base, url); if (b.ok && !b.html) continue;
+      const o = await errorsOn(other, url);
+      if (b.html && b.lang === null) problems.push({ kind: "missing_lang", page: path(url), severity: "low", title: `Page has no language set: ${path(url)}`, detail: `${path(url)} has no lang attribute on <html>.\nExpected: <html lang="…"> so screen readers and translators know the language (WCAG 3.1.1)\nGot: no lang` });
       const newErrors = o.errors.filter((e) => !b.errors.includes(e));
       if (newErrors.length) problems.push({ kind: "locale_error", page: path(url), severity: "medium", title: `Errors under ${opts.locale ?? "fr-FR"} that do not happen in English on ${path(url)}`, detail: `In a browser set to ${opts.locale ?? "fr-FR"} / ${opts.timezoneId ?? "Asia/Kolkata"}, ${path(url)} logged: ${newErrors.slice(0, 3).join(" | ").slice(0, 300)}.\nExpected: the page works in other languages and time zones\nGot: new error(s) not seen in English` });
     }
