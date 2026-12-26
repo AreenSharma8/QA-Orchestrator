@@ -11,6 +11,7 @@ import { runPipeline } from "@qa/pipeline/pipeline.ts";
 import type { Isolation } from "@qa/runner/executor.ts";
 import { dockerAvailable } from "@qa/runner/executor.ts";
 import { errorHandler, sendFile } from "./http.ts";
+import { observe } from "./observe.ts";
 
 interface RunRequest { project: string; config: QaConfig; repo: string; scope: Scope; isolation: Isolation; zap?: boolean; revision?: string; start?: boolean; }
 
@@ -20,9 +21,9 @@ const timingSafe = (a: string, b: string) => { const x = Buffer.from(a), y = Buf
  * The run worker is its own app (apps/worker). With Redis it runs as a child process (restarted if it dies, stopped with
  * the API); without Redis the queue is in memory and cannot be shared, so the worker is loaded into this process.
  */
-async function startWorkerApp() {
+async function startWorkerApp(): Promise<() => void> {
   const main = fileURLToPath(new URL("../../worker/src/main.ts", import.meta.url));
-  if (!process.env.REDIS_URL) { await import(pathToFileURL(main).href); return; }
+  if (!process.env.REDIS_URL) { await import(pathToFileURL(main).href); return () => {}; }
   let child: ChildProcess | undefined, restarts = 0, stopping = false;
   const run = () => {
     child = spawn(process.execPath, ["--import", "tsx", main], { stdio: "inherit", env: process.env, windowsHide: true });
@@ -35,7 +36,7 @@ async function startWorkerApp() {
   run();
   const stop = () => { stopping = true; child?.kill(); };
   process.on("exit", stop);
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => { stop(); process.exit(0); });
+  return stop;
 }
 
 /** Waits until Postgres answers (every 3 s, a reminder every 30 s); gives up after QA_DB_WAIT_S (default 10 min). */
@@ -76,16 +77,20 @@ export async function serve(port: number): Promise<void> {
     return { run_id: out.run_id, score: out.score.overall, findings: out.findings.length };
   });
 
-  const app = Fastify({ trustProxy: "loopback", bodyLimit: 1024 * 1024 }); // the Next.js dev server proxies /api from localhost
+  // Whose X-Forwarded-For is believed: the Next.js server on this machine, or (QA_TRUST_PROXY=uniquelocal, addresses or
+  // CIDR ranges) the reverse proxy in front. Rate limits and the audit trail depend on it, so never "true".
+  const app = Fastify({ trustProxy: (process.env.QA_TRUST_PROXY ?? "loopback").split(",").map((x) => x.trim()).filter(Boolean), bodyLimit: 1024 * 1024,
+    genReqId: () => crypto.randomUUID(), requestTimeout: 120_000, forceCloseConnections: true });
   app.setErrorHandler(errorHandler);
-  app.get("/healthz", async () => ({ ok: true }));
+  observe(app, timingSafe);
+  let stopWorker = () => {};
   if (webApp) {
     const { migrate } = await import("@qa/data/db.ts");
     const { appRoutes } = await import("./routes.ts");
     await migrate();
     await (await import("./assist.ts")).closeStaleReplies();
     await app.register(appRoutes, { prefix: "/api" });
-    if (process.env.QA_WEB_WORKER !== "0") await startWorkerApp(); // apps/worker: a child process with Redis, in this process without
+    if (process.env.QA_WEB_WORKER !== "0") stopWorker = await startWorkerApp(); // apps/worker: a child process with Redis, in this process without
   }
   // Port 8080 is the API, not the app: a browser that opens it is sent to the web app.
   const appUrl = (process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "");
@@ -132,6 +137,13 @@ export async function serve(port: number): Promise<void> {
     });
   });
 
+  // Asked to stop (a deployment, Ctrl+C): take no new requests, finish the ones being answered, then go.
+  let stopping = false;
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => {
+    if (stopping) return; stopping = true;
+    stopWorker(); setTimeout(() => process.exit(0), 10_000).unref();
+    void app.close().catch(() => {}).then(async () => { if (webApp) await (await import("@qa/data/db.ts")).closeDb().catch(() => {}); process.exit(0); });
+  });
   // Stop when the port is taken instead of running on as a second worker without the port.
   try { await app.listen({ port, host: "::" }); }
   catch (e) { const m = (e as Error).message; console.error(`qa api could not listen on :${port}: ${m}${/EADDRINUSE/.test(m) ? " (another server is already running on this port; stop it first)" : ""}`); process.exit(1); }

@@ -1,3 +1,4 @@
+import { pageOf, readCursor } from "@qa/data/page.ts";
 import { SCAN_PROFILES } from "@qa/core/scan-profile.ts";
 import { checksFor, DEFAULT_MODULES, MODULE_IDS, MODULES, moduleById, moduleReadiness, type ReadinessEnv } from "@qa/core/modules.ts";
 import { gridSettings } from "@qa/data/grid-settings.ts";
@@ -140,6 +141,16 @@ export async function listSessions(ws: string) {
   return (await db().query(
     `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by
        FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by WHERE s.workspace_id=$1 ORDER BY s.created_at DESC LIMIT 200`, [ws])).rows;
+}
+/** One page of the workspace's sessions, newest first. `next` is the cursor of the following page (null: that was all). */
+export async function pageSessions(ws: string, limit: number, cursor?: string) {
+  const at = cursor ? readCursor(cursor) : undefined;
+  const rows = (await db().query(
+    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by, s.created_at::text AS cur
+       FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by
+      WHERE s.workspace_id=$1 AND ($2::timestamptz IS NULL OR (s.created_at, s.id) < ($2::timestamptz, $3))
+      ORDER BY s.created_at DESC, s.id DESC LIMIT $4`, [ws, at?.at ?? null, at?.id ?? "", limit + 1])).rows;
+  return pageOf(rows, limit);
 }
 export async function getSession(u: AuthUser, sid: string) {
   const s = await load(u, sid);

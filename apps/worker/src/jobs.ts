@@ -2,6 +2,7 @@ import path from "node:path";
 import { loadImages } from "@qa/data/uploads.ts";
 import type { ImageIn } from "@qa/ai/client.ts";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import { Worker, DelayedError } from "bullmq";
 import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile, RetryLater, deliver, memoryQueued, runQueue, type RunJob } from "@qa/data/runs.ts";
 import { activeRunOf, getRun, heartbeat, noteRun, runningOnProject, saveDefects, saveSteps, transition, type RunRow } from "@qa/data/runstore.ts";
@@ -277,20 +278,20 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
       summary.registry = reg.counts;
       const t = reg.counts.thisRun, text = `Defect registry · ${reg.counts.active} active confirmed defect(s) (${Object.entries(reg.counts.bySeverity).filter(([, n]) => n).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ") || "none"}); this run: ${t.new} new, ${t.persistent} still present, ${t.reopened} reopened, ${t.resolved} resolved; ${reg.counts.needsVerification} need verification, ${reg.counts.informational} informational`;
       const st = { text, status: reg.counts.active ? "warn" : "pass", at: new Date().toISOString() }; summary.steps.push(st); live.emit({ type: "step", ...st } as never);
-      fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+      writeSteady(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
       // Every count the screens and reports show must agree with the registry snapshot just written.
       const cc = checkConsistency(outDir);
       (summary as RunSummary & { consistency?: unknown }).consistency = cc;
       const ct = { text: cc.ok ? `Report consistency · ${cc.checks} checks passed: every finding belongs to one defect, counts agree everywhere` : `Report consistency · ${cc.failures.length} of ${cc.checks} checks failed: ${cc.failures.slice(0, 3).join("; ")}`, status: cc.ok ? "pass" : "warn", at: new Date().toISOString() };
       summary.steps.push(ct); live.emit({ type: "step", ...ct } as never);
-      fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+      writeSteady(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
     } catch (e) { console.error("[registry]", sid, (e as Error).message); }
   }
   const errorKind = (summary as RunSummary & { errorKind?: ErrorKind }).errorKind ?? "fatal";
   await transition(run.id, summary.outcome === "cancelled" ? "cancelled" : summary.outcome === "failed" ? "failed" : "passed", {
     outcome: summary.outcome, finished: true,
     ...(summary.outcome === "failed" ? { error: (summary.error ?? "unknown error").slice(0, 500), error_kind: errorKind } : summary.outcome === "cancelled" ? { error_kind: "cancelled" as const } : {}),
-  }, { defects: summary.defects, durationMs: summary.durationMs });
+  }, { defects: summary.defects, durationMs: summary.durationMs }, summary);
   await publishState(sid, summary, run.id);
   await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? `Run finished across ${summary.pages.length} page(s) and ${summary.requests} requests: ${summary.registry.active} confirmed defect${summary.registry.active === 1 ? "" : "s"} in the registry (${summary.registry.thisRun.new} new, ${summary.registry.thisRun.resolved} resolved), from ${summary.defects} raw finding${summary.defects === 1 ? "" : "s"}.` : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`

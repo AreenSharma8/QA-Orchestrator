@@ -16,6 +16,8 @@ import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
 import { passwordProblem } from "@qa/core/security.ts";
+import { once as onceOnly } from "@qa/data/idempotency.ts";
+import { pageSize } from "@qa/data/page.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { liveBus, type BusEvent } from "@qa/data/bus.ts";
@@ -35,7 +37,7 @@ let knowledge: Promise<KnowledgeStore> | undefined; // opened on first use (the 
 interface G { Params: Record<string, string>; Querystring: Record<string, string | undefined>; Body: Record<string, any> | undefined }
 type Req = FastifyRequest<G>;
 type Fn = (req: Req, reply: FastifyReply) => Promise<unknown>;
-type Opts = { onRequest?: onRequestAsyncHookHandler; schema?: { body: object } };
+type Opts = { onRequest?: onRequestAsyncHookHandler | onRequestAsyncHookHandler[]; schema?: { body: object } };
 
 const bad = (m: string) => Object.assign(new Error(m), { status: 400 });
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
@@ -44,6 +46,8 @@ const role = (v: unknown): A.Role => { if (!ROLES.includes(v as A.Role)) throw b
 const throttleKey = (req: Req, email: string) => `${req.ip}|${email}`;
 /** Signed-in user with at least `min` role (checked before the body is read). */
 const auth = (min: A.Role = "member", allowPasswordChange = false): Opts => ({ onRequest: A.requireUser(min, allowPasswordChange) as onRequestAsyncHookHandler });
+/** `base` (or no sign-in, when undefined) plus a limit: at most `n` of these requests per `windowS` seconds and user (or address). */
+const MIN = 60, limited = (name: string, n: number, windowS: number, base: Opts = auth()): Opts => ({ ...base, onRequest: [base.onRequest ?? [], A.rate(name, n, windowS) as onRequestAsyncHookHandler].flat() });
 /**
  * Body schema: field types only (strings stay strings, objects stay objects), checked by Fastify before the handler runs.
  * Required fields and their friendly messages ("email and name are required") stay in the handlers.
@@ -51,6 +55,11 @@ const auth = (min: A.Role = "member", allowPasswordChange = false): Opts => ({ o
 const TEXT = { type: "string", maxLength: 100_000 }, OBJ = { type: "object" };
 const body = (props: Record<string, object> = {}): Opts => ({ schema: { body: { type: "object", properties: props } } });
 const text = (...names: string[]) => body(Object.fromEntries(names.map((n) => [n, TEXT])));
+/** Runs a request's work once per Idempotency-Key header (none sent: every time). `load` answers a repeat. */
+const once = <T extends { id: string }>(req: Req, work: () => Promise<T>, load: (id: string) => Promise<T>) => {
+  const h = req.headers["idempotency-key"];
+  return onceOnly({ userId: req.user!.id, key: h === undefined ? undefined : String(h), request: [req.method, req.url.split("?")[0], req.user!.workspaceId, req.body ?? null], work, ref: (r) => r.id, load });
+};
 /** Sets the status and returns the value, for `return created(reply, x)`. */
 const status = <T>(reply: FastifyReply, code: number, value: T) => { reply.code(code); return value; };
 
@@ -72,6 +81,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   app.setErrorHandler(errorHandler);
   jsonBodies(app);
   app.addHook("onRequest", A.csrf);
+  app.addHook("onRequest", A.rate("all", 1500, 60)); // per address, before anything is looked up; pages with many screenshots stay well below
   // A POST / PUT / PATCH sent without a body is validated (and handled) as an empty object.
   app.addHook("preValidation", async (req) => { if (req.body === undefined && ["POST", "PUT", "PATCH"].includes(req.method)) req.body = {}; });
   const r = router(app);
@@ -81,7 +91,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     const u = await A.loadUser(req);
     return { setupNeeded: (await A.userCount()) === 0, sso: ssoEnabled() ? { label: ssoLabel() } : null, signedIn: !!u, signup: A.signupOpen() };
   });
-  r.post("/auth/bootstrap", text("email", "name", "workspace", "password"), async (req, reply) => {
+  r.post("/auth/bootstrap", limited("signup", 20, 60 * MIN, text("email", "name", "workspace", "password")), async (req, reply) => {
     const email = A.normEmail(req.body?.email), name = str(req.body?.name), ws = str(req.body?.workspace) || "My workspace", pw = String(req.body?.password ?? "");
     if (!A.validEmail(email) || !name) throw bad("email and name are required");
     const p = passwordProblem(pw); if (p) throw bad(p);
@@ -90,27 +100,27 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     return status(reply, 201, { ok: true });
   });
   // Self-service sign-up: a new account with its own workspace (owner). The first account still goes through /auth/bootstrap.
-  r.post("/auth/signup", text("email", "name", "workspace", "password"), async (req, reply) => {
+  r.post("/auth/signup", limited("signup", 20, 60 * MIN, text("email", "name", "workspace", "password")), async (req, reply) => {
     if (!A.signupOpen()) return reply.code(403).send({ error: "Sign-up is turned off here. Ask a workspace admin to invite you." });
     const email = A.normEmail(req.body?.email), key = throttleKey(req, `signup:${email}`);
-    if (A.throttled(key)) return reply.code(429).send({ error: "Too many attempts. Wait 15 minutes." });
+    if (await A.throttled(key)) return reply.code(429).send({ error: "Too many attempts. Wait 15 minutes." });
     const name = str(req.body?.name), pw = String(req.body?.password ?? "");
     if (!A.validEmail(email) || !name) throw bad("email and name are required");
     const p = passwordProblem(pw); if (p) throw bad(p);
     if ((await A.userCount()) === 0) return reply.code(409).send({ error: "This installation is not set up yet: create the owner account first." });
     try {
       const { uid, wid } = await A.signup(email, name, pw, str(req.body?.workspace) || `${name.split(" ")[0]}'s workspace`);
-      A.clearFailures(key);
+      await A.clearFailures(key);
       await A.startSession(reply, uid, wid);
       return status(reply, 201, { ok: true });
-    } catch (e) { A.noteFailure(key); throw e; }
+    } catch (e) { await A.noteFailure(key); throw e; }
   });
-  r.post("/auth/login", text("email", "password"), async (req, reply) => {
+  r.post("/auth/login", limited("login", 60, 15 * MIN, text("email", "password")), async (req, reply) => {
     const email = A.normEmail(req.body?.email), key = throttleKey(req, email);
-    if (A.throttled(key)) return reply.code(429).send({ error: "Too many attempts. Wait 15 minutes." });
+    if (await A.throttled(key)) return reply.code(429).send({ error: "Too many attempts. Wait 15 minutes." });
     const uid = await A.passwordLogin(email, String(req.body?.password ?? ""));
-    if (!uid) { A.noteFailure(key); await audit(null, null, "login.fail", { email }); return reply.code(401).send({ error: "Email or password is wrong" }); }
-    A.clearFailures(key);
+    if (!uid) { await A.noteFailure(key); await audit(null, null, "login.fail", { email }); return reply.code(401).send({ error: "Email or password is wrong" }); }
+    await A.clearFailures(key);
     await A.startSession(reply, uid, null);
     await audit(null, uid, "login", { method: "password" });
     return { ok: true };
@@ -130,7 +140,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
       return reply.redirect(`${A.appOrigin()}/`, 302);
     } catch (e) { return fail((e as Error).message); }
   });
-  r.post("/auth/password", { ...auth("member", true), ...text("current", "next") }, async (req, reply) => {
+  r.post("/auth/password", limited("password", 15, 15 * MIN, { ...auth("member", true), ...text("current", "next") }), async (req, reply) => {
     await A.changePassword(req.user!.id, req.body?.current, String(req.body?.next ?? ""), req.user!.sso);
     await A.startSession(reply, req.user!.id, req.user!.workspaceId);
     await audit(req.user!.workspaceId, req.user!.id, "password.change");
@@ -150,7 +160,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   });
   r.post("/workspaces/:id/switch", auth(), async (req) => { await A.switchWorkspace(req, req.user!.id, req.params.id); return { ok: true }; });
   r.get("/members", auth(), async (req) => A.members(req.user!.workspaceId));
-  r.post("/members", { ...auth("admin"), ...text("email", "name", "role", "tempPassword") }, async (req, reply) => {
+  r.post("/members", limited("invite", 60, 60 * MIN, { ...auth("admin"), ...text("email", "name", "role", "tempPassword") }), async (req, reply) => {
     const email = A.normEmail(req.body?.email), name = str(req.body?.name) || email;
     if (!A.validEmail(email)) throw bad("valid email required");
     const temp = req.body?.tempPassword ? String(req.body.tempPassword) : undefined;
@@ -165,23 +175,23 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   r.delete("/vault/:id", auth(), async (req) => { await deleteSecret(req.user!, req.params.id); return { ok: true }; });
 
   // ---------- test sessions (intake) ----------
-  r.get("/sessions", auth(), async (req) => I.listSessions(req.user!.workspaceId));
-  r.post("/sessions", { ...auth(), ...text("url") }, async (req, reply) => status(reply, 201, await I.createSession(req.user!, str(req.body?.url, 2000))));
+  r.get("/sessions", auth(), async (req) => req.query.limit === undefined ? I.listSessions(req.user!.workspaceId) : I.pageSessions(req.user!.workspaceId, pageSize(req.query.limit), req.query.cursor));
+  r.post("/sessions", limited("session", 40, 10 * MIN, { ...auth(), ...text("url") }), async (req, reply) => status(reply, 201, await once(req, () => I.createSession(req.user!, str(req.body?.url, 2000)), (id) => I.getSession(req.user!, id))));
   r.get("/sessions/:id", auth(), async (req) => I.getSession(req.user!, req.params.id));
   r.post("/sessions/:id/answers", { ...auth(), ...body({ answers: OBJ }) }, async (req) => I.answer(req.user!, req.params.id, req.body?.answers ?? {}));
-  r.post("/sessions/:id/messages", { ...auth(), ...body({ text: TEXT, attachments: { type: "array", maxItems: 20 }, inputs: OBJ }) }, async (req) => I.say(req.user!, req.params.id, String(req.body?.text ?? ""), req.body?.attachments, req.body?.inputs));
+  r.post("/sessions/:id/messages", limited("message", 40, MIN, { ...auth(), ...body({ text: TEXT, attachments: { type: "array", maxItems: 20 }, inputs: OBJ }) }), async (req) => I.say(req.user!, req.params.id, String(req.body?.text ?? ""), req.body?.attachments, req.body?.inputs));
   r.post("/sessions/:id/messages/:mid/cancel", auth(), async (req, reply) => {
     const sid = req.params.id, mid = Number(req.params.mid); await I.getSession(req.user!, sid); // workspace check
     const own = (await db().query("SELECT 1 FROM app_messages WHERE id=$1 AND session_id=$2", [mid, sid])).rowCount;
     if (!own) return reply.code(404).send({ error: "message not found" });
     return { stopped: cancelReply(mid) };
   });
-  r.post("/ai/warm", auth(), async () => ({ warming: warmModel() }));
+  r.post("/ai/warm", limited("warm", 30, MIN), async () => ({ warming: warmModel() }));
   // Images for chat messages: raw body of any declared type (PNG / JPEG, checked by content), stored per session outside the run folder.
   await app.register(async (up) => {
     up.removeAllContentTypeParsers();
     up.addContentTypeParser("*", { parseAs: "buffer", bodyLimit: MAX_UPLOAD_BYTES }, (_req, body, done) => done(null, body));
-    router(up).post("/sessions/:id/uploads", auth(), async (req, reply) => {
+    router(up).post("/sessions/:id/uploads", limited("upload", 80, 10 * MIN), async (req, reply) => {
       const sid = req.params.id; await I.getSession(req.user!, sid);
       const name = (() => { try { return decodeURIComponent(String(req.headers["x-file-name"] ?? "")); } catch { return ""; } })();
       const a = saveUpload(sid, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), name);
@@ -204,7 +214,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
       FROM app_messages m JOIN app_test_sessions s ON s.id=m.session_id WHERE s.workspace_id=$1 AND m.role='ai' AND m.body ? 'timing' AND NOT COALESCE((m.body->>'pending')::boolean, false) ORDER BY m.id DESC LIMIT 50`, [ws])).rows;
     return { runs, replies };
   });
-  r.post("/sessions/:id/start", auth(), async (req) => I.start(req.user!, req.params.id));
+  r.post("/sessions/:id/start", limited("start", 30, 10 * MIN), async (req) => once(req, () => I.start(req.user!, req.params.id), (id) => I.getSession(req.user!, id)));
   r.post("/sessions/:id/cancel", auth(), async (req) => I.cancel(req.user!, req.params.id));
   // ---------- runs: history per session, the dead-letter list (failed / interrupted) and retry ----------
   r.get("/sessions/:id/runs", auth(), async (req) => {
@@ -213,7 +223,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     return Promise.all(runs.map(async (x) => ({ ...x, events: await R.eventsOf(x.id) })));
   });
   r.get("/runs/dead", auth(), async (req) => R.deadRuns(req.user!.workspaceId));
-  r.post("/runs/:id/retry", auth(), async (req) => I.retry(req.user!, req.params.id));
+  r.post("/runs/:id/retry", limited("start", 30, 10 * MIN), async (req) => once(req, () => I.retry(req.user!, req.params.id), (id) => I.getSession(req.user!, id)));
 
   // ---------- live run: stream, network log, HAR, screenshots ----------
   const runDir = async (req: Req) => { await I.getSession(req.user!, req.params.id); return ensureRunDir(req.params.id); }; // getSession enforces the workspace; restored from object storage if needed
@@ -373,7 +383,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   // ---------- Jira: settings, drafts, push, exported log ----------
   r.get("/settings/jira", auth(), async (req) => J.getJiraSettings(req.user!.workspaceId));
   r.put("/settings/jira", { ...auth("admin"), ...body() }, async (req) => J.saveJiraSettings(req.user!, req.body ?? {}));
-  r.post("/settings/jira/test", auth("admin"), async (req) => J.testJira(req.user!.workspaceId));
+  r.post("/settings/jira/test", limited("check", 30, 10 * MIN, auth("admin")), async (req) => J.testJira(req.user!.workspaceId));
   r.get("/sessions/:id/drafts", auth(), async (req) => { await I.getSession(req.user!, req.params.id); return J.listDrafts(req.user!.workspaceId, req.params.id); });
   r.post("/sessions/:id/drafts", auth(), async (req) => { await I.getSession(req.user!, req.params.id); return J.createDrafts(req.user!.workspaceId, req.params.id); });
   r.patch("/drafts/:id", { ...auth(), ...body() }, async (req) => J.updateDraft(req.user!, req.params.id, req.body ?? {}));
@@ -384,12 +394,12 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     catch (e) { reply.removeHeader("content-disposition"); return reply.code(500).send({ error: `could not send the PDF: ${(e as Error).message}` }); }
   };
   // one defect, or the whole run with a cover page
-  r.get("/drafts/:id/pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.draftPdf(req.user!, req.params.id)));
-  r.get("/sessions/:id/report.pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.runPdf(req.user!, req.params.id)));
-  r.get("/sessions/:id/assessment.pdf", auth(), async (req, reply) => sendPdf(req, reply, await P.customerPdf(req.user!, req.params.id)));
-  r.post("/drafts/:id/ai", auth(), async (req) => J.aiAnalyseDraft(req.user!, req.params.id));
-  r.post("/drafts/:id/push", auth(), async (req) => J.pushDraft(req.user!, req.params.id));
-  r.get("/exports", auth(), async (req) => J.exportsLog(req.user!.workspaceId));
+  r.get("/drafts/:id/pdf", limited("pdf", 60, 10 * MIN), async (req, reply) => sendPdf(req, reply, await P.draftPdf(req.user!, req.params.id)));
+  r.get("/sessions/:id/report.pdf", limited("pdf", 60, 10 * MIN), async (req, reply) => sendPdf(req, reply, await P.runPdf(req.user!, req.params.id)));
+  r.get("/sessions/:id/assessment.pdf", limited("pdf", 60, 10 * MIN), async (req, reply) => sendPdf(req, reply, await P.customerPdf(req.user!, req.params.id)));
+  r.post("/drafts/:id/ai", limited("ai", 30, 10 * MIN), async (req) => J.aiAnalyseDraft(req.user!, req.params.id));
+  r.post("/drafts/:id/push", limited("push", 120, 10 * MIN), async (req) => once(req, () => J.pushDraft(req.user!, req.params.id), (id) => J.getDraft(req.user!.workspaceId, id)));
+  r.get("/exports", auth(), async (req) => req.query.limit === undefined ? J.exportsLog(req.user!.workspaceId) : J.pageExports(req.user!.workspaceId, pageSize(req.query.limit), req.query.cursor));
 
   // ---------- workspace settings ----------
   r.get("/settings/browser", auth(), async (req) => ({ profile: (await workspaceProfile(req.user!.workspaceId)).name, profiles: PROFILES }));
@@ -436,7 +446,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     return { connected: true, hint: v.hint, id: v.id };
   });
   r.delete("/settings/data", auth("admin"), async (req) => { const v = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET); if (v) await deleteSecret(req.user!, v.id); return { connected: false }; });
-  r.post("/settings/data/check", auth("admin"), async (req) => {
+  r.post("/settings/data/check", limited("check", 30, 10 * MIN, auth("admin")), async (req) => {
     const v = (await listVault(req.user!.workspaceId)).find((x) => x.name === I.DATA_SECRET);
     const url = v ? (await revealForRun(req.user!.workspaceId, [v.id]))[I.DATA_SECRET] : process.env.QA_DATA_DATABASE_URL;
     const r0 = await dataIntegrity(url, { timeoutMs: 15_000 });

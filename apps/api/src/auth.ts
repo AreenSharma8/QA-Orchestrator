@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { db, audit } from "@qa/data/db.ts";
 import { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
 export { atLeast, type AuthUser, type Role } from "@qa/core/roles.ts";
+import { bump, clearCount, countOf, overLimit } from "@qa/data/ratelimit.ts";
 import { cookie, hashPassword, newId, newToken, parseCookies, passwordProblem, sha256, verifyPassword } from "@qa/core/security.ts";
 
 declare module "fastify" { interface FastifyRequest { user?: AuthUser } }
@@ -83,10 +84,22 @@ export function requireUser(min: Role = "member", allowPasswordChange = false) {
 }
 
 // ---------------- login throttling (per email + ip) ----------------
-const failures = new Map<string, { n: number; until: number }>();
-export function throttled(key: string): boolean { const f = failures.get(key); return !!f && f.n >= 8 && f.until > Date.now(); }
-export function noteFailure(key: string) { const f = failures.get(key); const now = Date.now(); failures.set(key, f && f.until > now ? { n: f.n + 1, until: now + 15 * 60_000 } : { n: 1, until: now + 15 * 60_000 }); }
-export const clearFailures = (key: string) => failures.delete(key);
+const failKey = (key: string) => `fail:${sha256(key)}`; // no addresses in Redis
+export const throttled = async (key: string) => (await countOf(failKey(key))) >= 8;
+export const noteFailure = (key: string) => bump(failKey(key), 15 * 60, true); // 15 minutes from the last wrong try
+export const clearFailures = (key: string) => clearCount(failKey(key));
+
+const waitText = (s: number) => s < 90 ? `${s} seconds` : `${Math.ceil(s / 60)} minutes`;
+/**
+ * Route hook: at most `limit` of these requests per `windowS` seconds, counted per signed-in user (after requireUser)
+ * or else per address. Counts are shared by every API server (packages/data/src/ratelimit.ts).
+ */
+export function rate(name: string, limit: number, windowS: number) {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
+    const wait = await overLimit(`${name}:${req.user?.id ?? sha256(req.ip).slice(0, 24)}`, limit, windowS);
+    if (wait !== undefined) return reply.code(429).header("retry-after", wait).send({ error: `Too many requests. Try again in ${waitText(wait)}.`, code: "rate_limited" });
+  };
+}
 
 // ---------------- account operations ----------------
 export async function userCount(): Promise<number> { return Number((await db().query("SELECT count(*) FROM app_users")).rows[0].count); }
