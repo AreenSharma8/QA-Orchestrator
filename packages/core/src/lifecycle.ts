@@ -8,7 +8,8 @@
  *   checked it, or a re-check that does not reproduce what other runs saw).
  * - RESOLVED: only when a run re-checked the same place with the same kind of check and did not see it. A run that did
  *   not check it changes nothing.
- * - FALSE_POSITIVE, WONT_FIX: set by a person; runs never change them.
+ * - FALSE_POSITIVE, WONT_FIX: set by a person; runs never change them. A FALSE_POSITIVE that a rule set (`auto`) is judged
+ *   again whenever it is seen, so a real problem of the same kind is not hidden by an earlier false alarm.
  */
 export type Lifecycle = "OPEN" | "REOPENED" | "RESOLVED" | "INTERMITTENT" | "SUSPECTED" | "NOT_REPRODUCED" | "NEEDS_VERIFICATION" | "FALSE_POSITIVE" | "WONT_FIX";
 /** How sure this run is: reproduced in a fresh browser, seen once without a re-check, a judgment, or not seen again. */
@@ -28,7 +29,11 @@ export function isIntermittent(h: HistoryEntry[]): boolean {
  * The next lifecycle status. `seen`: this run observed it (with `confidence`). `covered`: this run re-checked the place
  * where it was (same page and same kind of check), so not seeing it there means it is gone. Not covered: unchanged.
  */
-export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; confidence?: Confidence; covered: boolean; falsePositive?: boolean }, history: HistoryEntry[]): { status: Lifecycle; reason: string } {
+export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; confidence?: Confidence; covered: boolean; falsePositive?: boolean; auto?: boolean }, history: HistoryEntry[]): { status: Lifecycle; reason: string } {
+  if (prev === "FALSE_POSITIVE" && o.auto) {
+    if (!o.seen || o.falsePositive) return { status: prev, reason: "matches a known false-positive pattern" };
+    prev = undefined;
+  }
   if (prev && MANUAL.includes(prev)) return { status: prev, reason: "set by a person; runs do not change it" };
   if (o.seen && o.falsePositive) return { status: "FALSE_POSITIVE", reason: "matches a known false-positive pattern" };
   if (o.seen) {

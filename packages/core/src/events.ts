@@ -9,6 +9,8 @@ export interface Defect { id: string; kind: "http_5xx" | "http_4xx" | "request_f
   verification?: "confirmed" | "suspected" | "not_reproduced" | "unverified"; verificationNote?: string;
   /** The regression test file written for a confirmed bug (relative to the run folder). */
   regression?: string;
+  /** Why this is known not to be a defect (kept in the registry as a false positive, not counted). */
+  falsePositive?: string;
   /** Where an explore-engine finding came from (playbook, check, element, axe impact): the defect registry's stable identity. */
   origin?: { playbook?: string; check?: string; element?: string; rule?: string; impact?: string } }
 /** WICE progress for the dashboard: discovery, testing and verification counted separately. */

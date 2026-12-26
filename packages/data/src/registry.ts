@@ -84,7 +84,8 @@ export function coverageOf(outDir: string): RunCoverage {
   const shp = readJson<{ ran?: boolean; results?: { operation: string }[] } | null>(path.join(outDir, "api-shapes.json"), null);
   if (shp?.ran) c.contract = new Set([...(c.contract ?? []), ...(shp.results ?? []).map((r) => r.operation)]);
   // The latency engine measured these pages in the main window (the readiness rule is judged there).
-  for (const t of readJson<{ path: string }[]>(path.join(outDir, "latency.json"), [])) c.perf.add(routeTemplate(t.path));
+  const speed = new Map(readJson<{ path: string; unreliable?: string }[]>(path.join(outDir, "latency.json"), []).map((t) => [routeTemplate(t.path), !t.unreliable]));
+  for (const [route, judged] of speed) if (judged) c.perf.add(route); // measured over a slow connection: not checked
   const secRes = readJson<{ zap?: { ran?: boolean } } | null>(path.join(outDir, "security.json"), null);
   if (secRes) c.security = new Set(["header", "traffic", ...(secRes.zap?.ran ? ["zap"] : []), ...((secRes as { filesChecked?: boolean }).filesChecked ? ["file"] : []), ...((secRes as { input?: { ran?: boolean } }).input?.ran ? ["input"] : [])]);
   const seo = readJson<{ checks?: string[]; pages?: { path: string; error?: string }[] } | null>(path.join(outDir, "seo.json"), null);
@@ -104,14 +105,15 @@ const DATA_LABEL: Record<string, string> = { no_primary_key: "table without a pr
 const DATA_WHY: Record<string, string> = { no_primary_key: "rows cannot be told apart and duplicates cannot be prevented", invalid_constraint: "existing rows were never checked against the constraint", unindexed_foreign_key: "slow joins, and deleting a parent row scans and locks the child table", missing_foreign_key: "rows can point to a parent that does not exist", duplicate_values: "two accounts share an identifier the application treats as unique", sequence_near_limit: "new rows will fail to insert when the sequence runs out" };
 export function rawFindings(outDir: string, host: string): Defect[] {
   const defects = readJson<Defect[]>(path.join(outDir, "defects.json"), []);
-  const sec = readJson<{ findings?: { risk: string; title: string; where: string[]; description: string; solution: string; source: string }[] } | null>(path.join(outDir, "security.json"), null);
+  type Sec = { risk: string; title: string; where: string[]; description: string; solution: string; source: string; falsePositive?: string };
+  const sec = readJson<{ findings?: Sec[]; dismissed?: Sec[] } | null>(path.join(outDir, "security.json"), null);
   const kind = (src: string) => (/header/i.test(src) ? "header" : /traffic/i.test(src) ? "traffic" : /file/i.test(src) ? "file" : /input/i.test(src) ? "input" : "zap");
   const slug = (t: string) => normalizeText(t).replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 60);
-  const fromSec: Defect[] = (sec?.findings ?? []).map((f, i) => ({
+  const fromSec: Defect[] = [...(sec?.findings ?? []), ...(sec?.dismissed ?? [])].map((f, i) => ({
     id: `sec-${i + 1}`, kind: "check_failed", title: `Security: ${f.title}`, detail: `${f.description}
 Where: ${f.where.join(", ")}
 Fix: ${f.solution}`, url: `https://${host}/`, at: "",
-    verification: ["header", "file", "input"].includes(kind(f.source)) ? "confirmed" : undefined, origin: { playbook: "security", check: `${kind(f.source)}:${slug(f.title)}`, element: f.where.slice(0, 3).join(", "), impact: f.risk },
+    verification: ["header", "file", "input"].includes(kind(f.source)) ? "confirmed" : undefined, origin: { playbook: "security", check: `${kind(f.source)}:${slug(f.title)}`, element: f.where.slice(0, 3).join(", "), impact: f.risk }, ...(f.falsePositive ? { falsePositive: f.falsePositive } : {}),
   }) as Defect);
   // API contract failures (contract.json): one finding per operation and failed assertion. The missing-credentials check
   // re-requested the endpoint itself (confirmed); the others are judged from one captured call (observed).
@@ -266,7 +268,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
       if (already.has(key) && p) { out.push({ ...p, bug: bugId(p.bug_no), seenThisRun: true, change: "unchanged", defectIds: k.defectIds }); continue; }
       const entry: HistoryEntry = { run: o.sessionId, at, seen: true, confidence: k.confidence, covered: true };
       const history = [...(p?.history ?? []), entry].slice(-20);
-      const ns = nextStatus(p?.status, { seen: true, confidence: k.confidence, covered: true, falsePositive: !!k.falsePositive }, history);
+      const ns = nextStatus(p?.status, { seen: true, confidence: k.confidence, covered: true, falsePositive: !!k.falsePositive, auto: !p?.manual }, history);
       const pages = [...new Set([...(p?.pages ?? []), ...k.pages])].slice(0, 200), envs = [...new Set([...(p?.environments ?? []), ...k.environments])];
       const bugNo = p?.bug_no ?? ++nextNo;
       const row = (await c.query(`INSERT INTO app_defect_registry(workspace_id, project, fingerprint, bug_no, category, check_id, title, severity, severity_reason, status, status_reason, manual, confidence, first_party, route, element, request, pages, environments, history, times_seen, first_seen, last_seen, first_session, last_session, triage_version, fingerprint_v2, identity)
@@ -292,7 +294,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
       if (already.has(p.fingerprint)) { out.push({ ...p, bug: bugId(p.bug_no), seenThisRun: false, change: "unchanged", defectIds: [] }); continue; }
       const covered = coveredBy({ category: p.category, check: p.check_id, element: p.element, route: p.route, pages: p.pages, request: p.request ?? undefined }, cov);
       const history = [...p.history, { run: o.sessionId, at, seen: false, covered } as HistoryEntry].slice(-20);
-      const ns = nextStatus(p.status, { seen: false, covered }, history);
+      const ns = nextStatus(p.status, { seen: false, covered, auto: !p.manual }, history);
       const row = (await c.query(`UPDATE app_defect_registry SET status=CASE WHEN manual THEN status ELSE $4 END, status_reason=CASE WHEN manual THEN status_reason ELSE $5 END, history=$6, updated_at=now()
         WHERE workspace_id=$1 AND project=$2 AND fingerprint=$3 RETURNING *`, [o.workspaceId, project, p.fingerprint, ns.status, ns.reason, JSON.stringify(history)])).rows[0] as RegistryRow;
       // Evidence of the retest that closed it: which place the run re-checked without seeing it (so a RESOLVED is auditable).

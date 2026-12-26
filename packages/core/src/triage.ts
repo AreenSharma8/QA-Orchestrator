@@ -198,7 +198,19 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
     // The security check's findings: one defect per check for the site, rated as the scanner rates it (High/Medium/Low/Info).
     const risk = (o?.impact ?? "Low").toLowerCase(), sev: Severity = risk === "high" ? "HIGH" : risk === "medium" ? "MEDIUM" : risk === "low" ? "LOW" : "INFO";
     const how = check.startsWith("header:") ? "a response header the site sends (or does not)" : check.startsWith("traffic:") ? "a signal in the site's own traffic during the run" : check.startsWith("file:") ? "a file the site serves publicly (read with one GET, matched by its content)" : check.startsWith("input:") ? "an authorized input probe: a harmless marker came back unescaped" : "an OWASP ZAP passive-scan alert";
-    return out("security", check, [check], "*", o?.element ?? "", sev, `${how}; ${o?.impact ?? "Low"} risk in the scanner's rating (passive check, no attack)`, true, { title: d.title });
+    return out("security", check, [check], "*", o?.element ?? "", sev, `${how}; ${o?.impact ?? "Low"} risk in the scanner's rating (passive check, no attack)`, true, { title: d.title, ...(d.falsePositive ? { falsePositive: d.falsePositive } : {}) });
+  }
+  // Other environments (runner/environment-checks.ts): nothing was clicked; pages were opened and compared.
+  if (playbook === "environment") {
+    const element = normalizeText(o?.element ?? "");
+    const sevOf: Record<string, [Severity, string]> = {
+      missing_lang: ["LOW", "the page does not say which language it is in: screen readers may pronounce it wrongly (WCAG 3.1.1, A)"],
+      back_forward: ["MEDIUM", "the browser's Back or Forward button does not return to the right page"],
+      locale_error: ["MEDIUM", "the page logs errors for visitors with another language or time zone that do not happen in English"],
+    };
+    const [sev, why] = sevOf[check] ?? ["MEDIUM", "the page behaves differently in another environment"];
+    return out("functional", `environment/${check}`, [pageRoute, element], pageRoute, element, sev, why, true,
+      check === "missing_lang" && FILE_EXT.test(pageRoute) ? { falsePositive: `${pageRoute} is a file, not a web page: it has no <html> tag that could carry a language` } : {});
   }
   if (playbook === "seo") {
     // One defect per SEO rule for the whole site, listed with its pages; severity and reason from the rule table.
