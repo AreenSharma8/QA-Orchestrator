@@ -213,6 +213,13 @@ export const imageFrom = (dir: string) => (rel: string) => {
   return `data:image/${/\.jpe?g$/i.test(f) ? "jpeg" : "png"};base64,${fs.readFileSync(f).toString("base64")}`;
 };
 
+/** Defects decided not to be defects (by a rule or a person) are never written up as bugs: one table says what was left out and why. */
+export const isDismissed = (r: { status: string }) => r.status === "FALSE_POSITIVE" || r.status === "WONT_FIX";
+export function dismissedHtml(rows: Pick<RegistryDefectSnap, "bug" | "title" | "status" | "status_reason">[]): string {
+  if (!rows.length) return "";
+  return `<section class="bugmod"><h1>Checked and left out</h1><p>${rows.length} finding(s) of this run that are not counted as defects, each with the reason.</p>
+<table class="f" style="font:10pt/1.45 'Segoe UI',Arial,sans-serif;width:100%;border-collapse:collapse"><tbody>${rows.map((r) => `<tr style="border-bottom:.3pt solid #e5e7eb"><th style="text-align:left;vertical-align:top;padding:4pt 8pt 4pt 0">${esc(r.bug)} · ${esc(r.title)}</th><td style="padding:4pt 0">${r.status === "WONT_FIX" ? "Accepted, will not be fixed" : "False alarm"}: ${esc(r.status_reason ?? "")}</td></tr>`).join("")}</tbody></table></section>`;
+}
 /** Suggestions (content the site type usually has): one short table after the bug reports, never written up as bugs. */
 export function suggestionsHtml(docs: BugDoc[]): string {
   if (!docs.length) return "";

@@ -183,7 +183,7 @@ export function customerReportHtml(d: CustomerReportData): string {
   const s10 = section(10, "Reliability and resilience", "Faults simulated inside the browser (nothing reaches the servers); server-side faults need the owner's staging tools.",
     !isSel("reliability") ? notSel("Reliability & resilience") : reliabilitySection(d.reliability));
 
-  const shown = d.defects.filter((x) => inScope(x) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
+  const shown = d.defects.filter((x) => inScope(x) && !["FALSE_POSITIVE", "WONT_FIX"].includes(x.status) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
   const counted = (x: ReportDefect) => active.includes(x);
   const s11 = section(11, "Verified defect registry", "Each unique defect with its permanent ID. Counted defects are reproduced and first-party; the rest are listed with their status for transparency.",
     d.bugDocs ? bugSection(shown, d.bugDocs, counted, tbl, mods ? coverageRows(mods) : undefined) : shown.map((x) => `<article class="defect ${counted(x) ? "" : "dim"}">

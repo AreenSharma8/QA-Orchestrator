@@ -14,7 +14,7 @@ import type { UiPage } from "@qa/runner/uireview.ts";
 import type { SecResult } from "@qa/runner/websec.ts";
 import { customerReportHtml } from "./customer-report.ts";
 import { customerReportData } from "./customer-data.ts";
-import { BUG_DOC_CSS, bugDocsHtml, bugRows, buildBugDocs, imageFrom, sortBugDocs, suggestionsHtml, type RegistryDefectSnap } from "./bug-doc.ts";
+import { BUG_DOC_CSS, bugDocsHtml, bugRows, buildBugDocs, imageFrom, dismissedHtml, isDismissed, sortBugDocs, suggestionsHtml, type RegistryDefectSnap } from "./bug-doc.ts";
 import { COVERAGE_CSS, coverageRows, coverageTableHtml } from "./coverage-table.ts";
 import { moduleChaptersHtml, MODULE_CHAPTER_CSS } from "./module-chapters.ts";
 import type { ModuleResult } from "@qa/data/registry.ts";
@@ -131,7 +131,7 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const envName = (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined;
   // The bugs of this run, each as a JIRA-style bug document, numbered as in the defect registry (registry.json).
   const reg = readJson<{ project: string; defects: RegistryDefectSnap[]; modules?: ModuleResult[] } | null>(path.join(dir, "registry.json"), null);
-  const seen = (reg?.defects ?? []).filter((x) => x.seenThisRun);
+  const inRun = (reg?.defects ?? []).filter((x) => x.seenThisRun), seen = inRun.filter((x) => !isDismissed(x)), leftOut = dismissedHtml(inRun.filter(isDismissed));
   const docs = reg ? sortBugDocs(buildBugDocs({ dir, project: reg.project, defects: seen, summary: readJson(path.join(dir, "summary.json"), {}), environmentName: envName, consoleMsgs, image: imageFrom(dir) })) : [];
   if (!reg && !drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
   if (!docs.length && !drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");
@@ -143,12 +143,12 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const isOther = (x?: Defect) => !!x?.verification && x.verification !== "confirmed";
   const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
   const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "", image: dataUrl(x.screenshot) }));
-  const run = s.run ?? {};
+  const run = s.run ?? {}, withLeftOut = <T extends { html: string }>(b: T): T => ({ ...b, html: b.html + leftOut });
   const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
     environment: envName }, reg?.modules?.length
     // the module chapters carry Security and the UI review in their own chapters
-    ? { others, bugs: bugsPart(docs, reg.modules, { dir, security, ui: uiPages }) }
-    : { security, ui: uiPages, others, bugs: reg ? bugsPart(docs, reg.modules) : undefined });
+    ? { others, bugs: withLeftOut(bugsPart(docs, reg.modules, { dir, security, ui: uiPages })) }
+    : { security, ui: uiPages, others, bugs: reg ? withLeftOut(bugsPart(docs, reg.modules)) : undefined });
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, file = path.join(dir, "reports", name);
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);
