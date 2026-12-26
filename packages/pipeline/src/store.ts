@@ -45,7 +45,7 @@ export class FileStore implements Store {
 /** PostgreSQL + pgvector. Schema in packages/data/migrations/0001_pipeline_store.sql. Every query is scoped by project (tenant isolation). */
 export class PgStore implements Store {
   pool: pg.Pool;
-  constructor(url: string) { this.pool = new pg.Pool({ connectionString: url, max: 4 }); }
+  constructor(url: string) { this.pool = new pg.Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 10_000 }); this.pool.on("error", (e) => console.warn("[store] an idle connection was lost:", e.message)); }
   async init(schemaSql: string) { await this.pool.query(schemaSql); }
   async saveRun(r: RunRecord) {
     const c = await this.pool.connect();

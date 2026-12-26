@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { NetEntry } from "@qa/data/bus.ts";
@@ -121,7 +122,7 @@ export async function zapBaseline(target: string, outDir: string, timeoutMs: num
     p.on("close", () => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(buf); });
     p.on("error", (e) => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); resolve(`${buf}\n${e.message}`); });
   });
-  fs.writeFileSync(path.join(dir, "zap.log"), log);
+  writeSteady(path.join(dir, "zap.log"), log);
   const f = path.join(dir, "zap.json");
   if (!fs.existsSync(f)) return { ran: false, note: `OWASP ZAP did not produce a report${/timed out/.test(log) ? " in time" : ""} (see zap/zap.log).`, findings: [] };
   const z = JSON.parse(fs.readFileSync(f, "utf8")) as { site?: { alerts?: { name: string; riskcode: string; desc: string; solution: string; cweid?: string; instances?: { uri: string }[] }[] }[] };
@@ -151,6 +152,6 @@ export async function securityCheck(target: string, outDir: string, net: NetEntr
   merged.forEach((f, i) => (f.id = `S${i + 1}`));
   const res: SecResult = { findings: merged, zap: { ran: zap.ran, note: zap.note, alerts: zap.findings.length },
     checked: ["OWASP ZAP baseline (passive)", "Security headers and cookies", "Error details in API responses", "Failures returned as HTTP 200", "CORS on account APIs", "Mixed content", "Secrets in URLs", "Session token storage", "Exposed files (.git, .env, .DS_Store, server-status)", "security.txt (RFC 9116)"], filesChecked: true };
-  fs.writeFileSync(path.join(outDir, "security.json"), JSON.stringify(res, null, 2));
+  writeSteady(path.join(outDir, "security.json"), JSON.stringify(res, null, 2));
   return res;
 }

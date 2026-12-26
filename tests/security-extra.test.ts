@@ -30,7 +30,7 @@ test("input reflection: never without an authorization; with one, an unescaped m
   const expired = await inputReflection("https://shop.test", hrefs, { origin: "https://shop.test", allowedHosts: [], mode: "active", authorizationId: "A-1", expiresAt: "2026-12-01T00:00:00Z" }, { fetchImpl: echo, now });
   assert.equal(expired.ran, false); assert.equal(calls, 0);
   const r = await inputReflection("https://shop.test", hrefs, { origin: "https://shop.test", allowedHosts: [], mode: "active", authorizationId: "A-1", expiresAt: "2027-01-01T00:00:00Z" }, { fetchImpl: echo, now });
-  assert.equal(r.ran, true); assert.equal(calls, 2);
+  assert.equal(r.ran, true); assert.equal(calls, 6, "for each of the 2 parameters: the marker, then a normal and a quoted value for the SQL check");
   assert.deepEqual(r.findings.map((f) => f.where[0]), ["/search?q="], "q is echoed raw; page is escaped");
   assert.equal(r.findings[0].cwe, "79");
 });

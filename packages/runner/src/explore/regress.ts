@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,10 +108,10 @@ export async function writeRegressionTests(bugs: RegressionInput[], o: { outDir:
   const work = fs.mkdtempSync(path.join(ROOT, ".qa", "regression-check-"));
   const state = o.storageState ? path.join(os.tmpdir(), `qa-state-${process.pid}-${Date.now()}.json`) : undefined;
   try {
-    for (const s of specs) fs.writeFileSync(path.join(work, s.name), s.code);
-    if (state) fs.writeFileSync(state, JSON.stringify(o.storageState));
+    for (const s of specs) writeSteady(path.join(work, s.name), s.code);
+    if (state) writeSteady(state, JSON.stringify(o.storageState));
     const report = path.join(work, "report.json");
-    fs.writeFileSync(path.join(work, "playwright.config.ts"), `export default { testDir: ".", timeout: 30000, workers: 4, reporter: [["json", { outputFile: ${q(report)} }]], use: { headless: true } };\n`);
+    writeSteady(path.join(work, "playwright.config.ts"), `export default { testDir: ".", timeout: 30000, workers: 4, reporter: [["json", { outputFile: ${q(report)} }]], use: { headless: true } };\n`);
     const cli = require.resolve("@playwright/test/cli");
     await new Promise<void>((resolve) => {
       const child = spawn(process.execPath, [cli, "test", "--config", path.join(work, "playwright.config.ts")], { cwd: work, env: { ...process.env, ...(state ? { QA_STORAGE_STATE: state } : {}) }, windowsHide: true });
@@ -124,7 +125,7 @@ export async function writeRegressionTests(bugs: RegressionInput[], o: { outDir:
     fs.mkdirSync(o.outDir, { recursive: true });
     for (const s of specs) {
       const r = byFile.get(s.name), own = !!r && r.status !== "passed" && r.message.includes(`QA-BUG ${s.b.id}`);
-      if (own) { const file = path.join(o.outDir, s.name); fs.writeFileSync(file, s.code); out.push({ id: s.b.id, file, kept: true, note: "fails on the site now, for the bug's own reason" }); }
+      if (own) { const file = path.join(o.outDir, s.name); writeSteady(file, s.code); out.push({ id: s.b.id, file, kept: true, note: "fails on the site now, for the bug's own reason" }); }
       else out.push({ id: s.b.id, kept: false, note: !r ? "the test did not run" : r.status === "passed" ? "it passed when run again (the bug did not show)" : `it failed for another reason: ${r.message.replace(/\s+/g, " ").slice(0, 160)}` });
     }
   } finally { fs.rmSync(work, { recursive: true, force: true }); if (state) fs.rmSync(state, { force: true }); }

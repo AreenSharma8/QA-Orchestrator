@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import { impactOf, type Impact } from "@qa/core/impact.ts";
 
@@ -46,7 +47,7 @@ async function gh(url: string, token?: string): Promise<{ status: number; body: 
 }
 
 export async function checkPullRequest(pr: PullRequestRef, o: { outDir: string; pages: string[]; calls: Call[]; step: (text: string, status?: "info" | "pass" | "warn" | "fail") => void; token?: string; fetchFiles?: (ref: { owner: string; repo: string; number: number }) => Promise<{ meta: Record<string, unknown>; files: string[] }> }): Promise<PrResult> {
-  const save = (r: PrResult) => { fs.writeFileSync(path.join(o.outDir, "pr.json"), JSON.stringify(r, null, 2)); return r; };
+  const save = (r: PrResult) => { writeSteady(path.join(o.outDir, "pr.json"), JSON.stringify(r, null, 2)); return r; };
   const ref = parsePrUrl(pr.url);
   if (!ref) { o.step(`Pull request · not checked: "${pr.url}" is not a GitHub pull request link (https://github.com/owner/repo/pull/123)`, "warn"); return save({ url: pr.url, ran: false, note: "not a GitHub pull request link" }); }
   let meta: Record<string, unknown>, files: string[];

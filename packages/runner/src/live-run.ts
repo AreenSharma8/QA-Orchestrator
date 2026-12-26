@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { appendSteady, writeSteady } from "@qa/core/files.ts";
 import os from "node:os";
 import path from "node:path";
 import { httpFindingFor, recordLaneHttp } from "./lane-http.ts";
@@ -282,7 +283,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       if (fs.existsSync(path.join(inp.outDir, f))) { full.screenshot = f; full.highlighted = a.highlighted; shots++; }
     }
     defects.push(full); inp.emit({ type: "defect", defect: full });
-    fs.appendFileSync(path.join(inp.outDir, "defects.jsonl"), JSON.stringify(full) + "\n");
+    appendSteady(path.join(inp.outDir, "defects.jsonl"), JSON.stringify(full) + "\n");
   }
 
 
@@ -297,7 +298,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const renderPage = await context.newPage().catch(() => undefined);
     const render = renderPage ? async (url: string) => { await renderPage.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }); await renderPage.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {}); return renderPage.content(); } : undefined;
     const seo = await seoAudit(context.request, inp.target, paths.length ? paths : ["/"], { max: 60, render, deadline: until }).finally(() => renderPage?.close().catch(() => {}));
-    fs.writeFileSync(path.join(inp.outDir, "seo.json"), JSON.stringify(seo, null, 2));
+    writeSteady(path.join(inp.outDir, "seo.json"), JSON.stringify(seo, null, 2));
     const found = seoFindings(seo);
     for (const f of found) await defect({ kind: "check_failed", title: `SEO: ${f.label} on ${f.path}`, detail: `${f.label}\nExpected: ${f.check.replace(/_/g, " ")} in order\nGot: ${f.detail}`, url: new URL(f.path, inp.target).toString(), verification: "confirmed", origin: { playbook: "seo", check: f.check, element: f.path } }, false);
     const failed = found.filter((f) => f.severity !== "INFO"), failedChecks = new Set(failed.map((f) => f.check)), tips = new Set(found.filter((f) => f.severity === "INFO").map((f) => f.check));
@@ -355,13 +356,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         }
       }
       net.push(e); inp.emit({ type: "net", entry: e });
-      fs.appendFileSync(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); // lets a viewer who reloads mid-run catch up
+      appendSteady(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); // lets a viewer who reloads mid-run catch up
       // The shared HTTP rule (lane-http.ts): the same answer gives the same finding here and in the walk-through tabs.
       const found = httpFindingFor({ method: e.method, path: new URL(r.url()).pathname, status, type, failure, hasResponse: !!resp, guessed404: guessing });
       if (found) await defect({ ...found, detail: found.kind === "request_failed" ? failure ?? "" : (e.responseBody ?? "").slice(0, 500), requestId: e.id }, true, found.kind === "request_failed" ? undefined : lastClicked);
     };
-    page.on("requestfinished", (r) => void record(r));
-    page.on("requestfailed", (r) => void record(r, r.failure()?.errorText ?? "failed"));
+    // Recording is bookkeeping: whatever goes wrong with one request's record, the test goes on.
+    const note = (r: Request, failure?: string) => void record(r, failure).catch((e: Error) => console.warn("[run] one request was not recorded:", e.message.split("\n")[0]));
+    page.on("requestfinished", (r) => note(r));
+    page.on("requestfailed", (r) => note(r, r.failure()?.errorText ?? "failed"));
     page.on("console", (m) => {
       const t = m.type(), loc = m.location();
       if ((t === "error" || t === "warning") && consoleMsgs.length < 1000 && !(guessing && /Failed to load resource/.test(m.text())))
@@ -417,7 +420,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const limit = latencyRules().readyMs.poor;
       const tm = await measurePage(page!, tracker, { where: "main", maxWaitMs: Math.max(limit + 5000, 15_000) });
       const asked = new URL(url).pathname, now = new URL(page!.url()).pathname;
-      if (!guessing || r.status() < 400) { timings.push({ ...tm, url: scrubText(tm.url, secrets)! }); fs.writeFileSync(path.join(inp.outDir, "latency.json"), JSON.stringify(timings, null, 2)); }
+      if (!guessing || r.status() < 400) { timings.push({ ...tm, url: scrubText(tm.url, secrets)! }); writeSteady(path.join(inp.outDir, "latency.json"), JSON.stringify(timings, null, 2)); }
       const fmt = (k: "ttfbMs" | "lcpMs", v?: number) => (v === undefined ? "not reported" : formatMetric(k, v));
       const ready = tm.readyTimeout ? `not ready after ${(tm.maxWaitMs / 1000).toFixed(0)} s (${tm.pending?.length ? `the site's own requests still running: ${tm.pending.slice(0, 2).join(", ")}` : "the page had not finished loading: no load event yet"})` : `ready in ${((tm.readyMs ?? 0) / 1000).toFixed(1)} s`;
       // A guessed page (/login, /cart) that does not exist is information, not a failure of the site.
@@ -738,7 +741,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           // only when a run called it again and it answered fine.
           recordLaneHttp(lp, {
             nextId: () => ++reqId, onSite, bodyLimit: BODY_LIMIT, scrub: (t) => scrubText(t, secrets)!, scrubHeaders: (h) => scrubHeaders(h, secrets) ?? {},
-            onEntry: (e) => { net.push(e as NetEntry); inp.emit({ type: "net", entry: e as NetEntry }); fs.appendFileSync(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); },
+            onEntry: (e) => { net.push(e as NetEntry); inp.emit({ type: "net", entry: e as NetEntry }); appendSteady(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); },
             onDefect: (d) => defect(d, false),
           });
           return { page: lp, close: () => c.close() };
@@ -783,15 +786,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           classifier: knowledge?.classifier, survey: true,
           signIn: !chk.functional ? undefined : inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
           data: new TestData(), evidenceDir: path.join(dir, "evidence"),
-          onProgress: (pg) => { wice(pg); try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
+          onProgress: (pg) => { wice(pg); try { fs.mkdirSync(dir, { recursive: true }); writeSteady(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
         });
         fs.mkdirSync(dir, { recursive: true });
         const report = R.buildReport(g);
-        fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 2));
-        fs.writeFileSync(path.join(dir, "report.md"), R.reportMarkdown(report));
-        fs.writeFileSync(path.join(dir, "decisions.jsonl"), R.decisions(g));
-        fs.writeFileSync(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
-        if (g.perf) fs.writeFileSync(path.join(dir, "lighthouse.json"), JSON.stringify(g.perf, null, 2));
+        writeSteady(path.join(dir, "report.json"), JSON.stringify(report, null, 2));
+        writeSteady(path.join(dir, "report.md"), R.reportMarkdown(report));
+        writeSteady(path.join(dir, "decisions.jsonl"), R.decisions(g));
+        writeSteady(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
+        if (g.perf) writeSteady(path.join(dir, "lighthouse.json"), JSON.stringify(g.perf, null, 2));
         perfPlan = g.perfPlan;
         // Every page of the site map, and the ones that changed (or are new) since the last run: Lighthouse and the
         // cross-browser grid check those first (core/page-rotation.ts).
@@ -1218,7 +1221,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         origin: { playbook: "api", check: "no_http_error", element: `GET ${r.path}` } }, false);
     }
     const j = JSON.parse(fs.readFileSync(path.join(inp.outDir, "repo.json"), "utf8")) as RepoResult & { tried?: typeof tried };
-    j.tried = tried; fs.writeFileSync(path.join(inp.outDir, "repo.json"), JSON.stringify(j, null, 2));
+    j.tried = tried; writeSteady(path.join(inp.outDir, "repo.json"), JSON.stringify(j, null, 2));
     const bad = tried.filter((x) => x.status >= 500), missing = tried.filter((x) => x.status === 404);
     step(`Code · ${tried.length} of ${repo.routes!.length} route(s) from the code requested (GET, no parameters; the others are listed in the report, not called): ${bad.length} server error(s)${missing.length ? `, ${missing.length} not found on the site (another base path, or not deployed)` : ""}`, bad.length ? "fail" : "pass");
   }
@@ -1237,14 +1240,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     let found = await discoverSpec(target.origin, { given });
     for (const h of given ? [] : backend()) { if (found.spec) break; const b = await discoverSpec(`https://${h}`); if (b.spec) found = b; }
     if (!found.spec) {
-      fs.writeFileSync(path.join(inp.outDir, "contract.json"), JSON.stringify({ source: found.source, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo, ran: false, note: found.note } satisfies Partial<ContractResult> & { given: boolean; fromRepo: boolean }, null, 2));
+      writeSteady(path.join(inp.outDir, "contract.json"), JSON.stringify({ source: found.source, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo, ran: false, note: found.note } satisfies Partial<ContractResult> & { given: boolean; fromRepo: boolean }, null, 2));
       step(`API contract · not tested: ${found.note}`, inp.plan.apiSpec ? "warn" : "info");
       return;
     }
     const calls = net.filter((n) => n.type === "xhr" || n.type === "fetch").map((n) => ({ method: n.method, url: n.url, status: n.status, contentType: n.responseHeaders?.["content-type"] ?? n.mime, body: n.responseBody }));
     const r = evaluateContract(found.spec, found.source, calls, site, backend());
     await probeAuth(r, calls, site, { spec: found.spec, max: 20, also: backend() });
-    fs.writeFileSync(path.join(inp.outDir, "contract.json"), JSON.stringify({ ...r, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo }, null, 2));
+    writeSteady(path.join(inp.outDir, "contract.json"), JSON.stringify({ ...r, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo }, null, 2));
     const failed = r.results.filter((x) => x.assertions.some((a) => a.status === "FAILED"));
     step(`API contract · ${found.spec.title}${found.spec.version ? ` ${found.spec.version}` : ""} (${found.source}): ${r.note}; ${failed.length} operation(s) break the contract${r.undocumented.length ? `; ${r.undocumented.length} called endpoint(s) are not documented` : ""}`, failed.length ? "warn" : "pass");
   }
@@ -1266,7 +1269,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         ? await Promise.race([checkLinks(found, { limit: Number(process.env.QA_LINK_LIMIT ?? 300) }), new Promise<undefined>((r) => setTimeout(() => r(undefined), budget))]).catch(() => undefined)
         : { ran: true, checked: 0, found: 0, limit: 0, results: [], note: "no off-site links on the inspected pages" };
       if (lr) {
-        fs.writeFileSync(path.join(inp.outDir, "links.json"), JSON.stringify(lr, null, 2));
+        writeSteady(path.join(inp.outDir, "links.json"), JSON.stringify(lr, null, 2));
         const broken = lr.results.filter((r) => r.result === "broken");
         step(`Off-site links · ${lr.note}`, broken.length ? "warn" : "info");
         for (const b of broken) {
@@ -1311,9 +1314,9 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         // Remove the files the upload checks stored, through the site's own delete control.
         let uploadRemoved: Awaited<ReturnType<typeof removeUploads>> = [];
         if (uploadedNames.length) { const rc = await browser.newContext(); uploadRemoved = await removeUploads(rc, formUrls, [...new Set(uploadedNames)]).catch(() => []); await rc.close().catch(() => {}); }
-        fs.writeFileSync(path.join(inp.outDir, "inputs.json"), JSON.stringify(results, null, 2));
-        fs.writeFileSync(path.join(inp.outDir, "files.json"), JSON.stringify(fileResults, null, 2));
-        fs.writeFileSync(path.join(inp.outDir, "upload-roundtrip.json"), JSON.stringify({ gate: uploadGate, results: roundTrips, removed: uploadRemoved }, null, 2));
+        writeSteady(path.join(inp.outDir, "inputs.json"), JSON.stringify(results, null, 2));
+        writeSteady(path.join(inp.outDir, "files.json"), JSON.stringify(fileResults, null, 2));
+        writeSteady(path.join(inp.outDir, "upload-roundtrip.json"), JSON.stringify({ gate: uploadGate, results: roundTrips, removed: uploadRemoved }, null, 2));
         const uploadLeft = uploadRemoved.filter((r) => !r.removed);
         step(`Upload round trip · ${uploadGate.ok ? `${roundTrips.length} form(s) exercised (integrity, wrong type, size); ${roundTrips.reduce((n, r) => n + r.problems.length, 0)} problem(s); files removed: ${uploadRemoved.filter((r) => r.removed && !r.note.startsWith("not shown")).length}${uploadLeft.length ? `, ${uploadLeft.length} to remove by hand` : ""}` : uploadGate.why}`, roundTrips.some((r) => r.problems.length) ? "warn" : uploadGate.ok ? "pass" : "info");
         for (const rt of roundTrips) for (const p of rt.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(rt.page, inp.target).toString(), verification: "confirmed", verificationNote: "a test file was sent with the owner's upload approval, then the answer and the download were read", origin: { playbook: "upload", check: p.kind, element: rt.page } }, false);
@@ -1332,21 +1335,21 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         const accessUrls = [...sitePaths, ...[...pages], ...linkUrls];
         const acc: AccessResult = await checkSignedOut(browser, inp.target, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
           .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-        fs.writeFileSync(path.join(inp.outDir, "access.json"), JSON.stringify(acc, null, 2));
+        writeSteady(path.join(inp.outDir, "access.json"), JSON.stringify(acc, null, 2));
         step(`Access control · ${acc.note}`, acc.problems.length ? "warn" : "pass");
         for (const p of acc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "requested with no session; the response was read, nothing was submitted", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
         // Between accounts (needs the plan's second account): account A's session must not show account B's details.
         if (inp.credentials && inp.secondCredentials) {
           const between: AccessResult = await checkBetweenAccounts(browser, inp.target, accessUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password }, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          fs.writeFileSync(path.join(inp.outDir, "access-between.json"), JSON.stringify(between, null, 2));
+          writeSteady(path.join(inp.outDir, "access-between.json"), JSON.stringify(between, null, 2));
           step(`Between accounts · ${between.note}`, between.problems.length ? "warn" : between.ran ? "pass" : "info");
           for (const p of between.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed in as account A; the page was read and account B's username was found in it (nothing submitted)", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
           // API between accounts (access-checks.ts): the API GETs A's pages made, asked again as B and as a stranger.
           const apiUrls = apiUrlsFor(net.map((n) => ({ url: n.url, method: n.method })), inp.target, backend());
           const apiAcc: AccessResult = await checkApiBetweenAccounts(browser, inp.target, apiUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password }, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          fs.writeFileSync(path.join(inp.outDir, "access-api.json"), JSON.stringify(apiAcc, null, 2));
+          writeSteady(path.join(inp.outDir, "access-api.json"), JSON.stringify(apiAcc, null, 2));
           step(`API between accounts · ${apiAcc.note}`, apiAcc.problems.length ? "warn" : apiAcc.ran ? "pass" : "info");
           for (const p of apiAcc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "an API URL account A used was requested again as account B and with no session; only GET, nothing written", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
         } else if (inp.credentials) step("Between accounts · not run: no second test account in the plan", "info");
@@ -1357,7 +1360,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             { origin: inp.plan.crossAccountWrites.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.crossAccountWrites.authorizationId, expiresAt: inp.plan.crossAccountWrites.expiresAt },
             { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, problems: [] }) as CrossWriteResult);
-          fs.writeFileSync(path.join(inp.outDir, "access-writes.json"), JSON.stringify(cw, null, 2));
+          writeSteady(path.join(inp.outDir, "access-writes.json"), JSON.stringify(cw, null, 2));
           step(`Cross-account writes · ${cw.note}`, cw.problems.length ? "warn" : cw.ran ? "pass" : "info");
           for (const p of cw.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(cw.page ?? "/", inp.target).toString(), verification: "confirmed", verificationNote: "account A saved a test value; account B's own page showed it; the original value was restored by A", origin: { playbook: "access", check: "cross_account_write", element: cw.page ?? "" } }, false);
         }
@@ -1368,7 +1371,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             { origin: inp.plan.activeForms.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms.authorizationId, expiresAt: inp.plan.activeForms.expiresAt },
             { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, problems: [] }) as ConcurrentResult);
-          fs.writeFileSync(path.join(inp.outDir, "concurrent.json"), JSON.stringify(cc, null, 2));
+          writeSteady(path.join(inp.outDir, "concurrent.json"), JSON.stringify(cc, null, 2));
           step(`Multi-user conflicts · ${cc.note}`, cc.problems.length ? "warn" : cc.ran ? "pass" : "info");
           for (const p of cc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "two signed-in sessions edited the same record; the final stored value was read; the original was restored", origin: { playbook: "concurrency", check: p.kind, element: p.field } }, false);
         }
@@ -1376,7 +1379,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         if (inp.credentials && inp.plan.firstAccountRegular) {
           const ra: AccessResult = await checkRegularAccount(browser, inp.target, { email: inp.credentials.username, password: inp.credentials.password }, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 60_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          fs.writeFileSync(path.join(inp.outDir, "access-regular.json"), JSON.stringify(ra, null, 2));
+          writeSteady(path.join(inp.outDir, "access-regular.json"), JSON.stringify(ra, null, 2));
           step(`Administrator pages · ${ra.note}`, ra.problems.length ? "warn" : ra.ran ? "pass" : "info");
           for (const p of ra.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed in as the regular account; the administrator page was requested and its content read", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
         }
@@ -1384,7 +1387,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         if (inp.credentials) {
           const lo: AccessResult = await checkLogout(browser, inp.target, { email: inp.credentials.username, password: inp.credentials.password }, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 60_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          fs.writeFileSync(path.join(inp.outDir, "access-logout.json"), JSON.stringify(lo, null, 2));
+          writeSteady(path.join(inp.outDir, "access-logout.json"), JSON.stringify(lo, null, 2));
           step(`Log-out · ${lo.note}`, lo.problems.length ? "warn" : lo.ran ? "pass" : "info");
           for (const p of lo.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed out through the site's log-out link, then the old session was asked for the account pages", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
         }
@@ -1394,7 +1397,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         const envPaths = [...new Set([inp.target, ...[...pages].filter(onSite)])].slice(0, 6);
         const env = await environmentChecks(browser, context ?? undefined, inp.target, envPaths, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
           .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, backForward: 0, localePages: 0, problems: [] as EnvProblem[] }));
-        fs.writeFileSync(path.join(inp.outDir, "environments.json"), JSON.stringify(env, null, 2));
+        writeSteady(path.join(inp.outDir, "environments.json"), JSON.stringify(env, null, 2));
         step(`Other environments · ${env.note}`, env.problems.length ? "warn" : env.ran ? "pass" : "info");
         for (const p of env.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "read-only: navigation history and a second-language render were compared with the default", origin: { playbook: "environment", check: p.kind, element: p.page } }, false);
       }
@@ -1420,7 +1423,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             else step("E-mail flows · no password-reset form found to trigger a reset e-mail", "info");
           }
         } finally { await ectx?.close().catch(() => {}); }
-        fs.writeFileSync(path.join(inp.outDir, "email.json"), JSON.stringify({ inbox: inbox.apiUrl, toAddress: inbox.toAddress, results }, null, 2));
+        writeSteady(path.join(inp.outDir, "email.json"), JSON.stringify({ inbox: inbox.apiUrl, toAddress: inbox.toAddress, results }, null, 2));
         const emProblems = results.flatMap((r) => r.problems);
         step(`E-mail flows · ${results.length ? results.map((r) => r.note).join("; ") : "no sign-up or reset form was found to trigger an e-mail"}`, emProblems.length ? "warn" : results.length ? "pass" : "info");
         for (const p of emProblems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: inp.target, verification: "confirmed", verificationNote: "a flow was triggered with the test address; the message was read from the test inbox", origin: { playbook: "email", check: p.kind, element: inbox.toAddress } }, false);
@@ -1442,7 +1445,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           let audited = 0; moduleStat("performance", { "Lighthouse pages": `0 of ${perfPlan.urls.length}` });
           const perf = await lighthouseAudit(perfPlan.urls, { outDir: evid, storageState: perfPlan.storageState as never, deadline: inp.deadline - 30_000, say: (m) => { step(`Performance · ${m}`); if (/^Lighthouse · \//.test(m)) moduleStat("performance", { "Lighthouse pages": `${++audited} of ${perfPlan!.urls.length}` }); }, runs: lighthouseRuns(scanProfile(inp.plan.scanProfile).name) });
           fs.mkdirSync(path.join(inp.outDir, "explore"), { recursive: true });
-          fs.writeFileSync(path.join(inp.outDir, "explore", "lighthouse.json"), JSON.stringify(perf, null, 2));
+          writeSteady(path.join(inp.outDir, "explore", "lighthouse.json"), JSON.stringify(perf, null, 2));
           for (const pg of perf) if (!pg.error) coverage.auditRoute(normalizeRoute(pg.url), "lighthouse", "page");
           saveLedger(ledgerPath, markChecked(loadLedger(ledgerPath), perf.filter((x) => !x.error).map((x) => x.path), "lighthouse"));
           const slow = perfFindings(perf);
@@ -1457,7 +1460,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         } else step("Performance · Lighthouse: no key pages to audit in this run (the page timings of every inspected page are in the report)", "info");
       // INP (core/latency-rules.ts): the run's own interactions, per page. A poor value is a lab measurement: to verify.
       const pagesInp = interactionSummary(interactions);
-      fs.writeFileSync(path.join(inp.outDir, "interaction.json"), JSON.stringify({ measured: interactions.length > 0, pages: pagesInp,
+      writeSteady(path.join(inp.outDir, "interaction.json"), JSON.stringify({ measured: interactions.length > 0, pages: pagesInp,
         note: interactions.length ? `${pagesInp.reduce((n, p) => n + p.interactions, 0)} interaction(s) on ${pagesInp.length} page(s)` : "no interactions in this run (a Quick scan does not click controls): INP not measured" }, null, 2));
       const poor = pagesInp.filter((p) => p.rating === "poor");
       step(interactions.length ? `INP · ${pagesInp.length} page(s) measured from the run's clicks; slowest ${pagesInp[0] ? `${pagesInp[0].inpMs} ms on ${pagesInp[0].path}` : "-"}${poor.length ? `; ${poor.length} poor` : ""}` : "INP · not measured: the run made no clicks", poor.length ? "warn" : "info");
@@ -1469,7 +1472,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       const prof = inp.plan.loadProfile;
       if (prof) extendRun(Date.now() + prof.durationSeconds * 1000 + 60_000);
       const lr = prof ? await runLoad(inp.target, prof, inp.plan.loadApproval).catch((e: Error) => ({ ran: false, note: e.message } as const)) : { ran: false, note: "Load test blocked: no load profile in the plan (users, duration, pages)" };
-      fs.writeFileSync(path.join(inp.outDir, "load.json"), JSON.stringify(lr, null, 2));
+      writeSteady(path.join(inp.outDir, "load.json"), JSON.stringify(lr, null, 2));
       step(`Load · ${lr.note}`, lr.ran ? "info" : "warn");
       });
       await runModule("api", async () => {
@@ -1513,7 +1516,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         for (const f of ir.findings) await defect({ kind: "check_failed", title: `${f.title} · ${f.where[0] ?? ""}`, detail: `${f.description}\nFix: ${f.solution}`, url: new URL(f.where[0] ?? "/", inp.target).toString(), verification: "confirmed", verificationNote: `a harmless marker or a quote was sent in a link parameter (CWE-${f.cwe}); the answer was read`, origin: { playbook: "security", check: `input_cwe_${f.cwe}`, element: f.where[0] ?? "" } }, false);
         sec.checked.push(`Input reflection (active): ${ir.note}`);
         (sec as typeof sec & { input?: typeof ir }).input = { ...ir, findings: [] };
-        fs.writeFileSync(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
+        writeSteady(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
         step(`Input check · ${ir.note}`, ir.findings.length ? "fail" : "info");
         // Active forms (active-forms.ts): the site's forms submitted with test values, only with the owner's form authorization.
         {
@@ -1534,12 +1537,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
             inp.plan.activeForms ? { origin: inp.plan.activeForms.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms.authorizationId, expiresAt: inp.plan.activeForms.expiresAt } : undefined,
             { maxForms: 12, deadline: Math.min(inp.deadline - 15_000, Date.now() + 150_000) })
             .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, forms: 0, skipped: 0, submissions: 0, problems: [], records: [], removed: [] }) as ServerInputResult);
-          fs.writeFileSync(path.join(inp.outDir, "server-input.json"), JSON.stringify(si, null, 2));
+          writeSteady(path.join(inp.outDir, "server-input.json"), JSON.stringify(si, null, 2));
           step(`Server-side input · ${si.note}`, si.problems.length ? "warn" : si.ran ? "pass" : "info");
           for (const p of si.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "values posted straight to the form's address (no browser checks); the server's answer was read", origin: { playbook: "input", check: `server_${p.kind}`, element: p.field ?? p.page } }, false);
           const seen = new Set<string>();
           const all = [...af.findings, ...(afSigned?.findings ?? [])].filter((f) => (seen.has(f.title) ? false : (seen.add(f.title), true)));
-          fs.writeFileSync(path.join(inp.outDir, "active-forms.json"), JSON.stringify({ ...af, signedIn: afSigned ?? "not run (no sign-in)", findings: all }, null, 2));
+          writeSteady(path.join(inp.outDir, "active-forms.json"), JSON.stringify({ ...af, signedIn: afSigned ?? "not run (no sign-in)", findings: all }, null, 2));
           step(`Active forms · ${af.note}${afSigned ? `; signed in: ${afSigned.note}` : ""}`, all.length ? "fail" : "info");
           for (const f of all) await defect({ kind: "check_failed", title: f.title, detail: f.detail, url: new URL(f.page, inp.target).toString(), verification: "confirmed", verificationNote: `a form was submitted with test values (CWE-${f.cwe}); the answer was read`, origin: { playbook: "security", check: `cwe_${f.cwe}`, element: f.page } }, false);
         }
@@ -1549,7 +1552,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         if (fromCode.length) {
           sec.findings.push(...fromCode.map((f, i) => ({ ...f, id: `S${sec!.findings.length + i + 1}` })));
           sec.checked.push(`Code: ${repo!.note}`);
-          fs.writeFileSync(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
+          writeSteady(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
           step(`Code · ${fromCode.length} security finding(s) from the repository: ${fromCode.slice(0, 3).map((f) => f.title).join("; ")}${fromCode.length > 3 ? "; …" : ""}`, fromCode.some((f) => f.risk === "High") ? "fail" : "warn");
         }
       }
@@ -1573,14 +1576,14 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       // Its own context (the signed-in state copied): no other step's tab handling can touch the scenario tabs.
       const rctx = await browser.newContext({ viewport: { width: inp.profile.width, height: inp.profile.height }, storageState: await context.storageState().catch(() => undefined) }).catch(() => undefined);
       const rs = rctx ? await Promise.race([resilienceCheck(rctx, urls, { deadline: Date.now() + 150_000 }), new Promise<[]>((r) => setTimeout(() => r([]), 180_000))]).catch(() => []).finally(() => rctx.close().catch(() => {})) : [];
-      fs.writeFileSync(path.join(inp.outDir, "reliability.json"), JSON.stringify(rs, null, 2));
+      writeSteady(path.join(inp.outDir, "reliability.json"), JSON.stringify(rs, null, 2));
       const bad = rs.filter((x) => x.assertions.some((a) => !a.passed && !a.advisory));
       step(`Reliability · ${rs.length} fault scenario(s) simulated in the browser (nothing reached the server): ${bad.length ? `${bad.length} left the page broken (${bad.map((b) => `${b.scenario} on ${b.path}`).join(", ")})` : "the pages kept working"}`, bad.length ? "warn" : "pass");
       });
       await runModule("infrastructure", async () => {
       let queries: Record<string, string> | undefined; try { queries = process.env.QA_PROMETHEUS_QUERIES ? JSON.parse(process.env.QA_PROMETHEUS_QUERIES) : undefined; } catch { /* the defaults */ }
       const tr = await readTelemetry(process.env.QA_PROMETHEUS_URL, new Date(t0), new Date(), { token: process.env.QA_PROMETHEUS_TOKEN, queries }).catch((e: Error) => ({ ran: false, note: `could not be read: ${e.message}`, series: [], findings: [] }));
-      fs.writeFileSync(path.join(inp.outDir, "telemetry.json"), JSON.stringify(tr, null, 2));
+      writeSteady(path.join(inp.outDir, "telemetry.json"), JSON.stringify(tr, null, 2));
       step(`Infrastructure · ${tr.note}`, tr.findings.length ? "warn" : tr.ran ? "pass" : "info");
       });
       await runModule("seo", async () => {
@@ -1601,17 +1604,17 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       await runModule("data", async () => {
       // Database integrity (read-only) and infrastructure telemetry: only with the owner's connections; else REQUIRES ACCESS.
       const dr = await dataIntegrity(inp.dataUrl ?? process.env.QA_DATA_DATABASE_URL).catch((e: Error) => ({ ran: false, note: `could not be checked: ${e.message}`, schemas: [], tables: 0, checks: [], findings: [] }));
-      fs.writeFileSync(path.join(inp.outDir, "data.json"), JSON.stringify(dr, null, 2));
+      writeSteady(path.join(inp.outDir, "data.json"), JSON.stringify(dr, null, 2));
       step(`Database · ${dr.note}`, dr.findings.length ? "warn" : dr.ran ? "pass" : "info");
       });
       if (inp.plan.apiSpec) await runModule("extra", async () => {
         await Promise.race([runContract(), new Promise((r) => setTimeout(r, 90_000))]).catch((e: Error) => step(`API contract · could not be checked: ${e.message.split("\n")[0]}`, "info"));
       });
     }
-    if (rotations.length) fs.writeFileSync(path.join(inp.outDir, "rotation.json"), JSON.stringify({ pages: sitePages.size, changed: changedPages.size, rotations }, null, 2));
+    if (rotations.length) writeSteady(path.join(inp.outDir, "rotation.json"), JSON.stringify({ pages: sitePages.size, changed: changedPages.size, rotations }, null, 2));
     stage("Save evidence");
     inp.emit({ type: "phase", phase: "report" });
-    fs.writeFileSync(path.join(inp.outDir, "coverage-graph.json"), JSON.stringify(coverage.toJSON(), null, 2));
+    writeSteady(path.join(inp.outDir, "coverage-graph.json"), JSON.stringify(coverage.toJSON(), null, 2));
     zapStop.abort(); // a scan still going when the run stops (cancelled or failed) is removed
     // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
     let trace: string | undefined, traceNote: string | undefined;
@@ -1625,9 +1628,9 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     await browser.close().catch(() => {});
     inp.emit({ type: "browser", state: "closed" });
     // Console log file and DevTools-style Console / Network images for each defect.
-    fs.writeFileSync(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));
-    fs.writeFileSync(path.join(inp.outDir, "ui.json"), JSON.stringify(uiPages, null, 2));
-    fs.writeFileSync(path.join(inp.outDir, "console.log"), consoleMsgs.map((m) => `${m.at} [${m.type}] ${m.text}${m.source ? `  (${m.source})` : ""}`).join("\n") + "\n");
+    writeSteady(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));
+    writeSteady(path.join(inp.outDir, "ui.json"), JSON.stringify(uiPages, null, 2));
+    writeSteady(path.join(inp.outDir, "console.log"), consoleMsgs.map((m) => `${m.at} [${m.type}] ${m.text}${m.source ? `  (${m.source})` : ""}`).join("\n") + "\n");
     const drawer = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) }).catch(() => chromium.launch({ headless: true })).catch(() => undefined);
     if (drawer) {
       // Four at a time (each panel is its own page in the invisible browser).
@@ -1638,10 +1641,10 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     let har: string | undefined;
     if (fs.existsSync(harTmp)) {
       const raw = JSON.parse(fs.readFileSync(harTmp, "utf8"));
-      fs.writeFileSync(path.join(inp.outDir, "network.har"), JSON.stringify(scrubHar(raw, secrets)));
+      writeSteady(path.join(inp.outDir, "network.har"), JSON.stringify(scrubHar(raw, secrets)));
       fs.rmSync(harTmp); har = "network.har";
     }
-    fs.writeFileSync(path.join(inp.outDir, "network.json"), JSON.stringify(net));
+    writeSteady(path.join(inp.outDir, "network.json"), JSON.stringify(net));
     // Requirements traceability (gap 6): map each requirement to the run's tests, defects and pages, and flag any with no test.
     if (inp.plan.requirements && inp.plan.requirements.trim()) {
       const rj = <T,>(f: string, d: T): T => { try { return JSON.parse(fs.readFileSync(path.join(inp.outDir, f), "utf8")) as T; } catch { return d; } };
@@ -1654,11 +1657,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       ];
       const reqs = parseRequirements(inp.plan.requirements);
       const tr = traceRequirements(reqs, { tests, defects: defects.map((d) => ({ title: d.title })), pages: [...new Set([...siteMap, ...[...pages].filter(onSite).map((u) => { try { return new URL(u).pathname; } catch { return u; } })])] });
-      fs.writeFileSync(path.join(inp.outDir, "traceability.json"), JSON.stringify(tr, null, 2));
+      writeSteady(path.join(inp.outDir, "traceability.json"), JSON.stringify(tr, null, 2));
       step(`Requirements traceability · ${tr.total} requirement(s): ${tr.covered} covered, ${tr.failing} covered but failing, ${tr.notCovered} with no test${tr.percentCovered !== undefined ? ` (${tr.percentCovered}% have a test)` : ""}`, tr.notCovered || tr.failing ? "warn" : "pass");
       for (const r of tr.rows.filter((x) => x.status === "not_covered")) await defect({ kind: "check_failed", title: `No test covers requirement ${r.id}`, detail: `Requirement ${r.id}: ${r.text}\nNo test case or check in this run exercises it.${r.pages.length ? `\nRelated pages seen: ${r.pages.join(", ")}` : ""}\nExpected: a test that confirms this requirement\nGot: no test touches it`, url: inp.target, verification: "confirmed", verificationNote: "matched the run's test cases, defects and pages against the requirement by shared wording; none related", origin: { playbook: "traceability", check: "uncovered", element: r.id } }, false);
     }
-    fs.writeFileSync(path.join(inp.outDir, "defects.json"), JSON.stringify(defects, null, 2));
+    writeSteady(path.join(inp.outDir, "defects.json"), JSON.stringify(defects, null, 2));
     for (const f of ["network.jsonl", "defects.jsonl"]) fs.rmSync(path.join(inp.outDir, f), { force: true });
     // Exploratory testing notes (gap 11): charters per area and a timeline a reviewer can follow, from the run's own record.
     try {
@@ -1668,7 +1671,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         steps: steps.map((s) => ({ text: s.text, status: s.status as "info" | "pass" | "fail" | "warn", at: s.at })),
         defects: defects.map((d) => ({ title: d.title, page: (() => { try { return new URL(d.url).pathname; } catch { return undefined; } })() })),
       });
-      fs.writeFileSync(path.join(inp.outDir, "exploration.json"), JSON.stringify(expl, null, 2));
+      writeSteady(path.join(inp.outDir, "exploration.json"), JSON.stringify(expl, null, 2));
       step(`Exploratory notes · ${expl.summary}`, "info");
     } catch { /* notes are best-effort; never fail the run over them */ }
     const s: RunSummary = {
@@ -1689,7 +1692,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       ai: { calls: calls.length, totalMs: total, avgMs: calls.length ? Math.round(total / calls.length) : 0, withImage: calls.filter((c) => c.images > 0).length, textOnly: calls.filter((c) => !c.images).length,
         interrupted: calls.filter((c) => c.interrupted).length, slowest: slow ? { kind: slow.kind, ms: slow.ms } : undefined },
     };
-    fs.writeFileSync(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
+    writeSteady(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
     return s;
   }
 }

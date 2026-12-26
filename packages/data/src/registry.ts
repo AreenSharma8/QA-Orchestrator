@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Defect } from "@qa/core/events.ts";
 import {
@@ -306,7 +307,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
     // Execution accounting first (results.json), so the module verdicts below read it.
     writeResults(o.outDir, buildResults(o.outDir, o.sessionId, project, o.modules));
     const counts = countsOf(out), modules = moduleResults(o.outDir, out, o.modules);
-    fs.writeFileSync(path.join(o.outDir, "registry.json"), JSON.stringify({ sessionId: o.sessionId, project, generatedAt: new Date().toISOString(), triageVersion: TRIAGE_VERSION, scanProfile: o.scanProfile ?? null, modulesSelected: o.modules ?? null, modules, counts, defects: out }, null, 2));
+    writeSteady(path.join(o.outDir, "registry.json"), JSON.stringify({ sessionId: o.sessionId, project, generatedAt: new Date().toISOString(), triageVersion: TRIAGE_VERSION, scanProfile: o.scanProfile ?? null, modulesSelected: o.modules ?? null, modules, counts, defects: out }, null, 2));
     return { rows: out, counts, modules };
   } catch (e) { await c.query("ROLLBACK").catch(() => {}); throw e; } finally { c.release(); }
 }

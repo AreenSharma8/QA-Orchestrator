@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Page, Request } from "playwright";
 import { gotoResilient, fillResilient, clickResilient } from "../resilient.ts";
@@ -736,12 +737,12 @@ export function writeSurveyFiles(dir: string, s: import("./graph.ts").ExploreGra
   if (!s) return [];
   fs.mkdirSync(dir, { recursive: true });
   const written: string[] = [];
-  if (s.siteMap) { fs.writeFileSync(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); fs.writeFileSync(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
+  if (s.siteMap) { writeSteady(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); writeSteady(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
   if (s.cases.length) {
-    fs.writeFileSync(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); fs.writeFileSync(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource));
-    fs.writeFileSync(path.join(dir, "test-plan.md"), readablePlan(s.cases, s.results, { site: s.siteMap?.origin ?? "", signedInAs: s.signUp.length ? "the run's account" : undefined, source: s.caseSource }));
+    writeSteady(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); writeSteady(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource));
+    writeSteady(path.join(dir, "test-plan.md"), readablePlan(s.cases, s.results, { site: s.siteMap?.origin ?? "", signedInAs: s.signUp.length ? "the run's account" : undefined, source: s.caseSource }));
     written.push("test-plan.md", "test-cases.md", "test-cases.json");
   }
-  if (s.blocked?.length) { fs.writeFileSync(path.join(dir, "plan-blocked.json"), JSON.stringify(s.blocked, null, 2)); written.push("plan-blocked.json"); }
+  if (s.blocked?.length) { writeSteady(path.join(dir, "plan-blocked.json"), JSON.stringify(s.blocked, null, 2)); written.push("plan-blocked.json"); }
   return written;
 }

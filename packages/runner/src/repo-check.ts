@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 
 /**
@@ -98,7 +99,7 @@ async function gh(url: string, token?: string, raw = false): Promise<Response> {
 
 export async function checkRepo(url: string, o: { outDir: string; token?: string; maxFiles?: number; say?: (s: string) => void;
   /** tests: the repository as { path: text } instead of GitHub, and OSV answers */ files?: Record<string, string>; osv?: (q: { name: string; version: string; ecosystem: string }[]) => Promise<(Omit<RepoVuln, "pkg" | "version" | "ecosystem" | "file">[])[]> }): Promise<RepoResult> {
-  const save = (r: RepoResult) => { fs.writeFileSync(path.join(o.outDir, "repo.json"), JSON.stringify(r, null, 2)); return r; };
+  const save = (r: RepoResult) => { writeSteady(path.join(o.outDir, "repo.json"), JSON.stringify(r, null, 2)); return r; };
   const ref = parseRepoUrl(url);
   if (!ref) return save({ url, ran: false, note: "not a GitHub repository link (https://github.com/owner/repo)" });
   let branch = ref.branch, list: string[], read: (p: string) => Promise<string | undefined>, truncated = false;

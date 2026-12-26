@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Defect, GridCell } from "@qa/core/events.ts";
 import type { QaConfig, Scope, VisualViewport } from "@qa/core/types.ts";
@@ -138,6 +139,6 @@ export async function runGrid(o: GridOptions): Promise<GridResult> {
   for (const c of cells) if (c.status === "done") o.emit({ ...c });
   // Each capture against the site's approved baseline (visual-baseline.json); a run with nothing approved yet sets none.
   try { compareWithBaselines(o.outDir, new URL(o.target).hostname, [...raws.entries()].flatMap(([cell, rs]) => rs.filter((r) => r.current).map((r) => ({ cell, route: r.route, current: path.join("grid", cell, r.current!).split(path.sep).join("/") })))); } catch { /* baselines are optional */ }
-  fs.writeFileSync(path.join(o.outDir, "grid.json"), JSON.stringify({ isolation: tier, note, pages: use, pagesSkipped, pagesTotal: all.length, cells: cells.map(({ thumb: _t, ...c }) => c) }, null, 2));
+  writeSteady(path.join(o.outDir, "grid.json"), JSON.stringify({ isolation: tier, note, pages: use, pagesSkipped, pagesTotal: all.length, cells: cells.map(({ thumb: _t, ...c }) => c) }, null, 2));
   return { cells, defects, isolation: tier, note, pagesSkipped, pagesTotal: all.length };
 }

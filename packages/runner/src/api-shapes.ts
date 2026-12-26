@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 
 /**
@@ -97,7 +98,7 @@ export function checkApiShapes(outDir: string, host: string, calls: ShapeCall[])
   const prev = (() => { try { return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Shape>; } catch { return {}; } })();
   const r = analyseShapes(calls, prev);
   const next = { ...prev }; for (const x of r.results) if (x.shape !== undefined) next[x.operation] = x.shape;
-  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next));
-  fs.writeFileSync(path.join(outDir, "api-shapes.json"), JSON.stringify(r, null, 2));
+  fs.mkdirSync(path.dirname(file), { recursive: true }); writeSteady(file, JSON.stringify(next));
+  writeSteady(path.join(outDir, "api-shapes.json"), JSON.stringify(r, null, 2));
   return r;
 }

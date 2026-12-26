@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Defect } from "@qa/core/events.ts";
 import { httpFindingFor } from "@qa/core/http-rule.ts";
@@ -307,6 +308,6 @@ export function buildResults(outDir: string, runId: string, host: string, module
   return { schemaVersion: RESULT_SCHEMA_VERSION, accountingVersion: ACCOUNTING_VERSION, runId, generatedAt: new Date().toISOString(), tests, coverage };
 }
 
-export function writeResults(outDir: string, snap: ResultsSnapshot) { fs.writeFileSync(path.join(outDir, "results.json"), JSON.stringify(snap, null, 2)); }
+export function writeResults(outDir: string, snap: ResultsSnapshot) { writeSteady(path.join(outDir, "results.json"), JSON.stringify(snap, null, 2)); }
 export const readResults = (outDir: string) => readJson<ResultsSnapshot | null>(path.join(outDir, "results.json"), null);
 export type { ModuleId };

@@ -1,6 +1,7 @@
 import { NAME_SHIM } from "./discovery/discover.ts";
 import { keyboardCheck } from "./a11y-keyboard.ts";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Page } from "playwright";
 import { guardText } from "@qa/core/guardrails.ts";
@@ -91,7 +92,7 @@ export async function reviewPage(page: Page, label: string, outDir: string, n: n
   await page.screenshot({ path: path.join(outDir, desktopShot) }).catch(() => {});
   // Half-size JPEG for the vision model: far fewer image tokens than the full PNG (the report keeps the PNG).
   const small = await smallShot(page).catch(() => undefined);
-  if (small) fs.writeFileSync(path.join(outDir, `shots/${base}-ai.jpg`), Buffer.from(small, "base64"));
+  if (small) writeSteady(path.join(outDir, `shots/${base}-ai.jpg`), Buffer.from(small, "base64"));
   const m = await measure(page).catch(() => undefined);
   const checks: UiCheck[] = [], rules: string[] = [];
   if (m) {
