@@ -41,6 +41,18 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
   return <div className="space-y-2.5" aria-busy="true" aria-label="Loading">{Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton h-9" style={{ width: `${100 - i * 9}%` }} />)}</div>;
 }
 
+/** Below a long list: how many are shown, and the next page. */
+export function LoadMore({ shown, hasMore, busy, error, onMore }: { shown: number; hasMore: boolean; busy: boolean; error?: string; onMore: () => void }) {
+  if (!hasMore && !error) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+      <button className="btn-ghost" disabled={busy} onClick={onMore}>{busy ? "Loading…" : "Load older"}</button>
+      <span aria-live="polite">{shown} shown</span>
+      {error && <span role="alert" className="text-red-700">Could not load more: {error}</span>}
+    </div>
+  );
+}
+
 export function EmptyState({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center rounded-xl border border-dashed border-line-strong bg-sunken/60 px-6 py-8 text-center">

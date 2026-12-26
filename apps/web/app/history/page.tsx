@@ -4,23 +4,24 @@ import Link from "next/link";
 import { api, type DeadRun, type PerfReply, type PerfRun, type SessionRow } from "@/lib/api";
 import { fmtMs } from "@/lib/format";
 import { PasswordGate, StateBadge, useMe, AppShell } from "@/components/shell";
-import { errorInfo, LoadError, Skeleton, type LoadErrorInfo } from "@/components/states";
+import { usePages } from "@/lib/use-pages";
+import { errorInfo, LoadError, LoadMore, Skeleton, type LoadErrorInfo } from "@/components/states";
 
 const host = (u: string) => { try { return new URL(u).host; } catch { return u; } };
 const median = (xs: number[]) => { if (!xs.length) return undefined; const s = [...xs].sort((a, b) => a - b), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 export default function History() {
   const { me, status, error, reload } = useMe();
-  const [err, setErr] = useState<{ rows?: LoadErrorInfo; perf?: LoadErrorInfo }>({});
-  const [rows, setRows] = useState<SessionRow[]>();
+  const [err, setErr] = useState<{ perf?: LoadErrorInfo }>({});
+  const { rows, load: loadRows, error: rowsErr, ...older } = usePages<SessionRow>("/sessions");
   const [perf, setPerf] = useState<{ runs: PerfRun[]; replies: PerfReply[] }>();
   const [dead, setDead] = useState<DeadRun[]>(); const [retryErr, setRetryErr] = useState<string>();
   const loadDead = () => api<DeadRun[]>("/runs/dead").then(setDead).catch(() => setDead([]));
-  const retry = async (id: string) => { setRetryErr(undefined); try { await api(`/runs/${id}/retry`, { method: "POST" }); await loadDead(); api<SessionRow[]>("/sessions").then(setRows).catch(() => {}); } catch (e) { setRetryErr((e as Error).message); } };
+  const retry = async (id: string) => { setRetryErr(undefined); try { await api(`/runs/${id}/retry`, { method: "POST" }); await loadDead(); void loadRows(true); } catch (e) { setRetryErr((e as Error).message); } };
   // A failed load shows its error in place (with a retry); the other sections keep working.
   const load = () => {
-    setErr({}); setRows(undefined); setPerf(undefined);
-    api<SessionRow[]>("/sessions").then(setRows).catch((e) => setErr((x) => ({ ...x, rows: errorInfo(e) })));
+    setErr({}); setPerf(undefined);
+    void loadRows();
     api<{ runs: PerfRun[]; replies: PerfReply[] }>("/performance").then(setPerf).catch((e) => setErr((x) => ({ ...x, perf: errorInfo(e) })));
     void loadDead();
   };
@@ -50,11 +51,12 @@ export default function History() {
                     </tr>
                   ))}
                   {rows && !rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-subtle">No sessions yet. Start one from the workspace.</td></tr>}
-                  {err.rows && <tr><td colSpan={6} className="p-4"><LoadError what="the test sessions" error={err.rows} onRetry={load} compact /></td></tr>}
-                  {!rows && !err.rows && <tr><td colSpan={6} className="p-4"><Skeleton rows={3} /></td></tr>}
+                  {rowsErr && <tr><td colSpan={6} className="p-4"><LoadError what="the test sessions" error={rowsErr} onRetry={load} compact /></td></tr>}
+                  {!rows && !rowsErr && <tr><td colSpan={6} className="p-4"><Skeleton rows={3} /></td></tr>}
                 </tbody>
               </table>
             </div>
+            <LoadMore shown={rows?.length ?? 0} hasMore={older.hasMore} busy={older.busy} error={older.moreError} onMore={() => void older.more()} />
           </section>
 
           {dead && dead.some((d) => !d.retried) && (

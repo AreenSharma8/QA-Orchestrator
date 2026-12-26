@@ -1,16 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { usePages } from "@/lib/use-pages";
 import { PasswordGate, useMe, AppShell } from "@/components/shell";
-import { errorInfo, LoadError, Skeleton, type LoadErrorInfo } from "@/components/states";
+import { LoadError, LoadMore, Skeleton } from "@/components/states";
 
 interface ExportRow { id: string; jira_key: string; jira_url: string; summary: string; priority: string; exported_at: string; error: string | null; session_id: string; target_url: string; exported_by: string | null }
 
 export default function Exports() {
   const { me, status, error, reload } = useMe();
-  const [rows, setRows] = useState<ExportRow[]>(); const [err, setErr] = useState<LoadErrorInfo>();
-  const load = () => { setErr(undefined); setRows(undefined); api<ExportRow[]>("/exports").then(setRows).catch((e) => setErr(errorInfo(e))); };
+  const { rows, load: loadPages, error: err, ...older } = usePages<ExportRow>("/exports"); const load = () => void loadPages();
   useEffect(() => { if (me) load(); }, [me]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <PasswordGate me={me} status={status} error={error} onRetry={reload}>
@@ -41,6 +40,7 @@ export default function Exports() {
               </tbody>
             </table>
           </div>
+          <LoadMore shown={rows?.length ?? 0} hasMore={older.hasMore} busy={older.busy} error={older.moreError} onMore={() => void older.more()} />
         </div></div>
       </AppShell>
     </PasswordGate>

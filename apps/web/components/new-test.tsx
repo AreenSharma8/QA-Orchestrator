@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, type SessionRow, type TestSession } from "@/lib/api";
+import { api, type Page, type SessionRow, type TestSession } from "@/lib/api";
 import { StateBadge } from "@/components/shell";
 import { Icon, type IconName } from "@/components/icons";
 
@@ -21,7 +21,7 @@ const ago = (iso: string) => {
 export function NewTest({ onSession }: { onSession: (s: TestSession, preAuthorized: boolean) => void }) {
   const [url, setUrl] = useState(""), [ok, setOk] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const [recent, setRecent] = useState<SessionRow[]>();
-  useEffect(() => { api<SessionRow[]>("/sessions").then((r) => setRecent(r.slice(0, 6))).catch(() => setRecent([])); }, []);
+  useEffect(() => { api<Page<SessionRow>>("/sessions?limit=6").then((r) => setRecent(r.items)).catch(() => setRecent([])); }, []);
   async function start(e: React.FormEvent) {
     e.preventDefault(); if (!ok || !url.trim()) return;
     setBusy(true); setErr("");

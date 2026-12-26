@@ -1,14 +1,43 @@
 export class ApiError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
 
-/** Same-origin fetch to the orchestrator (proxied). Unsafe methods carry the CSRF header the server requires. */
+/** Requests the server does once per Idempotency-Key: safe to send again when the answer got lost. */
+const ONCE = /^\/(sessions|sessions\/[^/]+\/start|runs\/[^/]+\/retry|drafts\/[^/]+\/push)$/;
+/** Requests that wait for a model, Jira or a tested site. */
+const LONG = /\/(ai|push|test|check)$|\/messages$/;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Same-origin fetch to the orchestrator (proxied). Unsafe methods carry the CSRF header the server requires. Every
+ * request has a time limit. Starting or retrying a run, creating a session and pushing to Jira carry an
+ * Idempotency-Key, and are sent again when the connection was lost: the server still does them only once.
+ */
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
-  const res = await fetch(`/api${path}`, {
-    method, credentials: "same-origin", cache: "no-store",
-    headers: { ...(init.body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-qa-csrf": "1" } : {}) },
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-  });
-  const data = await res.json().catch(() => undefined);
+  const once = method === "POST" && ONCE.test(path), key = once ? newKey() : undefined;
+  for (let left = once ? 3 : 0; ; left--) {
+    try { return await send<T>(path, method, init.body, key); }
+    catch (e) {
+      const again = e instanceof ApiError && (e.code === "unreachable" || e.code === "in_progress");
+      if (!again || left <= 0) throw e;
+      await pause(e.code === "in_progress" ? 3000 : 1000);
+    }
+  }
+}
+/** crypto.randomUUID needs https or localhost; getRandomValues works everywhere. */
+const newKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function send<T>(path: string, method: string, body: unknown, key?: string): Promise<T> {
+  let res: Response, data: unknown;
+  try {
+    res = await fetch(`/api${path}`, {
+      method, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(LONG.test(path) ? 300_000 : method === "GET" ? 30_000 : 90_000),
+      headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-qa-csrf": "1" } : {}), ...(key ? { "idempotency-key": key } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    data = await res.json().catch((e: Error) => { if (e.name === "TimeoutError") throw e; return undefined; });
+  } catch (e) {
+    if ((e as Error).name === "TimeoutError") throw new ApiError(504, "the server took too long to answer; try again", "timeout");
+    throw new ApiError(0, "the orchestrator API could not be reached", "unreachable");
+  }
   if (!res.ok) {
     // No JSON error from the orchestrator: the proxy could not reach it (it answers 5xx with a page). Status 0 = unreachable.
     if (!data || typeof (data as { error?: unknown }).error !== "string") throw new ApiError(0, "the orchestrator API could not be reached", "unreachable");
@@ -16,6 +45,8 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   }
   return (data ?? {}) as T;
 }
+/** One page of a long list; `next` is the cursor of the following page (null: that was all). */
+export interface Page<T> { items: T[]; next: string | null }
 
 export type Role = "owner" | "admin" | "member";
 export interface Me { user: { id: string; email: string; name: string; role: Role; mustChangePassword: boolean; sso: boolean }; workspaceId: string; workspaces: { id: string; name: string; role: Role }[] }
