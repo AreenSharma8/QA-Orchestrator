@@ -3,11 +3,15 @@ import crypto from "node:crypto";
 import pg from "pg";
 
 let pool: pg.Pool | undefined;
+const num = (name: string, d: number) => { const n = Number(process.env[name]); return Number.isFinite(n) && n > 0 ? n : d; };
 /** The web app requires PostgreSQL (users, workspaces, vault, sessions). */
 export function db(): pg.Pool {
   if (!pool) {
     if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for the web app (start Postgres with: docker compose up -d postgres)");
-    pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8 });
+    pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: num("QA_DB_POOL", 8), connectionTimeoutMillis: 10_000,
+      statement_timeout: num("QA_DB_TIMEOUT_MS", 60_000), idle_in_transaction_session_timeout: 120_000, keepAlive: true });
+    // An idle connection dropped by the server (a restart, a failover) is replaced on the next query; unhandled, it would end the process.
+    pool.on("error", (e) => console.warn("[db] an idle connection was lost:", e.message));
   }
   return pool;
 }
@@ -28,6 +32,7 @@ export function migrations(): Migration[] {
 export async function migrate(): Promise<{ applied: string[] }> {
   const c = await db().connect(), applied: string[] = [];
   try {
+    await c.query("SET statement_timeout = 0"); // building an index, or waiting for another migrator, may take long
     await c.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK]);
     await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
     const done = new Map((await c.query("SELECT version, checksum FROM schema_migrations")).rows.map((r) => [r.version as number, r.checksum as string]));
@@ -44,6 +49,7 @@ export async function migrate(): Promise<{ applied: string[] }> {
     }
   } finally {
     await c.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK]).catch(() => {});
+    await c.query("RESET statement_timeout").catch(() => {});
     c.release();
   }
   return { applied };
