@@ -14,7 +14,7 @@ export async function typeInto(loc: Locator, value: string) {
 }
 import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
 import { gotoResilient } from "./resilient.ts";
-import { measurePage, trackRequests } from "./latency.ts";
+import { measureAgain, measurePage, roundTrips, trackRequests } from "./latency.ts";
 import { discoverSpec, evaluate as evaluateContract, probeAuth, type ContractResult } from "./api/contract.ts";
 import { checkLinks, collectOffsite, type LinkReport } from "./external-links.ts";
 import { checkInputs, type InputPageResult } from "./input-checks.ts";
@@ -27,6 +27,7 @@ import { crossAccountWrite, type CrossWriteResult } from "./cross-account-writes
 import { checkEmailFlow, inboxReachable, triggerEmailForm, type EmailProblem } from "./email-checks.ts";
 import { parseRequirements, trace as traceRequirements } from "@qa/core/traceability.ts";
 import { buildExploration } from "@qa/core/exploration.ts";
+import { FILE_EXT } from "@qa/core/triage.ts";
 import { environmentChecks, type EnvProblem } from "./environment-checks.ts";
 import { concurrentEdit, type ConcurrentResult } from "./concurrent.ts";
 import { apiUrlsFor, checkApiBetweenAccounts, checkBetweenAccounts, checkLogout, checkRegularAccount, checkSignedOut, linksOf, type AccessResult } from "./access-checks.ts";
@@ -38,7 +39,7 @@ import { readTelemetry } from "./telemetry.ts";
 import { SiteCoverageGraph, normalizeRoute } from "@qa/core/coverage-graph.ts";
 import { backendHosts } from "@qa/core/triage.ts";
 import { casesRun, uniqueFailures } from "@qa/core/coverage.ts";
-import { formatMetric, interactionSummary, latencyRules, rate, type InteractionEvent, type PageTiming } from "@qa/core/latency-rules.ts";
+import { formatMetric, interactionSummary, judgeSlowPage, latencyRules, rate, type InteractionEvent, type PageTiming } from "@qa/core/latency-rules.ts";
 import { renderPanels } from "./panels.ts";
 import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
 import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
@@ -427,11 +428,23 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(`${label}: ${asked}${now !== asked ? ` → redirected to ${now}` : ""} (HTTP ${r.status() || "?"}, TTFB ${fmt("ttfbMs", tm.ttfbMs)}, LCP ${fmt("lcpMs", tm.lcpMs)}, ${ready})${guessing && r.status() >= 400 ? " (it was only a guess)" : ""}`, r.status() >= 400 ? (guessing ? "info" : "fail") : "pass");
       await scanErrorUi(); // after the step, so reports list the navigation before the error it led to
       // The readiness rule: not usable within the limit (QA_SLOW_PAGE_MS). A measurement: reported, never a confirmed defect.
-      if (r.status() < 400 && (tm.readyTimeout || rate("readyMs", tm.readyMs ?? 0) === "poor")) {
+      const isSlow = (t: PageTiming) => !!t.readyTimeout || rate("readyMs", t.readyMs ?? 0) === "poor";
+      if (r.status() < 400 && isSlow(tm)) {
+        // Once is not enough: this computer's connection (or one hiccup) is as likely as the page. Open it again, and time bare connections.
+        const again = await measureAgain(page!.context(), page!.url(), site, { isSlow, maxWaitMs: tm.maxWaitMs, deadline: inp.deadline - 30_000 });
+        const j = judgeSlowPage(tm, again, await roundTrips(page!.url()).catch(() => []));
+        const last = again.at(-1);
+        if (j.verdict !== "slow") {
+          // The measurement that counts comes last: the fast one, or the slow one marked as not judged.
+          timings.push({ ...(j.verdict === "once" ? last! : { ...tm, unreliable: j.reason }), path: tm.path, url: scrubText(tm.url, secrets)! });
+          writeSteady(path.join(inp.outDir, "latency.json"), JSON.stringify(timings, null, 2));
+          step(j.verdict === "once" ? `Page speed · ${now}: ${j.reason}; a one-time delay, not reported as a defect` : `Page speed · ${now}: not judged, the connection to the site is slow (${j.reason})`, "info");
+          return r;
+        }
         const t0 = Date.parse(tm.at) - (tm.readyMs ?? tm.maxWaitMs);
         const slowest = net.filter((n) => Date.parse(n.startedAt) >= t0).sort((a, b) => b.ms - a.ms)[0];
         await defect({ kind: "check_failed", title: `Slow page: ${now}`, requestId: slowest?.id, origin: { playbook: "latency", check: "readiness", element: now },
-          detail: `Opening ${url}: ${ready} (limit ${limit / 1000} s: the load event and the site's own data requests quiet for 0.5 s). TTFB ${fmt("ttfbMs", tm.ttfbMs)}, FCP ${tm.fcpMs === undefined ? "not reported" : formatMetric("fcpMs", tm.fcpMs)}, LCP ${fmt("lcpMs", tm.lcpMs)}, DOMContentLoaded ${tm.domContentLoadedMs ?? "?"} ms, load ${tm.loadMs ?? "?"} ms.${slowest ? ` Slowest request: ${slowest.method} ${slowest.url} (${(slowest.ms / 1000).toFixed(1)} s, HTTP ${slowest.status}).` : ""}` }, false);
+          detail: `Opening ${url}: ${ready} (limit ${limit / 1000} s: the load event and the site's own data requests quiet for 0.5 s). Checked: ${j.reason}. TTFB ${fmt("ttfbMs", tm.ttfbMs)}, FCP ${tm.fcpMs === undefined ? "not reported" : formatMetric("fcpMs", tm.fcpMs)}, LCP ${fmt("lcpMs", tm.lcpMs)}, DOMContentLoaded ${tm.domContentLoadedMs ?? "?"} ms, load ${tm.loadMs ?? "?"} ms.${slowest ? ` Slowest request: ${slowest.method} ${slowest.url} (${(slowest.ms / 1000).toFixed(1)} s, HTTP ${slowest.status}).` : ""}` }, false);
       }
       return r;
     };
@@ -1394,7 +1407,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       }
       // Other environments (gap 9, environment-checks.ts): back/forward history and a second language and time zone. Read-only.
       if (browser) {
-        const envPaths = [...new Set([inp.target, ...[...pages].filter(onSite)])].slice(0, 6);
+        const envPaths = [...new Set([inp.target, ...[...pages].filter(onSite)])].filter((u) => { try { return !FILE_EXT.test(new URL(u).pathname); } catch { return false; } }).slice(0, 6);
         const env = await environmentChecks(browser, context ?? undefined, inp.target, envPaths, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
           .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, backForward: 0, localePages: 0, problems: [] as EnvProblem[] }));
         writeSteady(path.join(inp.outDir, "environments.json"), JSON.stringify(env, null, 2));
