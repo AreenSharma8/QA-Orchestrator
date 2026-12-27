@@ -323,6 +323,8 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     if (!["FALSE_POSITIVE", "WONT_FIX", "AUTO"].includes(st)) return reply.code(400).send({ error: "status must be FALSE_POSITIVE, WONT_FIX or AUTO" });
     const row = await REG.setManualStatus(req.user!.workspaceId, req.params.project, Number(String(req.params.bug).replace(/\D/g, "")), st as "FALSE_POSITIVE" | "WONT_FIX" | "AUTO", String(req.body?.reason ?? "").slice(0, 300));
     if (!row) return reply.code(404).send({ error: "no such defect" });
+    const last = (await db().query("SELECT session_id FROM app_defect_observations WHERE workspace_id=$1 AND project=$2 GROUP BY session_id ORDER BY max(observed_at) DESC LIMIT 1", [req.user!.workspaceId, row.project])).rows[0]?.session_id as string | undefined;
+    if (last) await ensureRunDir(last).then((d) => REG.syncSnapshot(last, d, [row])).catch((e: Error) => console.warn("[registry] the run's report was not updated:", e.message));
     await audit(req.user!.workspaceId, req.user!.id, "registry.status", { project: req.params.project, bug: req.params.bug, status: st });
     return row;
   });
