@@ -20,6 +20,7 @@ export interface SeoPage {
 }
 export interface RobotsRules { groups: { agents: string[]; rules: { allow: boolean; path: string }[] }[]; sitemaps: string[]; invalid: string[] }
 export interface SeoResult {
+  /** Addresses that gave no answer: not judged. */ unanswered?: string[];
   origin: string; robots: { status: number; disallowAll: boolean; sitemaps: string[]; invalid: string[] };
   sitemap: { url: string; status: number; urls: number; valid: boolean; broken: { url: string; status: number }[]; checked: number };
   pages: SeoPage[]; checks: string[]; rendered: number; ms: number;
@@ -100,9 +101,17 @@ export function robotsAllows(rules: RobotsRules, path: string, agent = "googlebo
 }
 
 // ---------------- the audit ----------------
-export async function seoAudit(req: APIRequestContext, origin: string, paths: string[], o: { max?: number; deadline?: number; render?: (url: string) => Promise<string | undefined>; sitemapSample?: number } = {}): Promise<SeoResult> {
+export async function seoAudit(req: APIRequestContext, origin: string, paths: string[], o: { max?: number; deadline?: number; render?: (url: string) => Promise<string | undefined>; sitemapSample?: number; pauseMs?: number } = {}): Promise<SeoResult> {
   const t0 = Date.now(), base = new URL(origin).origin, deadline = o.deadline ?? Date.now() + 120_000;
+  const unanswered: string[] = [];
+  /** No answer is asked again (twice, with a pause), and never judged. */
   const get = async (u: string) => {
+    let r = await ask(u);
+    for (let i = 1; i <= 2 && !r.status && Date.now() < deadline; i++) { await new Promise((x) => setTimeout(x, (o.pauseMs ?? 2000) * i)); r = await ask(u); }
+    if (!r.status) unanswered.push(new URL(u).pathname);
+    return r;
+  };
+  const ask = async (u: string): Promise<{ status: number; headers: Record<string, string>; text: string; error?: string }> => {
     try { const r = await req.get(u, { timeout: 15_000, maxRedirects: 5, failOnStatusCode: false }); const h = r.headers(); return { status: r.status(), headers: h, text: /text|xml|html|json/.test(h["content-type"] ?? "") ? await r.text() : "" }; }
     catch (e) { return { status: 0, headers: {} as Record<string, string>, text: "", error: (e as Error).message.split("\n")[0] }; }
   };
@@ -119,8 +128,8 @@ export async function seoAudit(req: APIRequestContext, origin: string, paths: st
   const locs = smValid ? [...sm.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => decode(m[1])) : [];
   // A fixed sample (the first N listed, on this site): the same sitemap gives the same result.
   const sample = locs.filter((u) => { try { return new URL(u).origin === base; } catch { return false; } }).slice(0, o.sitemapSample ?? 15);
-  const broken: { url: string; status: number }[] = [];
-  for (const u of sample) { if (Date.now() > deadline) break; const r = await get(u); if (!r.status || r.status >= 400) broken.push({ url: new URL(u).pathname, status: r.status }); }
+  const broken: { url: string; status: number }[] = []; let sampled = 0;
+  const readSample = async () => { for (const u of sample) { if (Date.now() > deadline) break; const r = await get(u); if (!r.status) continue; sampled++; if (r.status >= 400) broken.push({ url: new URL(u).pathname, status: r.status }); } };
 
   const pages: SeoPage[] = []; let rendered = 0;
   for (const p of [...new Set(paths)].slice(0, o.max ?? 40)) {
@@ -155,8 +164,10 @@ export async function seoAudit(req: APIRequestContext, origin: string, paths: st
     if (!blocked.allowed) page.blockedBy = blocked.rule;
     pages.push(page);
   }
+  await readSample(); // after the pages: they matter more when time is short
   return { origin: base, robots: { status: rb.status, disallowAll, sitemaps: rules.sitemaps, invalid: rules.invalid },
-    sitemap: { url: smUrl, status: sm.status, urls: locs.length, valid: smValid, broken, checked: sample.length }, pages, checks: Object.keys(SEO_RULES), rendered, ms: Date.now() - t0 };
+    sitemap: { url: smUrl, status: sm.status, urls: locs.length, valid: smValid, broken, checked: sampled }, pages, unanswered: [...new Set(unanswered)],
+    checks: Object.keys(SEO_RULES).filter((k) => !(/^robots_/.test(k) && !rb.status) && !(/^sitemap_(missing|invalid)$/.test(k) && !sm.status) && !(k === "sitemap_broken" && sampled < sample.length)), rendered, ms: Date.now() - t0 };
 }
 
 /** One finding per check and page (the registry joins a check's pages into one defect). Pages that did not load are skipped. */
@@ -166,8 +177,8 @@ export function seoFindings(r: SeoResult): SeoFinding[] {
   if (r.robots.disallowAll) f("robots_disallow_all", "/robots.txt", "robots.txt disallows / for Googlebot and for every crawler (User-agent: *)");
   if (r.robots.invalid.length) f("robots_invalid", "/robots.txt", r.robots.invalid.slice(0, 5).join("; ") + (r.robots.invalid.length > 5 ? `; and ${r.robots.invalid.length - 5} more` : ""));
   const smPath = (() => { try { return new URL(r.sitemap.url).pathname; } catch { return "/sitemap.xml"; } })();
-  if (!r.sitemap.valid && (r.sitemap.status === 404 || r.sitemap.status === 410 || !r.sitemap.status)) f("sitemap_missing", smPath, `GET ${smPath} answered ${r.sitemap.status || "nothing"}`);
-  else if (!r.sitemap.valid) f("sitemap_invalid", smPath, `GET ${smPath} answered ${r.sitemap.status}${r.sitemap.status < 400 ? " without <urlset> or <sitemapindex>" : ""}`);
+  if (!r.sitemap.valid && (r.sitemap.status === 404 || r.sitemap.status === 410)) f("sitemap_missing", smPath, `GET ${smPath} answered ${r.sitemap.status || "nothing"}`);
+  else if (!r.sitemap.valid && r.sitemap.status) f("sitemap_invalid", smPath, `GET ${smPath} answered ${r.sitemap.status}${r.sitemap.status < 400 ? " without <urlset> or <sitemapindex>" : ""}`);
   if (r.sitemap.broken.length) f("sitemap_broken", smPath, `${r.sitemap.broken.length} of the first ${r.sitemap.checked} listed page(s) do not load: ${r.sitemap.broken.slice(0, 6).map((b) => `${b.url} (${b.status || "no answer"})`).join(", ")}`);
   const ok = r.pages.filter((p) => !p.error);
   const byTitle = new Map<string, string[]>(), byDesc = new Map<string, string[]>();
