@@ -8,7 +8,7 @@ import { shortUrl, type Live } from "./live";
 import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
 
 export interface Draft {
-  id: string; session_id: string; defect_id: string; summary: string; description: string; priority: string; labels: string[];
+  id: string; session_id: string; defect_id: string; /** Its number and severity in the defect registry; earlier: open since an earlier run. */ bug?: string; severity?: string; earlier?: boolean; /** seen once, not counted */ toCheck?: boolean; summary: string; description: string; priority: string; labels: string[];
   attach_png: boolean; attach_har: boolean; pdf_at?: string | null; status: "draft" | "exported" | "failed"; jira_key: string | null; jira_url: string | null; error: string | null; exported_at: string | null;
 }
 const PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
@@ -44,7 +44,8 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   const load = useCallback(async () => {
     if (!session || !done) { setDrafts([]); return; }
     let d = await api<Draft[]>(`/sessions/${session.id}/drafts`).catch(() => []);
-    if (!d.length && (session.run?.defects ?? 0) > 0) d = await api<Draft[]>(`/sessions/${session.id}/drafts`, { method: "POST" }).catch(() => []);
+    // One draft per confirmed defect: the missing ones are written now.
+    if (d.length < (session.run?.registry?.active ?? 0) || (!d.length && !session.run?.registry && (session.run?.defects ?? 0) > 0)) d = await api<Draft[]>(`/sessions/${session.id}/drafts`, { method: "POST" }).catch(() => []);
     setDrafts(d); setSel((s) => (s && d.some((x) => x.id === s) ? s : d[0]?.id));
   }, [session, done]);
   useEffect(() => { load(); }, [load]);
@@ -64,7 +65,8 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="pane-title"><span className="flex items-center gap-2">Report and bug tickets</span>
-        {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="raw findings of this run; the registry below counts unique defects">{live.defects.length} findings</span>}
+        {done && session?.run?.registry ? <span className={`badge normal-case tracking-normal ${session.run.registry.active ? "bg-crimson/80 text-white" : "bg-emerald-50 text-emerald-700"}`}>{session.run.registry.active} confirmed defect{session.run.registry.active === 1 ? "" : "s"}</span>
+          : live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="Not sorted yet: duplicates and false alarms are taken out when the run ends">{live.defects.length} found so far</span>}
       </div>
       {session && done && <RunRegistry sessionId={session.id} />}
       {session && !done && !live.defects.length && Object.keys(live.modules).length > 0 && <div className="p-3"><ModuleProgress session={session} live={live} compact /></div>}
@@ -82,8 +84,8 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
         <div className="flex gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
           {drafts.map((d) => (
             <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>
-              {d.defect_id}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
-              {(() => { const v = live.defects.find((x) => x.id === d.defect_id)?.verification; return v ? <span className={`ml-1 ${v === "confirmed" ? "text-crimson" : v === "suspected" ? "text-amber-700" : "text-subtle"}`} title={live.defects.find((x) => x.id === d.defect_id)?.verificationNote}>· {v.replace("_", " ")}</span> : null; })()}
+              {(d.bug ?? d.defect_id).replace(/^BUG-0*/, "BUG-")}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
+              {d.severity && <span className={`ml-1 ${sel === d.id ? "text-white/80" : /CRITICAL|HIGH/.test(d.severity) ? "text-crimson" : d.severity === "MEDIUM" ? "text-amber-700" : "text-subtle"}`} title={d.earlier ? "Found in an earlier run, not checked again in this one" : undefined}>{d.severity.toLowerCase()}{d.toCheck ? " · seen once, not counted" : d.earlier ? " · earlier run" : ""}</span>}
             </button>
           ))}
         </div>

@@ -43,7 +43,7 @@ export function RunRegistry({ sessionId }: { sessionId?: string }) {
   const [tone, headline] = blocking ? ["border-red-200 bg-red-50 text-red-800", `Not ready to launch: ${blocking} blocking defect${blocking === 1 ? "" : "s"}`]
     : c.active ? ["border-amber-200 bg-amber-50 text-amber-900", `${c.active} confirmed defect${c.active === 1 ? "" : "s"} to fix, none blocking`]
     : ["border-emerald-200 bg-emerald-50 text-emerald-800", "No confirmed defects in what was tested"];
-  const kpis: [string, number, string][] = [["Confirmed", c.active, "reproduced, first-party"], ["To verify", c.needsVerification, "seen once"], ["New in this run", c.thisRun.new, "first seen now"], ["Resolved", c.thisRun.resolved, "re-checked and gone"]];
+  const kpis: [string, number, string][] = [["Confirmed", c.active, "reproduced, first-party"], ["To verify", r.defects.filter((d) => d.seenThisRun && d.status === "NEEDS_VERIFICATION" && d.severity !== "INFO").length, "seen once in this run"], ["New in this run", c.thisRun.new, "first seen now"], ["Resolved", c.thisRun.resolved, "re-checked and gone"]];
   return (
     <div className="max-h-[60%] shrink-0 space-y-3 overflow-y-auto border-b border-line bg-canvas px-4 py-4">
       <div className={`rounded-xl border px-4 py-3 ${tone}`}>
