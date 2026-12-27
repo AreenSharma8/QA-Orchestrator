@@ -1,9 +1,13 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import pg from "pg";
 import { resetAppSchema } from "./db-reset.ts";
 import { backoffMs, canTransition, crashToRetry, isRetryable, projectOf, sessionStateFor, PRIORITY, type RunState } from "@qa/core/runstate.ts";
+import { keepReasons, type RunAge } from "@qa/data/retention.ts";
 import { decide, type PolicyContext } from "@qa/core/policy.ts";
 
 /**
@@ -230,4 +234,33 @@ test("allowlist: owners and admins confirm sites, members cannot; runs start onl
   assert.equal(r.state, "failed"); assert.match(r.error!, /no longer on the workspace's list of allowed sites/);
   const audit = (await mods.db.db().query("SELECT action FROM app_audit WHERE workspace_id=$1 AND action LIKE 'scope.%' ORDER BY id", [user.workspaceId])).rows.map((x) => x.action);
   assert.deepEqual(audit.slice(-2), ["scope.confirm", "scope.remove"]);
+});
+
+// ---------- recordings of old runs ----------
+test("recordings: only old, superseded runs without an open defect or exported ticket may go", () => {
+  const r = (sid: string, day: number, o: Partial<RunAge> = {}): RunAge => ({ sid, workspaceId: "w", site: "a.example", finishedAt: `2026-12-${String(day).padStart(2, "0")}T00:00:00.000Z`, ok: true, openDefects: 0, exported: 0, ...o });
+  const k = keepReasons([r("old", 1), r("open", 2, { openDefects: 1 }), r("sent", 3, { exported: 1 }), r("recent", 18), r("newest", 19), r("failed", 20, { ok: false }), r("oldFailed", 4, { ok: false }),
+    r("going", 1, { finishedAt: undefined }), r("only", 1, { site: "b.example", ok: false }), r("other", 1, { workspaceId: "w2" })], { days: 14, now: Date.parse("2026-12-21T00:00:00Z") });
+  assert.deepEqual(Object.fromEntries(k), { old: undefined, open: "has an open defect", sent: "exported to Jira", recent: "recent", newest: "newest run of its site", failed: "recent", oldFailed: undefined,
+    going: "running", only: "newest run of its site", other: "newest run of its site" });
+});
+
+test("recordings: the sweep removes the two files, keeps the report's files and takes the links out", { skip }, async () => {
+  const { listRecordings, sweepRecordings } = await import("@qa/data/retention.ts"), root = fs.mkdtempSync(path.join(os.tmpdir(), "qa-rec-")), before = process.env.QA_WEB_RUNS_DIR;
+  process.env.QA_WEB_RUNS_DIR = root;
+  try {
+    const old = await session("completed", "https://rec.example.com/"), latest = await session("completed", "https://rec.example.com/");
+    for (const [sid, days] of [[old, 30], [latest, 20]] as const) {
+      await mods.db.db().query("UPDATE app_test_sessions SET updated_at = now() - make_interval(days => $2), run = $3 WHERE id=$1", [sid, days, JSON.stringify({ outcome: "completed", trace: "trace.zip", har: "network.har" })]);
+      fs.mkdirSync(path.join(root, sid)); for (const f of ["trace.zip", "network.har", "defects.json"]) fs.writeFileSync(path.join(root, sid, f), "x".repeat(10));
+      fs.writeFileSync(path.join(root, sid, "summary.json"), JSON.stringify({ outcome: "completed", trace: "trace.zip", har: "network.har" }));
+    }
+    fs.mkdirSync(path.join(root, "unknown")); fs.writeFileSync(path.join(root, "unknown", "trace.zip"), "x");
+    assert.deepEqual((await listRecordings(14)).map((x) => [x.sid, x.keep, x.bytes]).sort(), [[old, undefined, 20], [latest, "newest run of its site", 20]].sort());
+    assert.deepEqual((await sweepRecordings(14)).map((x) => x.sid), [old]);
+    assert.deepEqual(fs.readdirSync(path.join(root, old)).sort(), ["defects.json", "summary.json"]); assert.equal(fs.readdirSync(path.join(root, latest)).length, 4); assert.ok(fs.existsSync(path.join(root, "unknown", "trace.zip")));
+    const run = (await mods.db.db().query("SELECT run FROM app_test_sessions WHERE id=$1", [old])).rows[0].run;
+    assert.equal(run.trace, undefined); assert.equal(run.har, undefined); assert.match(run.traceNote, /removed after 14 day/); assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, old, "summary.json"), "utf8")), run);
+    assert.deepEqual(await sweepRecordings(14), []);
+  } finally { if (before === undefined) delete process.env.QA_WEB_RUNS_DIR; else process.env.QA_WEB_RUNS_DIR = before; fs.rmSync(root, { recursive: true, force: true }); }
 });

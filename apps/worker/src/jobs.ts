@@ -16,6 +16,7 @@ import { forgetSecrets, registerSecrets } from "@qa/core/redaction.ts";
 const DATA_SECRET = "data.connection";
 /** The parts of a connection URL that must never be shown: the password, and the user name with it. */
 const secretsOfUrl = (u: string) => { try { const x = new URL(u); return [x.password && decodeURIComponent(x.password), x.password && x.username ? `${x.username}:${x.password}` : undefined]; } catch { return []; } };
+import { sweepRecordings } from "@qa/data/retention.ts";
 import { aiCacheOn, dbDecisionCache, pruneDecisions } from "@qa/data/decisions.ts";
 import { dbWorkflowCache, pruneWorkflows } from "@qa/data/workflows.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
@@ -132,6 +133,8 @@ export function startJanitor() {
     if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
     const events = await pruneLiveEvents(), ev = await sweepEvidence(), decisions = await pruneDecisions() + await pruneWorkflows();
     if (events || ev.objects || decisions) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s), ${decisions} cached AI decision(s) removed`);
+    const days = Number(process.env.QA_RETAIN_TRACE_DAYS || NaN); // recordings of old runs: only when the owner set how long to keep them
+    if (days >= 0) for (const r of await sweepRecordings(days)) console.log(`[janitor] recordings of ${r.sid} (${r.site}) removed: ${r.files.join(", ")}, ${Math.round(r.bytes / 1048576)} MB`);
   };
   void sweep().catch((e) => console.error("[janitor]", e));
   janitorTimer = setInterval(() => void sweep().catch((e) => console.error("[janitor]", e)), Number(process.env.QA_JANITOR_MIN ?? 10) * 60_000);

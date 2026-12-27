@@ -17,6 +17,7 @@
     "build:runner": "tsx apps/cli/scripts/build-runner.ts",
     "demo:login": "tsx apps/cli/src/cli.ts run --config demo-app/qa.login.config.json --repo demo-app --start --allow-private --authorized-by \"local demo\"",
     "report:embed": "tsx apps/cli/scripts/embed-report.ts",
+    "clean:recordings": "tsx --env-file-if-exists=.env scripts/clean-recordings.ts",
     "web:dev": "npm run dev -w apps/web",
     "web:build": "npm run build -w apps/web",
     "worker": "tsx apps/worker/src/main.ts",
