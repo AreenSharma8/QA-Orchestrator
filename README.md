@@ -203,7 +203,7 @@ npm run demo -- --start --allow-private --authorized-by "my local demo"
 
 ## Site profiles (the journey)
 
-A site profile is a YAML file in `playbooks/sites/<host>.yaml`, used automatically for runs on that host. It says which pages must need sign-in, and the walk to take. Example (see `playbooks/sites/foreverfrontend-sigma.vercel.app.yaml`):
+A site profile is a YAML file in `playbooks/sites/<host>.yaml`, used automatically for runs on that host. Keep the profiles of real sites in `targets-private/sites/` instead: Git ignores that folder, and it wins over `playbooks/sites/`. It says which pages must need sign-in, and the walk to take. Example (see `playbooks/sites/shop.example.com.yaml`):
 
 ```yaml
 site: shop.example.com

@@ -69,7 +69,7 @@ export function isFirstParty(host: string, ctx: TriageContext): boolean {
  * The site's own backend: the hosts its pages call with fetch/XHR that belong to the site even on another address.
  * - Named in the setup (API & backend step), or
  * - automatically, when not a known third party and sharing the site's name: the first label without its role word and
- *   deployment suffix ("foreverfrontend-sigma.vercel.app" and "foreverbackend-theta.vercel.app" are both "forever";
+ *   deployment suffix ("lotusfrontend-demo.example.com" and "lotusbackend-demo.example.com" are both "lotus";
  *   "shop.example.com" and "api.example.com" share example.com already).
  * A host only the stem links must be called by the site's pages (fetch/XHR), so a link to a namesake is never one.
  */

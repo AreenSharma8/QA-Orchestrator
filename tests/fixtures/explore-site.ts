@@ -70,7 +70,7 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
         case "/gate/api/signup": if (!b.email || !b.password || !b.name) return json({ error: "All fields are required" }, 400); if (users.has(b.email)) return json({ error: "Email already registered" }, 409); users.set(b.email, b.password); names.set(b.email, b.name); hits.set("SIGNED UP", (hits.get("SIGNED UP") ?? 0) + 1); return json({ ok: true });
         case "/gate/api/login": { if (users.get(b.email) !== b.password) return json({ error: "Invalid email or password" }, 401); const id = Math.random().toString(36).slice(2); sessions.add(id); sessUser.set(id, b.email); return json({ ok: true }, 200, { "set-cookie": `gs=${id}; Path=/; HttpOnly` }); }
         case "/gate/logout": if (sid) sessions.delete(sid); hits.set("GATE LOGGED OUT", 1); return html("", 302, { location: "/gate/login", "set-cookie": "gs=; Path=/; Max-Age=0" });
-        case "/gate/login": return html(`<!doctype html><title>Kana</title>${header}<main>
+        case "/gate/login": return html(`<!doctype html><title>Lotus</title>${header}<main>
           <div id="toast" style="position:fixed;top:10px;right:10px"></div>
           <section id="in"><h1>Login</h1><input type="email" id="le" placeholder="Email"><input type="password" id="lp" placeholder="Password">
             <span id="toUp" style="cursor:pointer" onclick="inS.hidden=true;upS.hidden=false">Create Account</span>
@@ -86,7 +86,7 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
         case "/gate/api/orders": return json({ success: true, orders });
         case "/gate/api/profile": { const em = sid ? sessUser.get(sid) : undefined; if (!em) return json({ error: "Sign in" }, 401); profiles.set(em, { phone: b.phone, address: b.address }); return json({ success: true, message: "Profile saved" }); }
         // A page that forgot to require signing in (the login gate must report it).
-        case "/gate/open": return html(`<!doctype html><title>Kana</title>${header}<h1>Shipping information</h1><p>We ship across India.</p>`);
+        case "/gate/open": return html(`<!doctype html><title>Lotus</title>${header}<h1>Shipping information</h1><p>We ship across India.</p>`);
         default:
           if (!signedIn) return html("", 302, { location: "/gate/login" });
           // The journey shop (/gate/k/*): sections, filters, sorting, sizes, a bag kept in localStorage, a footer.
@@ -95,16 +95,16 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
             const kh = `<header style="display:flex;gap:12px;padding:10px"><a href="/gate/k/home">Home</a><a href="/gate/k/collection">Collection</a><a href="/gate/k/cart" id="bag">Bag <span id="badge">0</span></a><a href="/gate/k/profile">Profile</a></header>
               <script>addEventListener('DOMContentLoaded',()=>{badge.textContent=JSON.parse(localStorage.bag||'[]').length})</script>`;
             const card = (i: number) => `<a href="/gate/k/product/${i}" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="${P[i].n}" width="1" height="1">${P[i].n} ₹${P[i].p}</a>`;
-            const foot = `<footer style="padding:10px"><a href="/gate/k/collection">Collection</a> <a href="/gate/k/missing">Shipping Information</a> <a href="tel:+916357281811">+91 6357281811</a> <a href="mailto:kanabykavya@gmail.com">kanabykavya@gmail.com</a></footer>`;
+            const foot = `<footer style="padding:10px"><a href="/gate/k/collection">Collection</a> <a href="/gate/k/missing">Shipping Information</a> <a href="tel:+919876543210">+91 9876543210</a> <a href="mailto:hello@lotus.example">hello@lotus.example</a></footer>`;
             const k = u.pathname.slice("/gate/k".length);
-            if (k === "/home") return html(`<!doctype html><title>Kana</title>${kh}<h1>Welcome</h1><section><h2>Latest Collection</h2>${card(0)}${card(1)}${card(2)}</section><section><h2>Best Seller</h2>${card(3)}${card(1)}</section>
+            if (k === "/home") return html(`<!doctype html><title>Lotus</title>${kh}<h1>Welcome</h1><section><h2>Latest Collection</h2>${card(0)}${card(1)}${card(2)}</section><section><h2>Best Seller</h2>${card(3)}${card(1)}</section>
               <section><h2>Newsletter</h2><form onsubmit="event.preventDefault();nl.textContent='Thank you for subscribing'"><input type="email" name="newsletter" placeholder="Your email" required><button>Subscribe</button></form><p id="nl" role="status"></p></section>${foot}`);
-            if (k === "/profile") { const em = sid ? sessUser.get(sid) ?? "" : "", pr = profiles.get(em) ?? {}; return html(`<!doctype html><title>Kana</title>${kh}<h1>My Profile</h1>
+            if (k === "/profile") { const em = sid ? sessUser.get(sid) ?? "" : "", pr = profiles.get(em) ?? {}; return html(`<!doctype html><title>Lotus</title>${kh}<h1>My Profile</h1>
               <form onsubmit="event.preventDefault();fetch('/gate/api/profile',{method:'POST',body:JSON.stringify({phone:ph.value,address:ad.value})}).then(r=>r.json()).then(j=>msg.textContent=j.message||j.error)">
               <label>Full name <input name="name" value="${names.get(em) ?? ""}"></label> <label>Email <input type="email" name="email" value="${em}" readonly></label>
               <label>Mobile number <input type="tel" name="phone" id="ph" value="${pr.phone ?? ""}"></label> <label>Address <input name="address" id="ad" value="${pr.address ?? ""}"></label>
               <button>Save changes</button></form><p id="msg" role="status"></p>${foot}`); }
-            if (k === "/collection") return html(`<!doctype html><title>Kana</title>${kh}<h1>All collections</h1>
+            if (k === "/collection") return html(`<!doctype html><title>Lotus</title>${kh}<h1>All collections</h1>
               <div><label><input type="checkbox" value="Men"> Men</label> <label><input type="checkbox" value="Women"> Women</label> <label><input type="checkbox" value="Kids"> Kids</label></div>
               <select id="sort"><option>Relevant</option><option>Price: Low to High</option><option>Price: High to Low</option></select><div id="list"></div>
               <script>const P=${JSON.stringify(P)}, broken=${settings.sortBroken};
@@ -113,18 +113,18 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
                   list.innerHTML=items.map(x=>'<a href="/gate/k/product/'+x.i+'" style="display:inline-block;width:160px;height:60px;margin:4px;border:1px solid #ccc">'+x.n+' ₹'+x.p+'</a>').join('')}
                 document.querySelectorAll('input').forEach(x=>x.onchange=draw); sort.onchange=draw; draw();</script>${foot}`);
             const m = /^\/product\/(\d)$/.exec(k);
-            if (m) { const it = P[Number(m[1])]; return html(`<!doctype html><title>Kana</title>${kh}<h1>${it.n}</h1><p>A soft ${it.c.toLowerCase()} garment in breathable cotton with fine embroidery.</p><p>₹${it.p}</p>
+            if (m) { const it = P[Number(m[1])]; return html(`<!doctype html><title>Lotus</title>${kh}<h1>${it.n}</h1><p>A soft ${it.c.toLowerCase()} garment in breathable cotton with fine embroidery.</p><p>₹${it.p}</p>
               <div>Select size <button onclick="window.size='S'">S</button><button onclick="window.size='M'">M</button><button onclick="window.size='L'">L</button></div><div id="msg" role="alert"></div>
               <button onclick="if(!window.size){msg.textContent='Select a size';return;}const b=JSON.parse(localStorage.bag||'[]');b.push('${it.n}');localStorage.bag=JSON.stringify(b);badge.textContent=b.length;msg.textContent='Added to cart'">Add to cart</button>${foot}`); }
             // The bag: one row per item with − / quantity / + (settings.plusBroken: + does nothing), and the total.
-            if (k === "/cart") return html(`<!doctype html><title>Kana</title>${kh}<h1>Your bag</h1><ul id="items"></ul><p>Total: ₹<span id="total">0</span></p>
+            if (k === "/cart") return html(`<!doctype html><title>Lotus</title>${kh}<h1>Your bag</h1><ul id="items"></ul><p>Total: ₹<span id="total">0</span></p>
               <script>const P=${JSON.stringify(P)}, plusBroken=${settings.plusBroken}; const q={}; JSON.parse(localStorage.bag||'[]').forEach(n=>q[n]=(q[n]||0)+1);
                 function draw(){const ns=Object.keys(q); items.innerHTML=ns.map((n,i)=>'<li>'+n+' <button aria-label="decrease" data-i="'+i+'">−</button><span>'+q[n]+'</span><button aria-label="increase" data-i="'+i+'">+</button></li>').join('')||'<li>Your bag is empty</li>';
                   total.textContent=ns.reduce((t,n)=>t+q[n]*P.find(x=>x.n===n).p,0);
                   items.querySelectorAll('button').forEach(b=>b.onclick=()=>{const n=ns[+b.dataset.i]; if(b.textContent==='+'){if(!plusBroken)q[n]++;}else if(q[n]>1)q[n]--; draw();});}
                 draw();</script>
               <button onclick="location.href='/gate/k/checkout'">Proceed to checkout</button>${foot}`);
-            if (k === "/checkout") return html(`<!doctype html><title>Kana</title>${kh}<script>window.KEY="rzp_test_FixtureKey1234";</script><h1>Delivery information</h1>
+            if (k === "/checkout") return html(`<!doctype html><title>Lotus</title>${kh}<script>window.KEY="rzp_test_FixtureKey1234";</script><h1>Delivery information</h1>
               <input placeholder="First name"><input placeholder="Last name"><input placeholder="Email address" type="email"><input placeholder="Street"><input placeholder="City"><input placeholder="PIN code"><input placeholder="Phone" type="tel">
               <h2>Payment method</h2><button onclick="window.pm='Razorpay'">Razorpay</button> <button onclick="window.pm='COD'">Cash on Delivery</button> <div id="rzbox"></div>
               <button onclick="const item=(JSON.parse(localStorage.bag||'[]')[0]||'');
@@ -135,16 +135,16 @@ export function startExploreSite(): Promise<{ url: string; close: () => void; hi
               <input placeholder="Card Number"><input placeholder="MM / YY"><input placeholder="CVV">
               <button onclick="if(document.querySelector('input').value.replace(/\\D/g,'')==='4386289407660153')window.open('/gate/k/razorpay-bank?oid=${u.searchParams.get("oid")}','bank')">Continue</button></body>`);
             if (k === "/razorpay-bank") return html(`<!doctype html><body><p>Test bank</p><button onclick="fetch('/gate/api/verify',{method:'POST',body:JSON.stringify({id:${Number(u.searchParams.get("oid")) || 0}})}).then(()=>{window.opener&&window.opener.parent&&(window.opener.parent.location.href='/gate/k/orders');window.close();})">Success</button> <button>Failure</button></body>`);
-            if (k === "/orders") return html(`<!doctype html><title>Kana</title>${kh}<h1>My orders</h1><div id="list">Loading…</div><button>Track Order</button>
+            if (k === "/orders") return html(`<!doctype html><title>Lotus</title>${kh}<h1>My orders</h1><div id="list">Loading…</div><button>Track Order</button>
               <script>fetch('/gate/api/orders',{method:'POST'}).then(r=>r.json()).then(j=>{list.innerHTML=j.orders.map(o=>'<p>'+o.item+' — '+o.status+' — Payment: '+(o.payment?'Paid':'Pending')+' — Method: '+o.paymentMethod+'</p>').join('')||'No orders'})</script>`);
-            if (k === "/wide") return html(`<!doctype html><title>Kana</title>${kh}<h1>Size guide</h1><div style="width:900px;background:#eee">A size table that is wider than a phone screen</div>${foot}`);
-            return html(`<!doctype html><title>Kana</title>${kh}<h1>Page not found</h1>`, 404);
+            if (k === "/wide") return html(`<!doctype html><title>Lotus</title>${kh}<h1>Size guide</h1><div style="width:900px;background:#eee">A size table that is wider than a phone screen</div>${foot}`);
+            return html(`<!doctype html><title>Lotus</title>${kh}<h1>Page not found</h1>`, 404);
           }
-          if (u.pathname === "/gate/home") return html(`<!doctype html><title>Kana</title>${header}<h1>Welcome back</h1><a href="/gate/collection">Shop the collection</a>`);
-          if (u.pathname === "/gate/collection") return html(`<!doctype html><title>Kana</title>${header}<h1>Collection</h1><p>Cart: <span id="count">0</span> item(s)</p><input type="search" placeholder="Search products"><button onclick="count.textContent=+count.textContent+1">Add to cart</button>`);
-          if (u.pathname === "/gate/cart") return html(`<!doctype html><title>Kana</title>${header}<h1>Your cart</h1><p>Your cart is empty</p><a href="/gate/checkout">Checkout</a>`);
-          if (u.pathname === "/gate/checkout") return html(`<!doctype html><title>Kana</title>${header}<h1>Checkout</h1><p>Nothing to pay for yet.</p>`);
-          return html(`<!doctype html><title>Kana</title>${header}<h1>Not found</h1>`, 404);
+          if (u.pathname === "/gate/home") return html(`<!doctype html><title>Lotus</title>${header}<h1>Welcome back</h1><a href="/gate/collection">Shop the collection</a>`);
+          if (u.pathname === "/gate/collection") return html(`<!doctype html><title>Lotus</title>${header}<h1>Collection</h1><p>Cart: <span id="count">0</span> item(s)</p><input type="search" placeholder="Search products"><button onclick="count.textContent=+count.textContent+1">Add to cart</button>`);
+          if (u.pathname === "/gate/cart") return html(`<!doctype html><title>Lotus</title>${header}<h1>Your cart</h1><p>Your cart is empty</p><a href="/gate/checkout">Checkout</a>`);
+          if (u.pathname === "/gate/checkout") return html(`<!doctype html><title>Lotus</title>${header}<h1>Checkout</h1><p>Nothing to pay for yet.</p>`);
+          return html(`<!doctype html><title>Lotus</title>${header}<h1>Not found</h1>`, 404);
       }
     }
     switch (u.pathname) {

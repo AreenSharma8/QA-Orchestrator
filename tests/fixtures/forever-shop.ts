@@ -1,7 +1,7 @@
 import http from "node:http";
 
 /**
- * A local shop that behaves like the common MERN "Forever" storefront (the design of the Kana by Kavya site):
+ * A local shop that behaves like the common MERN "Forever" storefront:
  * /login has a Login form with a "Create account" switch that adds a Name field; the API answers
  * {"success":false,"message":"User doesn't exists"} for an unknown email and "Invalid credentials" for a wrong password;
  * after login or sign-up the page stores a token and goes to the home page. Messages appear as toasts.

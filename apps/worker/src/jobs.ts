@@ -209,7 +209,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   const dataUrl = dataRow && checksFor(selectedModules(plan)).data ? (await revealForRun(row.workspace_id, [dataRow.id]))[DATA_SECRET] : undefined;
   const plain = await revealForRun(row.workspace_id, items.map((i) => i.id));
   const data: TestDatum[] = items.filter((i) => plain[i.name] !== undefined).map((i) => ({ name: i.name, kind: i.kind, value: plain[i.name] }));
-  if (credentials && plan.credentials) { // "kana.username" -> "kana.name"
+  if (credentials && plan.credentials) { // "shop.username" -> "shop.name"
     const userItem = items.find((i) => i.id === plan.credentials!.usernameId), prefix = userItem?.name.replace(/\.[^.]+$/, "");
     const nm = prefix ? data.find((d) => d.name === `${prefix}.name`) : undefined;
     if (nm) credentials.name = nm.value;
