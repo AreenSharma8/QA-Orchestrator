@@ -13,7 +13,7 @@ const site = (files: Record<string, string>, html = "<html><body>Home</body></ht
 test("exposed files: a home page answering every path is not a finding; a real .git and .env are, without their content", async () => {
   const none = await exposureChecks("https://shop.test/", site({ "/.well-known/security.txt": "Contact: mailto:sec@shop.test\nExpires: 2027-01-01T00:00:00Z" }));
   assert.deepEqual(none, [], "a 200 with the home page is not the file");
-  const leak = await exposureChecks("https://shop.test/", site({ "/.git/HEAD": "ref: refs/heads/main\n", "/.env": "DB_PASSWORD=hunter2\nAPI_KEY=abc\n" }));
+  const leak = (await exposureChecks("https://shop.test/", site({ "/.git/HEAD": "ref: refs/heads/main\n", "/.env": "DB_PASSWORD=hunter2\nAPI_KEY=abc\n" })))!;
   assert.deepEqual(leak.map((f) => `${f.risk} ${f.where[0]}`).sort(), ["High /.env", "High /.git/HEAD", "Info /.well-known/security.txt"]);
   assert.ok(!JSON.stringify(leak).includes("hunter2"), "the file's content is never stored");
 });

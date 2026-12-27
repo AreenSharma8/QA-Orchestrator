@@ -64,7 +64,7 @@ test("code alerts: when the scanner lists only some of the pages, the alert is n
 test("the PDF lists left-out findings in one table with their reason, safely escaped", () => {
   const rows = [{ bug: "BUG-0144", title: "No language: <b>/llms.txt</b>", status: "FALSE_POSITIVE", status_reason: "a file, not a web page" }, { bug: "BUG-0001", title: "x", status: "OPEN", status_reason: "" }];
   const h = dismissedHtml(rows.filter(isDismissed));
-  assert.match(h, /BUG-0144.*False alarm: a file, not a web page/s); assert.ok(!h.includes("BUG-0001") && !h.includes("<b>/llms")); assert.equal(dismissedHtml([]), "");
+  assert.match(h, /BUG-0144.*Not a defect: a file, not a web page/s); assert.ok(!h.includes("BUG-0001") && !h.includes("<b>/llms")); assert.equal(dismissedHtml([]), "");
 });
 
 test("cache notes on public pages are left out; the optional isolation headers are information with honest advice", () => {
@@ -75,10 +75,12 @@ test("cache notes on public pages are left out; the optional isolation headers a
 });
 
 test("plain http: a page served there is a finding; a redirect to https, a closed port or a test address is not", async () => {
-  const web = (m: Record<string, [number, string?]>) => (async (u: string) => { const x = m[u]; if (!x) throw new Error("refused"); return new Response(null, { status: x[0], headers: x[1] ? { location: x[1] } : {} }); }) as unknown as typeof fetch;
+  const web = (m: Record<string, [number, string?]>) => (async (u: string) => { const x = m[u]; if (!x) throw new Error("no answer"); return new Response(null, { status: x[0], headers: x[1] ? { location: x[1] } : {} }); }) as unknown as typeof fetch;
   const T = "https://a.example/";
-  assert.equal((await plainHttpCheck(T, web({ "http://a.example/": [200] })))[0]?.risk, "Medium");
-  assert.equal((await plainHttpCheck(T, web({ "http://a.example/": [301, "http://www.a.example/"], "http://www.a.example/": [200] }))).length, 1);
-  for (const m of [{ "http://a.example/": [301, "https://a.example/"] }, { "http://a.example/": [403] }, {}] as Record<string, [number, string?]>[]) assert.deepEqual(await plainHttpCheck(T, web(m)), []);
+  assert.equal((await plainHttpCheck(T, web({ "http://a.example/": [200] })))?.[0]?.risk, "Medium");
+  assert.equal((await plainHttpCheck(T, web({ "http://a.example/": [301, "http://www.a.example/"], "http://www.a.example/": [200] })))?.length, 1);
+  for (const m of [{ "http://a.example/": [301, "https://a.example/"] }, { "http://a.example/": [403] }] as Record<string, [number, string?]>[]) assert.deepEqual(await plainHttpCheck(T, web(m)), []);
+  assert.equal(await plainHttpCheck(T, web({}), 1), undefined, "no answer is not a pass");
+  assert.deepEqual(await plainHttpCheck(T, (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as unknown as typeof fetch, 1), [], "http is closed: good");
   assert.deepEqual(await plainHttpCheck("https://a.example:8443/", web({})), []); assert.deepEqual(await plainHttpCheck("http://localhost:3000/", web({})), []);
 });
