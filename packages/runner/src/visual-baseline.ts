@@ -39,6 +39,15 @@ export function compareWithBaselines(outDir: string, host: string, caps: Capture
   return out;
 }
 
+/** What to tell the tester after a run whose captures wait for a person: no approved look yet, or a changed one. */
+export function approvalPrompt(outDir: string): string | undefined {
+  let rows: BaselineResult[]; try { rows = (JSON.parse(fs.readFileSync(path.join(outDir, "visual-baseline.json"), "utf8")) as { results: BaselineResult[] }).results ?? []; } catch { return undefined; }
+  const fresh = rows.filter((r) => r.status === "new").length, changed = rows.filter((r) => r.status === "changed" || r.status === "size-changed").length;
+  if (!fresh && !changed) return undefined;
+  const what = [fresh ? `${fresh} screenshot${fresh === 1 ? " has" : "s have"} no approved look yet` : "", changed ? `${changed} look${changed === 1 ? "s" : ""} different from the approved one` : ""].filter(Boolean).join(" and ");
+  return `${what}. Review them beside this chat and press Approve if they are right: the next run then reports only real visual changes.`;
+}
+
 /** Approves a run's captures as the site's baselines (all, or the listed `cell|route` keys). Returns how many were set. */
 export function approveRun(outDir: string, host: string, only?: string[]): number {
   const f = path.join(outDir, "visual-baseline.json");

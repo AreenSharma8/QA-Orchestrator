@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PNG } from "pngjs";
-import { approveRun, baselineRoot, compareWithBaselines } from "@qa/runner/visual-baseline.ts";
+import { approvalPrompt, approveRun, baselineRoot, compareWithBaselines } from "@qa/runner/visual-baseline.ts";
 import { buildResults } from "../packages/data/src/results.ts";
 
 /** Visual baselines of web runs: new → approve → same; a changed page is reported with a diff, for review. */
@@ -29,4 +29,15 @@ test("baselines: the first run has none; approved captures become the baseline; 
   const t = buildResults(run2, "ts_2", host, ["visual"]).tests.filter((x) => x.ruleId === "visual:baseline");
   assert.deepEqual(t.map((x) => x.status).sort(), ["FAILED", "PASSED"]); assert.equal(t.find((x) => x.status === "FAILED")!.advisory, true, "a change is for review, not a defect");
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("after a run the tester is asked to approve what waits for them, and not once everything is approved", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-ask-"));
+  const put = (...status: string[]) => fs.writeFileSync(path.join(dir, "visual-baseline.json"), JSON.stringify({ results: status.map((s) => ({ status: s })) }));
+  assert.equal(approvalPrompt(dir), undefined, "a run without captures asks nothing");
+  put("new", "new"); assert.match(approvalPrompt(dir)!, /^2 screenshots have no approved look yet\. Review them/);
+  put("same", "changed", "size-changed", "new"); assert.match(approvalPrompt(dir)!, /^1 screenshot has no approved look yet and 2 look different from the approved one\./);
+  put("changed"); assert.match(approvalPrompt(dir)!, /^1 looks different from the approved one\./);
+  put("same"); assert.equal(approvalPrompt(dir), undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

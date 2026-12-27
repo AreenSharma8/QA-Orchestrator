@@ -24,6 +24,7 @@ import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
 import { revealForRun } from "@qa/data/vault.ts";
 import { liveRun, PROFILES, type Profile, type RunSummary } from "@qa/runner/live-run.ts";
+import { approvalPrompt } from "@qa/runner/visual-baseline.ts";
 import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
 import { readOnlyPlan } from "@qa/core/monitor.ts";
@@ -302,6 +303,8 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? finishedText(summary.pages.length, summary.requests, summary.registry) : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
+  const toApprove = summary.outcome === "completed" || summary.outcome === "defect_detected" ? approvalPrompt(outDir) : undefined;
+  if (toApprove) await say(sid, toApprove);
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
   // Evidence to object storage (when configured): text files redacted, size limits, retention.

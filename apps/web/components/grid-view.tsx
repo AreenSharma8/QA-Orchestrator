@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type GridCell, type GridSettings } from "@/lib/api";
 import { useResource } from "@/components/states";
 import { BrowserIcon, type BrowserName } from "@/components/browser-icons";
@@ -52,7 +52,7 @@ export function GridTile({ cell, sid }: { cell: GridCell; sid: string }) {
     : body;
 }
 
-export function GridView({ cells, sid, finished }: { cells: GridCell[]; sid: string; finished?: boolean }) {
+export function GridView({ cells, sid, visual }: { cells: GridCell[]; sid: string; visual?: Visual }) {
   const sorted = [...cells].sort((a, b) => (ORDER[a.viewport] ?? 9) - (ORDER[b.viewport] ?? 9) || a.browser.localeCompare(b.browser));
   const done = cells.filter((c) => c.status === "done").length, running = cells.filter((c) => c.status === "running" || c.status === "starting").length;
   const issues = cells.reduce((s, c) => s + (c.issues ?? 0), 0);
@@ -66,40 +66,66 @@ export function GridView({ cells, sid, finished }: { cells: GridCell[]; sid: str
         <span className="ml-auto">{tier === "local" ? "Docker is unavailable: each cell runs as its own process, not sandboxed." : `Each cell has its ${tier === "microvm" ? "own microVM" : "own hardened container"}, network and browser profile. Nothing is shared.`}</span>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">{sorted.map((c) => <GridTile key={c.id} cell={c} sid={sid} />)}</div>
-      {finished && <VisualBaselines sid={sid} />}
+      {visual && <VisualBaselines sid={sid} v={visual} />}
     </div>
   );
 }
 
 interface VisualRow { i: number; cell: string; route: string; status: "same" | "changed" | "size-changed" | "new"; ratio?: number; hasDiff: boolean; hasBaseline: boolean }
-const VSTATUS: Record<VisualRow["status"], [string, string]> = { same: ["bg-emerald-50 text-emerald-700", "Same as approved"], changed: ["bg-amber-100 text-amber-800", "Changed"], "size-changed": ["bg-amber-100 text-amber-800", "Size changed"], new: ["bg-slate-100 text-fg-2", "No baseline yet"] };
-/**
- * Visual baselines: each grid capture compared with the look a person approved. Changed ones show the approved image,
- * this run's and the difference; approving sets this run's captures as the new baseline (all, or one at a time).
- */
-export function VisualBaselines({ sid }: { sid: string }) {
-  const v = useResource<{ maxRatio?: number; results: VisualRow[] }>(`/sessions/${sid}/visual`);
+export type Visual = ReturnType<typeof useVisual>;
+/** A finished run's captures against the approved look, and approving them: shared by the prompt and the grid below it. */
+export function useVisual(sid: string | null) {
+  const v = useResource<{ maxRatio?: number; results: VisualRow[] }>(sid ? `/sessions/${sid}/visual` : null);
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
-  const rows = v.data?.results ?? [];
-  if (!rows.length) return null;
-  const n = (s: VisualRow["status"]) => rows.filter((r) => r.status === s).length;
-  const review = rows.filter((r) => r.status !== "same");
+  useEffect(() => setMsg(""), [sid]);
+  const rows = v.data?.results ?? [], n = (s: VisualRow["status"]) => rows.filter((r) => r.status === s).length;
   const approve = async (only?: string[]) => {
     setBusy(true); setMsg("");
     try { const r = await api<{ approved: number }>(`/sessions/${sid}/visual/approve`, { body: only ? { only } : {} }); setMsg(`${r.approved} capture(s) approved as the baseline. The next run compares against them.`); v.reload(); }
     catch (e) { setMsg(`Could not approve: ${(e as Error).message}`); } finally { setBusy(false); }
   };
+  return { rows, maxRatio: v.data?.maxRatio, fresh: n("new"), changed: n("changed") + n("size-changed"), same: n("same"), busy, msg, approve };
+}
+
+/** After a run: asks the person to approve the look of the pages, until they do or put it off for this run. */
+export function ApprovePrompt({ sid, v, onReview }: { sid: string; v: Visual; onReview: () => void }) {
+  const key = `qa-look-later-${sid}`;
+  const [later, setLater] = useState(true);
+  useEffect(() => { try { setLater(localStorage.getItem(key) === "1"); } catch { setLater(false); } }, [key]);
+  const waiting = v.fresh + v.changed;
+  if (!waiting) return v.msg ? <p className="border-b border-line bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700" role="status">{v.msg}</p> : null;
+  if (later) return null;
+  const putOff = () => { setLater(true); try { localStorage.setItem(key, "1"); } catch { /* asked again next time */ } };
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-brand-soft px-3 py-2 text-[12.5px] text-fg" role="region" aria-label="Approve screenshots">
+      <span className="min-w-0 flex-1 basis-60">{v.changed ? `${v.changed} screenshot${v.changed === 1 ? " looks" : "s look"} different from the approved one${v.fresh ? `, ${v.fresh} not approved yet` : ""}.` : `${v.fresh} screenshot${v.fresh === 1 ? " is" : "s are"} waiting for your approval.`} Approve the right ones and the next run flags only real visual changes.{v.msg && <b className="ml-1 font-semibold">{v.msg}</b>}</span>
+      <button type="button" onClick={onReview} className="btn-quiet px-3 py-1 text-xs">Review</button>
+      <button type="button" disabled={v.busy} onClick={() => v.approve()} className="btn-primary px-3 py-1 text-xs disabled:opacity-50">{v.busy ? "Approving…" : `Approve all ${v.rows.length}`}</button>
+      <button type="button" onClick={putOff} className="btn-quiet px-2 py-1 text-xs">Later</button>
+    </div>
+  );
+}
+
+const VSTATUS: Record<VisualRow["status"], [string, string]> = { same: ["bg-emerald-50 text-emerald-700", "Same as approved"], changed: ["bg-amber-100 text-amber-800", "Changed"], "size-changed": ["bg-amber-100 text-amber-800", "Size changed"], new: ["bg-slate-100 text-fg-2", "No baseline yet"] };
+/**
+ * Visual baselines: each grid capture compared with the look a person approved. Changed ones show the approved image,
+ * this run's and the difference; approving sets this run's captures as the new baseline (all, or one at a time).
+ */
+export function VisualBaselines({ sid, v }: { sid: string; v: Visual }) {
+  const { rows, busy, msg, approve } = v;
+  if (!rows.length) return null;
+  const review = rows.filter((r) => r.status !== "same");
   const img = (r: VisualRow, k: "baseline" | "current" | "diff") => `/api/sessions/${sid}/visual/${r.i}/${k}`;
   return (
-    <section className="mt-4 rounded-2xl border border-line bg-surface p-3 sm:p-4" aria-label="Visual baselines">
+    <section id="visual-baselines" className="mt-4 rounded-2xl border border-line bg-surface p-3 sm:p-4" aria-label="Visual baselines">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-[14px] font-semibold">Visual baselines</h3>
-        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{n("same")}</b> same</span>
-        <span className="pill py-0.5 text-xs"><b className="font-semibold text-amber-700">{n("changed") + n("size-changed")}</b> changed</span>
-        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{n("new")}</b> without a baseline</span>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{v.same}</b> same</span>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-amber-700">{v.changed}</b> changed</span>
+        <span className="pill py-0.5 text-xs"><b className="font-semibold text-fg">{v.fresh}</b> without a baseline</span>
         <button type="button" disabled={busy || !review.length} onClick={() => approve()} className="btn-primary ml-auto px-3 py-1.5 text-xs disabled:opacity-50">{busy ? "Approving…" : `Approve all ${rows.length} as the baseline`}</button>
       </div>
-      <p className="mt-1 text-[12px] text-subtle">Each capture is compared with the approved one (more than {((v.data?.maxRatio ?? 0.002) * 100).toFixed(1)} % of pixels different counts as changed). Approve when the new look is intended; leave it to keep flagging the change.</p>
+      <p className="mt-1 text-[12px] text-subtle">Each capture is compared with the approved one (more than {((v.maxRatio ?? 0.002) * 100).toFixed(1)} % of pixels different counts as changed). Approve when the new look is intended; leave it to keep flagging the change.</p>
       {msg && <p className="mt-2 text-[12.5px] text-fg-2" role="status">{msg}</p>}
       <ul className="mt-3 space-y-3">
         {review.slice(0, 30).map((r) => (
@@ -111,9 +137,9 @@ export function VisualBaselines({ sid }: { sid: string }) {
               <button type="button" disabled={busy} onClick={() => approve([`${r.cell}|${r.route}`])} className="btn-quiet ml-auto text-xs">Approve this one</button>
             </div>
             <div className={`grid gap-2 ${r.hasBaseline ? "grid-cols-3" : "grid-cols-1 sm:max-w-sm"}`}>
-              {r.hasBaseline && <figure className="m-0"><img src={img(r, "baseline")} alt={`Approved look of ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">Approved</figcaption></figure>}
-              <figure className="m-0"><img src={img(r, "current")} alt={`This run's capture of ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">This run</figcaption></figure>
-              {r.hasDiff && <figure className="m-0"><img src={img(r, "diff")} alt={`Differences on ${r.route}`} className="w-full rounded-md ring-1 ring-line" loading="lazy" /><figcaption className="mt-1 text-[11px] text-muted">Differences</figcaption></figure>}
+              {r.hasBaseline && <figure className="m-0"><a href={img(r, "baseline")} target="_blank" rel="noreferrer" title="Open full size"><img src={img(r, "baseline")} alt={`Approved look of ${r.route}`} className="h-56 w-full rounded-md object-cover object-top ring-1 ring-line" loading="lazy" /></a><figcaption className="mt-1 text-[11px] text-muted">Approved</figcaption></figure>}
+              <figure className="m-0"><a href={img(r, "current")} target="_blank" rel="noreferrer" title="Open full size"><img src={img(r, "current")} alt={`This run's capture of ${r.route}`} className="h-56 w-full rounded-md object-cover object-top ring-1 ring-line" loading="lazy" /></a><figcaption className="mt-1 text-[11px] text-muted">This run</figcaption></figure>
+              {r.hasDiff && <figure className="m-0"><a href={img(r, "diff")} target="_blank" rel="noreferrer" title="Open full size"><img src={img(r, "diff")} alt={`Differences on ${r.route}`} className="h-56 w-full rounded-md object-cover object-top ring-1 ring-line" loading="lazy" /></a><figcaption className="mt-1 text-[11px] text-muted">Differences</figcaption></figure>}
             </div>
           </li>
         ))}
