@@ -6,7 +6,7 @@ import { writeSteady } from "@qa/core/files.ts";
 import { Worker, DelayedError } from "bullmq";
 import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile, RetryLater, deliver, memoryQueued, runQueue, type RunJob } from "@qa/data/runs.ts";
 import { activeRunOf, getRun, heartbeat, noteRun, runningOnProject, saveDefects, saveSteps, transition, type RunRow } from "@qa/data/runstore.ts";
-import { backoffMs, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
+import { backoffMs, crashToRetry, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
 import type { Defect } from "@qa/core/events.ts";
 import { isAllowed } from "@qa/data/allowlist.ts";
 import { eventId, runEmitter, storeLiveEvent, pruneLiveEvents } from "@qa/data/live.ts";
@@ -251,7 +251,10 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
       crossBrowser: gridOn ? { reserveMs: gridReserve, run: (x) => crossBrowserGrid(row, outDir, live, x) } : undefined,
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
-  } catch (e) { // the browser could not even start, or the run itself crashed
+    const crash = crashToRetry(summary, run);
+    if (crash) throw crash; // the browser died during the run: run it again instead of ending it as failed
+    if (summary.outcome === "failed" && isRetryable(new Error(summary.error ?? ""))) (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = "retryable"; // the last attempt
+  } catch (e) { // the browser could not even start, or it died during the run
     const msg = (e as Error).message?.split("\n")[0] ?? String(e);
     if (isRetryable(e) && run.attempt < run.max_attempts) {
       const delay = backoffMs(run.attempt);

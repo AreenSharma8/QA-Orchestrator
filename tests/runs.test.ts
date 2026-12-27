@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import pg from "pg";
 import { resetAppSchema } from "./db-reset.ts";
-import { backoffMs, canTransition, isRetryable, projectOf, sessionStateFor, PRIORITY, type RunState } from "@qa/core/runstate.ts";
+import { backoffMs, canTransition, crashToRetry, isRetryable, projectOf, sessionStateFor, PRIORITY, type RunState } from "@qa/core/runstate.ts";
 import { decide, type PolicyContext } from "@qa/core/policy.ts";
 
 /**
@@ -33,6 +33,15 @@ test("run lifecycle: allowed and refused transitions", () => {
 test("retryable errors: infrastructure yes, our bugs and refusals no", () => {
   for (const e of [Object.assign(new Error("connect"), { code: "ECONNREFUSED" }), new Error("browserType.launch: Failed to launch chromium"), new Error("Target page, context or browser has been closed"), new Error("Connection terminated unexpectedly")]) assert.ok(isRetryable(e), e.message);
   for (const e of [new TypeError("Cannot read properties of undefined (reading 'plan')"), new Error("action blocked by policy: logout"), new Error("the session has no plan")]) assert.ok(!isRetryable(e), e.message);
+});
+
+test("a browser that died during the run is retried while attempts are left; other failures are not", () => {
+  const died = { outcome: "failed", error: "page.evaluate: Target page, context or browser has been closed" };
+  assert.equal(crashToRetry(died, { attempt: 1, max_attempts: 3 })?.message, died.error);
+  assert.ok(crashToRetry({ outcome: "failed", error: "page.goto: Page crashed" }, { attempt: 2, max_attempts: 3 }));
+  assert.equal(crashToRetry(died, { attempt: 3, max_attempts: 3 }), undefined, "no attempt left");
+  assert.equal(crashToRetry({ ...died, outcome: "cancelled" }, { attempt: 1, max_attempts: 3 }), undefined, "a cancel closes the browser too");
+  assert.equal(crashToRetry({ outcome: "failed", error: "the target did not load" }, { attempt: 1, max_attempts: 3 }), undefined);
 });
 
 // ---------- with the database ----------
