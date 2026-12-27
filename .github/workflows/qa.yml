@@ -11,7 +11,7 @@ permissions:
 jobs:
   qa:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # the suite takes about 14 minutes; leave room for a slow runner
     services:
       postgres:   # throwaway database for the web-app API tests
         image: pgvector/pgvector:pg16
