@@ -42,7 +42,7 @@ export interface GridCell {
   browser: string; viewport: "desktop" | "tablet" | "phone"; width: number; height: number;
   status: "queued" | "starting" | "running" | "done" | "error" | "skipped";
   isolation?: "microvm" | "docker" | "local"; sandbox?: string; // the sandbox that ran it (removed afterwards)
-  pages?: number; issues?: number; titles?: string[];          // issues found in this cell (first few titles)
+  pages?: number; /** Pages finished so far. */ pagesDone?: number; issues?: number; titles?: string[];          // issues found in this cell (first few titles)
   thumb?: string;                 // small capture of the first page (data: URL)
   shot?: string;                  // full capture, served from the run folder
   ms?: number; error?: string; version?: string;

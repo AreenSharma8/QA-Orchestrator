@@ -22,6 +22,7 @@ export interface HistoryEntry { run: string; at: string; seen: boolean; confiden
 /** Allure TestOps rule: at least 3 status changes in the last 10 covered runs. */
 export function isIntermittent(h: HistoryEntry[]): boolean {
   const s = h.filter((x) => x.covered).slice(-10).map((x) => x.seen);
+  if (s.length >= 3 && s.slice(-3).every(Boolean)) return false; // seen three times running: it is simply there
   let changes = 0; for (let i = 1; i < s.length; i++) if (s[i] !== s[i - 1]) changes++;
   return changes >= 3;
 }
@@ -29,13 +30,13 @@ export function isIntermittent(h: HistoryEntry[]): boolean {
  * The next lifecycle status. `seen`: this run observed it (with `confidence`). `covered`: this run re-checked the place
  * where it was (same page and same kind of check), so not seeing it there means it is gone. Not covered: unchanged.
  */
-export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; confidence?: Confidence; covered: boolean; falsePositive?: boolean; auto?: boolean }, history: HistoryEntry[]): { status: Lifecycle; reason: string } {
+export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; confidence?: Confidence; covered: boolean; /** why it is a false alarm */ falsePositive?: string | boolean; auto?: boolean }, history: HistoryEntry[]): { status: Lifecycle; reason: string } {
   if (prev === "FALSE_POSITIVE" && o.auto) {
-    if (!o.seen || o.falsePositive) return { status: prev, reason: "matches a known false-positive pattern" };
+    if (!o.seen || o.falsePositive) return { status: prev, reason: typeof o.falsePositive === "string" ? o.falsePositive : "matches a known false-positive pattern" };
     prev = undefined;
   }
   if (prev && MANUAL.includes(prev)) return { status: prev, reason: "set by a person; runs do not change it" };
-  if (o.seen && o.falsePositive) return { status: "FALSE_POSITIVE", reason: "matches a known false-positive pattern" };
+  if (o.seen && o.falsePositive) return { status: "FALSE_POSITIVE", reason: typeof o.falsePositive === "string" ? o.falsePositive : "matches a known false-positive pattern" };
   if (o.seen) {
     const h = [...history];
     if (o.confidence === "confirmed") {

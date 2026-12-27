@@ -194,10 +194,11 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
   const o = d.origin, pe = parseExplore(d.title);
   const playbook = o?.playbook ?? pe?.[1] ?? (/^Test case /.test(d.title) ? "test_case" : /^Journey · /.test(d.title) ? "journey" : /^Sign-up · /.test(d.title) ? "survey" : /^Page speed · /.test(d.title) ? "perf" : /^Explore: missing /.test(d.title) ? "absent" : /^Opens without signing in/.test(d.title) ? "site" : "check");
   const check = o?.check ?? pe?.[2] ?? playbook;
-  if (playbook === "security" && /^(header|traffic|zap|file|input):/.test(check)) {
+  if (playbook === "security" && /^(header|traffic|zap|file|input|code):/.test(check)) {
     // The security check's findings: one defect per check for the site, rated as the scanner rates it (High/Medium/Low/Info).
     const risk = (o?.impact ?? "Low").toLowerCase(), sev: Severity = risk === "high" ? "HIGH" : risk === "medium" ? "MEDIUM" : risk === "low" ? "LOW" : "INFO";
-    const how = check.startsWith("header:") ? "a response header the site sends (or does not)" : check.startsWith("traffic:") ? "a signal in the site's own traffic during the run" : check.startsWith("file:") ? "a file the site serves publicly (read with one GET, matched by its content)" : check.startsWith("input:") ? "an authorized input probe: a harmless marker came back unescaped" : "an OWASP ZAP passive-scan alert";
+    if (check.startsWith("code:")) return out("security", check, [check], "*", o?.element ?? "", sev, /secret/.test(check) ? "a key or password is readable in the site's repository" : sev === "INFO" ? "found in the site's repository; not part of what visitors get" : "a package the site runs with has published vulnerabilities (severity from the advisory)", true, { title: d.title });
+    const how = /plain_http/.test(check) ? "the site's http:// address answers without encryption" : check.startsWith("header:") ? "a response header the site sends (or does not)" : check.startsWith("traffic:") ? "a signal in the site's own traffic during the run" : check.startsWith("file:") ? "a file the site serves publicly (read with one GET, matched by its content)" : check.startsWith("input:") ? "an authorized input probe: a harmless marker came back unescaped" : "an OWASP ZAP passive-scan alert";
     return out("security", check, [check], "*", o?.element ?? "", sev, `${how}; ${o?.impact ?? "Low"} risk in the scanner's rating (passive check, no attack)`, true, { title: d.title, ...(d.falsePositive ? { falsePositive: d.falsePositive } : {}) });
   }
   // Other environments (runner/environment-checks.ts): nothing was clicked; pages were opened and compared.
@@ -345,6 +346,21 @@ import type { Confidence } from "./lifecycle.ts";
 
 // ---------------- coverage: did this run re-check the place where a defect was? ----------------
 /** What a run actually checked (from its own files); a defect not seen in a covered place counts as gone. */
+/**
+ * The one definition of "confirmed defect": reproduced, on the site itself, and more than information, a suggestion or a
+ * measurement. Every number on a screen or in a report that says "defects" counts exactly these rows.
+ */
+export const isCounted = (r: { status: string; first_party: boolean; severity: string; category: string }) =>
+  ["OPEN", "REOPENED", "INTERMITTENT"].includes(r.status) && r.first_party && r.severity !== "INFO" && !["content", "ai", "performance"].includes(r.category);
+
+/**
+ * Seen once in this run and serious when real: a server error, a failed step or request, a security signal. Never counted as
+ * a defect, and never left out of a report either. Guesses, layout judgments and timings do not belong here.
+ */
+export const isToCheck = (r: { status: string; first_party: boolean; severity: string; category: string; check_id: string; seenThisRun?: boolean }) =>
+  !!r.seenThisRun && r.first_party && ["NEEDS_VERIFICATION", "NOT_REPRODUCED", "SUSPECTED"].includes(r.status) && ["CRITICAL", "HIGH", "MEDIUM"].includes(r.severity)
+  && ["functional", "http", "network", "security", "data"].includes(r.category) && r.check_id !== "shape_latency_outlier";
+
 export interface RunCoverage {
   /** Route templates the run opened (main browser, lanes, walk-through). */
   visited: Set<string>;
@@ -360,6 +376,12 @@ export interface RunCoverage {
   explore: boolean;
   /** Security check groups that ran: header, traffic, zap. */
   security?: Set<string>;
+  /** Single security checks (check ids) that got no answer in this run although their group ran. */
+  securityUnanswered?: Set<string>;
+  /** The scanner rules that ran (check ids), when the run recorded them. */
+  scannerRules?: Set<string>;
+  /** The site's code was read in this run (repo.json): known-vulnerable packages and secrets were looked for. */
+  code?: boolean;
   /** Database checks that ran (data.json) and telemetry series that answered (telemetry.json). */
   data?: Set<string>; telemetry?: Set<string>;
   /** Route templates where the keyboard, focus and reflow checks ran. */
@@ -384,7 +406,9 @@ export function coveredBy(r: RegistryRef, c: RunCoverage): boolean {
     case "http": case "network": return r.check.startsWith("contract_") || r.check.startsWith("shape_") ? !!c.contract?.has(r.element) : r.check === "cross_browser" ? any(c.grid) : !!r.request && c.okRequests.has(`${r.request.method} ${r.request.host} ${r.request.path}`);
     case "console": return r.check === "cross_browser" ? any(c.grid) : any(c.visited);
     case "visual": return any(c.grid);
-    case "security": return r.check === "login_gate" ? any(c.gateClosed) : /^(header|traffic|zap|file|input):/.test(r.check) ? !!c.security?.has(r.check.split(":")[0]) : any(c.visited);
+    case "security": if (/^\w+:(vulnerable_dependency|secret_in_the_code|development_packages)/.test(r.check)) return !!c.code;
+      if (c.securityUnanswered?.has(r.check) || (r.check.startsWith("zap:") && c.scannerRules && !c.scannerRules.has(r.check))) return false;
+      return r.check === "login_gate" ? any(c.gateClosed) : /^(header|traffic|zap|file|input):/.test(r.check) ? !!c.security?.has(r.check.split(":")[0]) : any(c.visited);
     case "content": case "ai": return c.explore;
     case "data": return !!c.data?.has(r.check);
     case "infrastructure": return !!c.telemetry?.has({ target_down: "targets_up", cpu_saturated: "cpu", server_errors: "error_ratio" }[r.check] ?? r.check);
