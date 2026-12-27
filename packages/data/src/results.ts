@@ -117,7 +117,7 @@ export function buildResults(outDir: string, runId: string, host: string, module
   }
 
   // ---------------- SEO: each page rule, robots.txt and the sitemap ----------------
-  const seo = readJson<{ pages?: { path: string; error?: string }[]; checks?: string[] } | null>(path.join(outDir, "seo.json"), null);
+  const seo = readJson<{ pages?: { path: string; error?: string }[]; checks?: string[]; unanswered?: string[] } | null>(path.join(outDir, "seo.json"), null);
   if (sel.has("seo") && seo) {
     const found = defects.filter((d) => d.origin?.playbook === "seo").map((d) => ({ check: d.origin!.check!, path: (() => { try { return new URL(d.url).pathname; } catch { return d.url; } })() }));
     const outcome = (checks: string[], at?: string) => {
@@ -126,7 +126,9 @@ export function buildResults(outDir: string, runId: string, host: string, module
       // A suggestion (an optional item missing, an INFO rule) leaves the rule PASSED, with the suggestion noted.
       return { status: (real.length ? "FAILED" : "PASSED") as TestStatus, advisory: false, message: real.length ? real.map((h) => h.check).join(", ") : hits.length ? `suggestion: ${[...new Set(hits.map((h) => h.check))].join(", ")}` : undefined };
     };
-    for (const [rule, checks] of SEO_SITE_TESTS) { const o = outcome(checks); add({ moduleId: "seo", ruleId: `seo:${rule}`, title: `SEO · ${rule}`, status: o.status, advisory: o.advisory || undefined, source: "rule", assertions: [{ id: rule, passed: o.status === "PASSED", message: o.message }] }); }
+    if (!seo.pages?.length && seo.unanswered) add({ moduleId: "seo", ruleId: "seo:pages", title: "SEO · page checks", status: "SKIPPED", reason: "no page was read: the site did not answer in time", source: "rule" });
+    for (const [rule, checks] of SEO_SITE_TESTS) {
+      if (seo.checks && !checks.some((x) => seo.checks!.includes(x))) { add({ moduleId: "seo", ruleId: `seo:${rule}`, title: `SEO · ${rule}`, status: "INCONCLUSIVE", reason: "the site did not answer this check", source: "rule" }); continue; } const o = outcome(checks); add({ moduleId: "seo", ruleId: `seo:${rule}`, title: `SEO · ${rule}`, status: o.status, advisory: o.advisory || undefined, source: "rule", assertions: [{ id: rule, passed: o.status === "PASSED", message: o.message }] }); }
     // Only the rules this run's checker had (seo.json lists them): a rule added later is not "passed" by an older run.
     const had = (checks: string[]) => !seo.checks || checks.some((c) => seo.checks!.includes(c));
     for (const p of seo.pages ?? []) for (const [rule, checks] of SEO_PAGE_TESTS.filter(([, c]) => had(c))) {
@@ -142,6 +144,7 @@ export function buildResults(outDir: string, runId: string, host: string, module
     if (sec) {
       for (const [rule, re, group] of SECURITY_RULES) {
         if (group === "file" && !(sec as { filesChecked?: boolean }).filesChecked) continue; // runs before this check existed
+        if (group === "header" && (sec as { headersChecked?: boolean }).headersChecked === false) { add({ moduleId: "security", ruleId: `sec:${group}:${rule}`, title: `Security · ${rule.replace(/_/g, " ")}`, status: "INCONCLUSIVE", reason: "the site did not answer the header check", source: "rule" }); continue; }
         const hits = (sec.findings ?? []).filter((f) => re.test(f.title) && (group === "header" ? /header/i.test(f.source) : group === "file" ? /file/i.test(f.source) : /traffic/i.test(f.source)));
         add({ moduleId: "security", ruleId: `sec:${group}:${rule}`, title: `Security · ${rule.replace(/_/g, " ")}`, status: hits.length ? "FAILED" : "PASSED", source: "rule",
           advisory: hits.length > 0 && hits.every((h) => h.risk === "Info") || undefined, assertions: [{ id: rule, passed: !hits.length, message: hits.map((h) => h.title).join("; ") || undefined }] });
@@ -231,10 +234,10 @@ export function buildResults(outDir: string, runId: string, host: string, module
   }
 
   // ---------------- cross-browser: each grid cell, and each page the page limit skipped ----------------
-  const grid = readJson<{ pagesSkipped?: string[]; cells?: { id: string; status: string; issues?: number; error?: string; isolation?: string }[] } | null>(path.join(outDir, "grid.json"), null);
+  const grid = readJson<{ pagesSkipped?: string[]; cells?: { id: string; status: string; issues?: number; error?: string; isolation?: string; pages?: number; pagesDone?: number }[] } | null>(path.join(outDir, "grid.json"), null);
   if (sel.has("crossBrowser")) {
     if (grid) {
-      for (const c of grid.cells ?? []) add({ moduleId: "crossBrowser", ruleId: "grid:cell", target: c.id, title: `Grid · ${c.id}${c.isolation === "local" ? " (local process, not sandboxed)" : ""}`, source: "rule",
+      for (const c of grid.cells ?? []) add({ moduleId: "crossBrowser", ruleId: "grid:cell", target: c.id, title: `Grid · ${c.id}${c.isolation === "local" ? " (local process, not sandboxed)" : ""}${c.pagesDone !== undefined && c.pagesDone < (c.pages ?? 0) ? ` (${c.pagesDone} of ${c.pages} pages; the rest come first next time)` : ""}`, source: "rule",
         status: c.status === "done" ? (c.issues ? "FAILED" : "PASSED") : c.status === "error" ? "BLOCKED" : "SKIPPED",
         reason: c.status === "done" ? undefined : c.status === "error" ? `the cell could not run (runner failure, not a website defect)${c.error ? `: ${c.error}` : ""}` : "not run: the run's time ended", assertions: c.status === "done" ? [{ id: "no_issues", expected: 0, actual: c.issues ?? 0, passed: !c.issues }] : [] });
       for (const p of grid.pagesSkipped ?? []) add({ moduleId: "crossBrowser", ruleId: "grid:page", routeTemplate: routeTemplate(p), target: p, title: `Grid · ${p}`, status: "SKIPPED", reason: "beyond the grid's page limit in Settings", source: "rule" });
@@ -275,9 +278,9 @@ export function buildResults(outDir: string, runId: string, host: string, module
   }
   // ---------------- load: the approved profile (runner/load.ts), or BLOCKED with the reason ----------------
   if (sel.has("load")) {
-    const l = readJson<{ ran: boolean; note: string; mode?: string; requests?: number; errorRatePct?: number; rps?: number; p95Ms?: number; stoppedBy?: string; stoppedAtUsers?: number } | null>(path.join(outDir, "load.json"), null);
+    const l = readJson<{ ran: boolean; note: string; mode?: string; requests?: number; errorRatePct?: number; rps?: number; p95Ms?: number; stoppedBy?: string; stoppedAtUsers?: number; unreliable?: string } | null>(path.join(outDir, "load.json"), null);
     if (l && !l.ran) add({ moduleId: "load", ruleId: "load:approved_profile", title: "Load test", status: "BLOCKED", reason: l.note, source: "rule" });
-    else if (l) add({ moduleId: "load", ruleId: `load:${l.mode}`, title: `Load test · ${l.mode}`, source: "measurement", status: l.stoppedBy === "duration" ? "PASSED" : "FAILED",
+    else if (l) add({ moduleId: "load", ruleId: `load:${l.mode}`, title: `Load test · ${l.mode}`, source: "measurement", status: l.stoppedBy === "duration" ? "PASSED" : l.unreliable ? "INCONCLUSIVE" : "FAILED", reason: l.stoppedBy !== "duration" ? l.unreliable : undefined,
       assertions: [{ id: "held_the_profile", expected: "the approved profile runs to its end without reaching a stop threshold", actual: `${l.note}; ${l.requests} request(s), ${l.rps}/s, ${l.errorRatePct}% errors, p95 ${l.p95Ms ?? "?"} ms`, passed: l.stoppedBy === "duration" }] });
   }
 

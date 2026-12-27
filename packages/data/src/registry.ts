@@ -3,7 +3,7 @@ import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Defect } from "@qa/core/events.ts";
 import {
-  ACTIVE, coveredBy, emptyCoverage, groupRun, MANUAL, nextStatus, normalizeText, routeTemplate, triage, TRIAGE_VERSION,
+  ACTIVE, coveredBy, isCounted, emptyCoverage, groupRun, MANUAL, nextStatus, normalizeText, routeTemplate, triage, TRIAGE_VERSION,
   type Candidate, type Category, type Confidence, type HistoryEntry, type Lifecycle, type RunCoverage, type Severity, type Triaged,
 } from "@qa/core/triage.ts";
 import { db } from "./db.ts";
@@ -86,12 +86,21 @@ export function coverageOf(outDir: string): RunCoverage {
   // The latency engine measured these pages in the main window (the readiness rule is judged there).
   const speed = new Map(readJson<{ path: string; unreliable?: string }[]>(path.join(outDir, "latency.json"), []).map((t) => [routeTemplate(t.path), !t.unreliable]));
   for (const [route, judged] of speed) if (judged) c.perf.add(route); // measured over a slow connection: not checked
-  const secRes = readJson<{ zap?: { ran?: boolean } } | null>(path.join(outDir, "security.json"), null);
-  if (secRes) c.security = new Set(["header", "traffic", ...(secRes.zap?.ran ? ["zap"] : []), ...((secRes as { filesChecked?: boolean }).filesChecked ? ["file"] : []), ...((secRes as { input?: { ran?: boolean } }).input?.ran ? ["input"] : [])]);
+  // Only what got an answer was checked: a header check the site did not answer must not close a header defect.
+  type SecRun = { zap?: { ran?: boolean; rules?: string[] }; filesChecked?: boolean; headersChecked?: boolean; plainHttpChecked?: boolean; input?: { ran?: boolean } };
+  const secRes = readJson<SecRun | null>(path.join(outDir, "security.json"), null);
+  if (secRes) {
+    c.security = new Set([...(secRes.headersChecked === false ? [] : ["header"]), "traffic", ...(secRes.zap?.ran ? ["zap"] : []), ...(secRes.filesChecked ? ["file"] : []), ...(secRes.input?.ran ? ["input"] : [])]);
+    if (secRes.zap?.ran && secRes.zap.rules?.length) c.scannerRules = new Set(secRes.zap.rules.map((r) => `zap:${slug(r)}`));
+    if (secRes.plainHttpChecked === false) c.securityUnanswered = new Set(["header:site_opens_over_plain_http_without_switching_to_https"]);
+  }
+  c.code = !!readJson<{ ran?: boolean } | null>(path.join(outDir, "repo.json"), null)?.ran;
   const seo = readJson<{ checks?: string[]; pages?: { path: string; error?: string }[] } | null>(path.join(outDir, "seo.json"), null);
   if (seo) { c.seo = new Set(seo.checks ?? []); c.seoPages = new Set((seo.pages ?? []).filter((p) => !p.error).map((p) => routeTemplate(p.path))); }
-  const grid = readJson<{ pages?: string[]; cells?: { status: string }[] } | null>(path.join(outDir, "grid.json"), null);
-  if (grid?.cells?.some((x) => x.status === "done")) for (const p of grid.pages ?? []) c.grid.add(routeTemplate(p));
+  // Pages every browser of the grid finished (older runs kept only the list of pages that were planned).
+  const grid = readJson<{ pages?: string[]; pagesChecked?: string[]; cells?: { status: string }[] } | null>(path.join(outDir, "grid.json"), null);
+  if (grid?.pagesChecked) for (const p of grid.pagesChecked) c.grid.add(routeTemplate(p));
+  else if (grid?.cells?.length && grid.cells.every((x) => x.status === "done")) for (const p of grid.pages ?? []) c.grid.add(routeTemplate(p));
   return c;
 }
 
@@ -103,17 +112,17 @@ export function coverageOf(outDir: string): RunCoverage {
  */
 const DATA_LABEL: Record<string, string> = { no_primary_key: "table without a primary key", invalid_constraint: "constraint never validated", unindexed_foreign_key: "foreign key without an index", missing_foreign_key: "reference column without a foreign key", duplicate_values: "duplicate emails or usernames", sequence_near_limit: "sequence close to its maximum" };
 const DATA_WHY: Record<string, string> = { no_primary_key: "rows cannot be told apart and duplicates cannot be prevented", invalid_constraint: "existing rows were never checked against the constraint", unindexed_foreign_key: "slow joins, and deleting a parent row scans and locks the child table", missing_foreign_key: "rows can point to a parent that does not exist", duplicate_values: "two accounts share an identifier the application treats as unique", sequence_near_limit: "new rows will fail to insert when the sequence runs out" };
+const slug = (t: string) => normalizeText(t).replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 60);
 export function rawFindings(outDir: string, host: string): Defect[] {
   const defects = readJson<Defect[]>(path.join(outDir, "defects.json"), []);
   type Sec = { risk: string; title: string; where: string[]; description: string; solution: string; source: string; falsePositive?: string };
   const sec = readJson<{ findings?: Sec[]; dismissed?: Sec[] } | null>(path.join(outDir, "security.json"), null);
-  const kind = (src: string) => (/header/i.test(src) ? "header" : /traffic/i.test(src) ? "traffic" : /file/i.test(src) ? "file" : /input/i.test(src) ? "input" : "zap");
-  const slug = (t: string) => normalizeText(t).replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 60);
+  const kind = (src: string) => (/^(dependency check|secret scan)/i.test(src) ? "code" : /header/i.test(src) ? "header" : /traffic/i.test(src) ? "traffic" : /file/i.test(src) ? "file" : /input/i.test(src) ? "input" : "zap");
   const fromSec: Defect[] = [...(sec?.findings ?? []), ...(sec?.dismissed ?? [])].map((f, i) => ({
     id: `sec-${i + 1}`, kind: "check_failed", title: `Security: ${f.title}`, detail: `${f.description}
 Where: ${f.where.join(", ")}
 Fix: ${f.solution}`, url: `https://${host}/`, at: "",
-    verification: ["header", "file", "input"].includes(kind(f.source)) ? "confirmed" : undefined, origin: { playbook: "security", check: `${kind(f.source)}:${slug(f.title)}`, element: f.where.slice(0, 3).join(", "), impact: f.risk }, ...(f.falsePositive ? { falsePositive: f.falsePositive } : {}),
+    verification: ["header", "file", "input", "code"].includes(kind(f.source)) ? "confirmed" : undefined, origin: { playbook: "security", check: `${kind(f.source)}:${slug(f.title)}`, element: f.where.slice(0, 3).join(", "), impact: f.risk }, ...(f.falsePositive ? { falsePositive: f.falsePositive } : {}),
   }) as Defect);
   // API contract failures (contract.json): one finding per operation and failed assertion. The missing-credentials check
   // re-requested the endpoint itself (confirmed); the others are judged from one captured call (observed).
@@ -156,7 +165,7 @@ export function candidatesOf(outDir: string, host: string): Candidate[] {
 
 /** Counts every screen and report uses: computed here only, from registry rows. */
 export function countsOf(rows: RunDefect[]): RegistryCounts {
-  const counted = (r: RegistryRow) => ACTIVE.includes(r.status) && r.first_party && r.severity !== "INFO" && !["content", "ai", "performance"].includes(r.category);
+  const counted = isCounted;
   const bySeverity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 } as Record<Severity, number>;
   for (const r of rows) if (counted(r)) bySeverity[r.severity]++;
   const n = (f: (r: RunDefect) => boolean) => rows.filter(f).length;
@@ -213,7 +222,8 @@ export function moduleResults(outDir: string, rows: RunDefect[], modules?: strin
   return MODULES.map((m) => {
     const mine = rows.filter((r) => r.first_party && moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }) === m.id);
     const active = mine.filter(counted).length;
-    const unconfirmed = mine.filter((r) => !counted(r) && (r.status === "NEEDS_VERIFICATION" || (ACTIVE.includes(r.status) && r.category === "performance"))).length;
+    // Only what this run saw: a single sighting in an old run is not work for today's reader.
+    const unconfirmed = mine.filter((r) => r.seenThisRun && !counted(r) && (r.status === "NEEDS_VERIFICATION" || (ACTIVE.includes(r.status) && r.category === "performance"))).length;
     // A module that produced a finding in this run evidently ran, whatever its files say.
     const selected = sel.has(m.id), [ranFiles, how] = ran[m.id], didRun = ranFiles || (runnable(m) && mine.some((r) => r.seenThisRun));
     // Database and infrastructure need the owner's connection: without it the module REQUIRES ACCESS (never NOT TESTED).
@@ -268,7 +278,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
       if (already.has(key) && p) { out.push({ ...p, bug: bugId(p.bug_no), seenThisRun: true, change: "unchanged", defectIds: k.defectIds }); continue; }
       const entry: HistoryEntry = { run: o.sessionId, at, seen: true, confidence: k.confidence, covered: true };
       const history = [...(p?.history ?? []), entry].slice(-20);
-      const ns = nextStatus(p?.status, { seen: true, confidence: k.confidence, covered: true, falsePositive: !!k.falsePositive, auto: !p?.manual }, history);
+      const ns = nextStatus(p?.status, { seen: true, confidence: k.confidence, covered: true, falsePositive: k.falsePositive, auto: !p?.manual }, history);
       const pages = [...new Set([...(p?.pages ?? []), ...k.pages])].slice(0, 200), envs = [...new Set([...(p?.environments ?? []), ...k.environments])];
       const bugNo = p?.bug_no ?? ++nextNo;
       const row = (await c.query(`INSERT INTO app_defect_registry(workspace_id, project, fingerprint, bug_no, category, check_id, title, severity, severity_reason, status, status_reason, manual, confidence, first_party, route, element, request, pages, environments, history, times_seen, first_seen, last_seen, first_session, last_session, triage_version, fingerprint_v2, identity)
@@ -295,6 +305,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
       const covered = coveredBy({ category: p.category, check: p.check_id, element: p.element, route: p.route, pages: p.pages, request: p.request ?? undefined }, cov);
       const history = [...p.history, { run: o.sessionId, at, seen: false, covered } as HistoryEntry].slice(-20);
       const ns = nextStatus(p.status, { seen: false, covered, auto: !p.manual }, history);
+      if (ns.status === "FALSE_POSITIVE" && p.status_reason) ns.reason = p.status_reason; // keep why, in words
       const row = (await c.query(`UPDATE app_defect_registry SET status=CASE WHEN manual THEN status ELSE $4 END, status_reason=CASE WHEN manual THEN status_reason ELSE $5 END, history=$6, updated_at=now()
         WHERE workspace_id=$1 AND project=$2 AND fingerprint=$3 RETURNING *`, [o.workspaceId, project, p.fingerprint, ns.status, ns.reason, JSON.stringify(history)])).rows[0] as RegistryRow;
       // Evidence of the retest that closed it: which place the run re-checked without seeing it (so a RESOLVED is auditable).
@@ -340,6 +351,31 @@ export async function setManualStatus(workspaceId: string, project: string, bugN
   const row = r.rows[0] as RegistryRow | undefined;
   if (row) await db().query(`INSERT INTO app_defect_events(workspace_id, project, fingerprint, kind, from_status, to_status, reason, session_id) VALUES ($1,$2,$3,'manual',$4,$5,$6,NULL)`, [workspaceId, project, row.fingerprint, before, row.status, row.status_reason]);
   return row;
+}
+/** The chat's closing message of a run. Only confirmed defects are named: the number every screen and report shows. */
+export function finishedText(pages: number, requests: number, c: Pick<RegistryCounts, "active" | "bySeverity">): string {
+  const by = (["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const).filter((x) => c.bySeverity[x]).map((x) => `${c.bySeverity[x]} ${x.toLowerCase()}`).join(", ");
+  return `Run finished across ${pages} page(s) and ${requests} requests: ${c.active ? `${c.active} confirmed defect${c.active === 1 ? "" : "s"} (${by})` : "no confirmed defects"}.`;
+}
+/**
+ * Puts a defect's new status into the latest run's report (its snapshot, module results and summary), so the report,
+ * its PDFs and the defects page never show different numbers. Returns false when that run holds no such defect.
+ */
+export async function syncSnapshot(sessionId: string, outDir: string, rows: RegistryRow[]): Promise<boolean> {
+  const file = path.join(outDir, "registry.json"), reg = readJson<{ project: string; counts: RegistryCounts; defects: RunDefect[]; modules?: ModuleResult[]; modulesSelected?: string[] | null } | null>(file, null);
+  if (!reg) return false;
+  let hit = false;
+  for (const row of rows) { const d = reg.defects.find((x) => x.bug_no === row.bug_no); if (d) { Object.assign(d, { status: row.status, status_reason: row.status_reason, severity: row.severity, severity_reason: row.severity_reason, manual: row.manual }); hit = true; } }
+  if (!hit) return false;
+  reg.counts = countsOf(reg.defects); reg.modules = moduleResults(outDir, reg.defects, reg.modulesSelected ?? undefined);
+  writeSteady(file, JSON.stringify(reg, null, 2));
+  const sum = readJson<Record<string, unknown> | null>(path.join(outDir, "summary.json"), null);
+  if (sum) writeSteady(path.join(outDir, "summary.json"), JSON.stringify({ ...sum, registry: reg.counts }, null, 2));
+  await db().query("UPDATE app_test_sessions SET run = jsonb_set(run, '{registry}', $2::jsonb) WHERE id=$1 AND run IS NOT NULL", [sessionId, JSON.stringify(reg.counts)]);
+  // ...and the closing message in the run's chat, which was written when the run ended.
+  if (sum) await db().query("UPDATE app_messages SET body = jsonb_set(body, '{text}', to_jsonb($2::text)) WHERE session_id=$1 AND body->>'run'='true' AND body->>'text' LIKE 'Run finished across %'",
+    [sessionId, finishedText(((sum.pages as unknown[]) ?? []).length, Number(sum.requests ?? 0), reg.counts)]);
+  return true;
 }
 /** The defect's history, oldest first: every status change with its reason and run. */
 export async function defectEvents(workspaceId: string, project: string, bugNo: number) {
