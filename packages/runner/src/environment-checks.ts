@@ -41,21 +41,26 @@ export async function checkBackForward(ctx: BrowserContext, origin: string, path
   const pairs: [string, string][] = [];
   const list = [...new Set(paths)].slice(0, (opts.max ?? 3) + 1);
   for (let i = 0; i + 1 < list.length && pairs.length < (opts.max ?? 3); i++) pairs.push([list[i]!, list[i + 1]!]);
-  const page = await ctx.newPage();
-  try {
-    for (const [a, b] of pairs) {
-      if (opts.deadline && Date.now() > opts.deadline) break;
-      const from = new URL(a, origin).toString(), to = new URL(b, origin).toString();
-      if (!(await page.goto(from, { waitUntil: "domcontentloaded", timeout: 15_000 }).then(() => true, () => false))) continue;
-      if (!(await page.goto(to, { waitUntil: "domcontentloaded", timeout: 15_000 }).then(() => true, () => false))) continue;
-      const back = await page.goBack({ waitUntil: "domcontentloaded", timeout: 15_000 }).then(() => true, () => false);
-      const afterBack = { url: page.url(), ok: back && pageLooksOk(undefined, await page.title().catch(() => ""), (await page.content().catch(() => "")).length) };
-      const fwd = await page.goForward({ waitUntil: "domcontentloaded", timeout: 15_000 }).then(() => true, () => false);
-      const afterForward = { url: page.url(), ok: fwd && pageLooksOk(undefined, await page.title().catch(() => ""), (await page.content().catch(() => "")).length) };
-      const p = judgeBackForward({ from, to, afterBack, afterForward });
-      if (p) problems.push(p);
-    }
-  } finally { await page.close().catch(() => {}); }
+  /** One trip in a tab of its own. Undefined: a page did not open, so nothing is known. */
+  const trip = async (from: string, to: string): Promise<EnvProblem | "fine" | undefined> => {
+    const page = await ctx.newPage();
+    const go = (f: () => Promise<unknown>) => f().then(() => true, () => false), o = { waitUntil: "load" as const, timeout: 20_000 };
+    try {
+      if (!(await go(() => page.goto(from, o))) || !(await go(() => page.goto(to, o)))) return undefined;
+      const look = async (ok: boolean) => ({ url: page.url(), ok: ok && pageLooksOk(undefined, await page.title().catch(() => ""), (await page.content().catch(() => "")).length) });
+      const afterBack = await look(await go(() => page.goBack({ ...o, waitUntil: "domcontentloaded" })));
+      const afterForward = await look(await go(() => page.goForward({ ...o, waitUntil: "domcontentloaded" })));
+      return judgeBackForward({ from, to, afterBack, afterForward }) ?? "fine";
+    } finally { await page.close().catch(() => {}); }
+  };
+  for (const [a, b] of pairs) {
+    if (opts.deadline && Date.now() > opts.deadline) break;
+    const from = new URL(a, origin).toString(), to = new URL(b, origin).toString();
+    // A slow moment looks the same as a broken Back button: only a trip that fails three times out of three is a problem.
+    let last: EnvProblem | "fine" | undefined;
+    for (let i = 0; i < 3; i++) { last = await trip(from, to); if (!last || last === "fine") break; }
+    if (last && last !== "fine") problems.push(last);
+  }
   return problems;
 }
 
@@ -85,7 +90,9 @@ export async function checkLocale(browser: Browser, origin: string, paths: strin
       const b = await errorsOn(base, url); if (b.ok && !b.html) continue;
       const o = await errorsOn(other, url);
       if (b.html && b.lang === null) problems.push({ kind: "missing_lang", page: path(url), severity: "low", title: `Page has no language set: ${path(url)}`, detail: `${path(url)} has no lang attribute on <html>.\nExpected: <html lang="…"> so screen readers and translators know the language (WCAG 3.1.1)\nGot: no lang` });
-      const newErrors = o.errors.filter((e) => !b.errors.includes(e));
+      let newErrors = o.errors.filter((e) => !b.errors.includes(e));
+      // One hiccup is not a language problem: the error must come back in the second language and stay away in English.
+      if (newErrors.length) { const o2 = await errorsOn(other, url), b2 = await errorsOn(base, url); newErrors = newErrors.filter((e) => o2.errors.includes(e) && !b2.errors.includes(e)); }
       if (newErrors.length) problems.push({ kind: "locale_error", page: path(url), severity: "medium", title: `Errors under ${opts.locale ?? "fr-FR"} that do not happen in English on ${path(url)}`, detail: `In a browser set to ${opts.locale ?? "fr-FR"} / ${opts.timezoneId ?? "Asia/Kolkata"}, ${path(url)} logged: ${newErrors.slice(0, 3).join(" | ").slice(0, 300)}.\nExpected: the page works in other languages and time zones\nGot: new error(s) not seen in English` });
     }
   } finally { await base.close().catch(() => {}); await other.close().catch(() => {}); }
