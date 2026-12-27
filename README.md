@@ -346,6 +346,8 @@ Limits of this setup: one server; the cross-browser grid and the Docker-based sc
 | `QA_WORKERS`, `QA_SURVEY_MAX_PAGES` | Parallel lanes in the walk-through (default 4); pages it inspects (default 40) |
 | `QA_BROWSER_USE`, `QA_BROWSER_USE_PYTHON` | `0` turns the Browser Use lane off; its Python (default `ai/.venv`) |
 | `QA_KNOWLEDGE_DB` | Knowledge file for command-line runs without `DATABASE_URL` (SQLite) |
+| `QA_SMTP_URL`, `QA_MAIL_FROM` | Mail server and sender for password reset links and alert e-mails (off when not set; `npm run reset:link -- <email>` prints a link instead) |
+| `QA_RETAIN_TRACE_DAYS` | Remove the trace and HAR of older runs after this many days (off when not set; docs/RETENTION_POLICY.md) |
 | `QA_SIGNUP=off` | Turn self-service sign-up off (invites only) |
 | `QA_GRID=0` | Turn the cross-browser grid off for every workspace |
 | `QA_GRID_RESERVE_S` | Run time kept for the cross-browser grid after the test (default 300 s, at most a quarter of the run); the test stops that much earlier |
