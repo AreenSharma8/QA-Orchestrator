@@ -48,5 +48,7 @@ test("before the run: which selected modules will not run under a scan profile, 
   assert.equal(moduleReadiness("data", "standard", env).runs, "no");
   assert.equal(moduleReadiness("data", "standard", { ...env, dataConnected: true }).runs, "yes");
   assert.equal(moduleReadiness("infrastructure", "standard", { ...env, telemetryConnected: true }).runs, "yes");
-  for (const id of ["api", "security", "visual", "accessibility", "seo", "reliability"] as const) assert.equal(moduleReadiness(id, "quick", env).runs, "yes", id);
+  assert.equal(moduleReadiness("security", "quick", env).runs, "limited", "a Quick scan does not wait for a slow ZAP scan");
+  assert.equal(moduleReadiness("security", "standard", env).runs, "yes");
+  for (const id of ["api", "visual", "accessibility", "seo", "reliability"] as const) assert.equal(moduleReadiness(id, "quick", env).runs, "yes", id);
 });

@@ -263,9 +263,9 @@ Chosen when you start a run (the intake asks), else `QA_SCAN_PROFILE`, else *sta
 
 | Profile | Pages | Controls explored | Lighthouse | Cross-browser grid | Use for |
 |---|---|---|---|---|---|
-| quick | up to 160 | none (every page inspected once) | no | no | fast regression checks of large sites |
-| standard | up to 40 | up to 200 | 3 key pages | yes | everyday runs |
-| full | up to 200 | up to 600, depth 8 | 5 pages | yes | release checks (needs a long run limit) |
+| quick | every page the time allows | none | no | no | a fast check, about 10 minutes; what did not fit is reported as not run |
+| standard | every page | up to 200 | 10 pages a run | 5 pages a run | everyday runs |
+| full | every page | up to 600, depth 8 | 25 pages a run | 30 pages a run | release checks (needs a long run limit) |
 
 ## Tests
 

@@ -183,6 +183,13 @@ export async function zapBaseline(target: string, outDir: string, timeoutMs: num
   return { ran: true, note: `OWASP ZAP baseline ran (passive scan, 1-minute spider): ${findings.length} alert type(s).`, findings, rules: zapRules(log) };
 }
 
+/** The scan's result, waited for at most waitMs more; then it is stopped and reported as not finished (never as clean). */
+export async function zapWithin(scan: Promise<ZapResult>, waitMs: number, stop: () => void): Promise<ZapResult> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<ZapResult>((r) => { t = setTimeout(() => { stop(); r({ ran: false, note: "OWASP ZAP did not finish in the time this scan depth gives it, so its rules were not checked in this run. A Standard scan waits for it.", findings: [] }); }, waitMs); });
+  return Promise.race([scan, late]).finally(() => clearTimeout(t));
+}
+
 /** Same issue from ZAP and our header check: keep one, mark both sources. */
 const KEY: [RegExp, string][] = [[/content security policy|csp/i, "csp"], [/clickjacking|x-frame/i, "frame"], [/x-content-type/i, "nosniff"], [/strict-transport|hsts/i, "hsts"], [/x-powered-by|server leaks|version (information )?disclos|technology or version/i, "server"]];
 const keyOf = (t: string) => KEY.find(([re]) => re.test(t))?.[1];
