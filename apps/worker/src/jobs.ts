@@ -29,7 +29,7 @@ import { readOnlyPlan } from "@qa/core/monitor.ts";
 import { evaluateAlerts, stopScheduler } from "@qa/data/schedules.ts";
 import { runGrid } from "@qa/runner/grid-run.ts";
 import { gridSettings } from "@qa/data/grid-settings.ts";
-import { reconcileRun } from "@qa/data/registry.ts";
+import { finishedText, reconcileRun } from "@qa/data/registry.ts";
 import { checkConsistency } from "@qa/data/consistency.ts";
 import { checksFor, selectedModules } from "@qa/core/modules.ts";
 import { scanProfile } from "@qa/core/scan-profile.ts";
@@ -293,12 +293,12 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     ...(summary.outcome === "failed" ? { error: (summary.error ?? "unknown error").slice(0, 500), error_kind: errorKind } : summary.outcome === "cancelled" ? { error_kind: "cancelled" as const } : {}),
   }, { defects: summary.defects, durationMs: summary.durationMs }, summary);
   await publishState(sid, summary, run.id);
-  await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? `Run finished across ${summary.pages.length} page(s) and ${summary.requests} requests: ${summary.registry.active} confirmed defect${summary.registry.active === 1 ? "" : "s"} in the registry (${summary.registry.thisRun.new} new, ${summary.registry.thisRun.resolved} resolved), from ${summary.defects} raw finding${summary.defects === 1 ? "" : "s"}.` : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
+  await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? finishedText(summary.pages.length, summary.requests, summary.registry) : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
-  if (summary.defects) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
+  if (summary.defects || summary.registry?.active) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   // Evidence to object storage (when configured): text files redacted, size limits, retention.
   await uploadRunEvidence({ ...run, workspace_id: row.workspace_id }, outDir).catch((e) => console.error("[evidence]", sid, (e as Error).message));
   forgetSecrets(run.id);
@@ -311,7 +311,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
  * change; their issues join the run's defects (and so its bug drafts and PDF).
  */
 async function crossBrowserGrid(row: { id: string; workspace_id: string; target_url: string; intake: Intake & { cancel?: boolean } }, outDir: string, live: { emit: (e: import("@qa/core/events.ts").LiveEvent) => void },
-  x: { pages: string[]; network: { url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }): Promise<Defect[]> {
+  x: { pages: string[]; network: { method?: string; url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }): Promise<Defect[]> {
   const g = await gridSettings(row.workspace_id);
   if (!g.enabled || !g.browsers.length || !g.viewports.length) { x.step("Cross-browser grid · turned off in Settings"); return []; }
   const step = x.step;
@@ -323,12 +323,13 @@ async function crossBrowserGrid(row: { id: string; workspace_id: string; target_
   const siteHosts = [...new Set(loaded.filter((n) => (n.status ?? 0) > 0 && (n.status ?? 0) < 400 && !n.failure).map((n) => { try { return new URL(n.url).hostname; } catch { return ""; } }).filter((h) => h && h !== host))].slice(0, 30);
   if (siteHosts.length) step(`Cross-browser grid · also allowing the hosts the site loaded its own resources from: ${siteHosts.join(", ")}`);
   const res = await runGrid({
-    target: row.target_url, pages: x.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline: x.deadline, maxPages: Math.max(g.maxPages, x.pages.length), // the run picked its pages (changed first: core/page-rotation.ts) concurrency: g.concurrency,
+    target: row.target_url, pages: x.pages, outDir, browsers: g.browsers, viewports: g.viewports, deadline: x.deadline, maxPages: Math.max(g.maxPages, x.pages.length), // the run picked its pages (changed first: core/page-rotation.ts)
+    concurrency: g.concurrency, fitMemory: true, mainNetwork: loaded,
     scope: { allowedHosts: [host, ...siteHosts], allowPrivate: process.env.QA_ALLOW_PRIVATE === "1", authorizedBy: row.intake.plan?.authorizedBy ?? "workspace allowlist" },
     emit: (cell) => live.emit({ type: "grid", cell }),
     isCancelled: async () => !!(await db().query("SELECT (intake->>'cancel')::boolean AS c FROM app_test_sessions WHERE id=$1", [row.id])).rows[0]?.c,
   });
   const done = res.cells.filter((c) => c.status === "done").length, bad = res.cells.filter((c) => c.status === "error");
-  step(`Cross-browser grid · ${done} of ${res.cells.length} cell(s) checked (${res.isolation === "local" ? "local processes, not sandboxed" : res.isolation === "microvm" ? "one microVM each" : "one hardened container each"}), ${res.defects.length} issue(s)${bad.length ? `; ${bad.length} could not run: ${bad[0].error}` : ""}; ${res.pagesTotal - res.pagesSkipped.length} of ${res.pagesTotal} visited page(s)${res.pagesSkipped.length ? ` (page limit ${res.pagesTotal - res.pagesSkipped.length} in Settings; not checked: ${res.pagesSkipped.slice(0, 5).join(", ")}${res.pagesSkipped.length > 5 ? ", …" : ""})` : ""}`, res.defects.length ? "warn" : bad.length ? "fail" : "pass");
+  step(`Cross-browser grid · ${done} of ${res.cells.length} cell(s) checked (${res.isolation === "local" ? "local processes, not sandboxed" : res.isolation === "microvm" ? "one microVM each" : "one hardened container each"}), ${res.defects.length} issue(s)${bad.length ? `; ${bad.length} could not run: ${bad[0].error}` : ""}; ${res.pagesChecked.length} of ${res.pagesTotal} page(s) finished in every browser${res.pagesChecked.length < res.pagesTotal - res.pagesSkipped.length ? " (the rest come first in the next run)" : ""}${res.pagesSkipped.length ? ` (page limit ${res.pagesTotal - res.pagesSkipped.length} in Settings; not checked: ${res.pagesSkipped.slice(0, 5).join(", ")}${res.pagesSkipped.length > 5 ? ", …" : ""})` : ""}`, res.defects.length ? "warn" : bad.length ? "fail" : "pass");
   return res.defects;
 }

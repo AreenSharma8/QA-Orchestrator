@@ -28,6 +28,7 @@ import { checkEmailFlow, inboxReachable, triggerEmailForm, type EmailProblem } f
 import { parseRequirements, trace as traceRequirements } from "@qa/core/traceability.ts";
 import { buildExploration } from "@qa/core/exploration.ts";
 import { FILE_EXT } from "@qa/core/triage.ts";
+import { sawBlankPage } from "./blank-view.ts";
 import { environmentChecks, type EnvProblem } from "./environment-checks.ts";
 import { concurrentEdit, type ConcurrentResult } from "./concurrent.ts";
 import { apiUrlsFor, checkApiBetweenAccounts, checkBetweenAccounts, checkLogout, checkRegularAccount, checkSignedOut, linksOf, type AccessResult } from "./access-checks.ts";
@@ -80,7 +81,7 @@ export interface RunInput {
   /** Hints the tester typed into the session chat while the run is going (oldest first), with any screenshots they attached. */
   hints?: () => Promise<(string | Hint)[]>;
   /** The Cross-browser module (the worker's sandboxed grid), run in its place in the module order; it returns its issues. */
-  crossBrowser?: { reserveMs: number; run: (x: { pages: string[]; network: { url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }) => Promise<Defect[]> };
+  crossBrowser?: { reserveMs: number; run: (x: { pages: string[]; network: { method?: string; url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }) => Promise<Defect[]> };
   /** When the session was queued (for the queue wait in the timing). */
   queuedAt?: string;
   /** Posts a request for form values to the session chat (id, text, fields). */
@@ -187,7 +188,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const sideStage = (name: string, t: number) => stages.push({ name, startedAt: new Date(t).toISOString(), ms: Date.now() - t, parallel: true });
   // The selected testing modules in the fixed order (core/modules.ts MODULES), then the user's additional inputs.
   // Each runs when the one before it has ended; the live pane shows "Module n of N" (events.ts "module").
-  const moduleOrder: string[] = [...MODULES.map((m) => m.id).filter((id) => modulesSel.has(id)), ...(inp.plan.apiSpec ? ["extra"] : [])];
+  const moduleOrder: string[] = [...MODULES.map((m) => m.id).filter((id) => modulesSel.has(id) && id !== "load"), ...(inp.plan.apiSpec ? ["extra"] : []), ...(modulesSel.has("load") ? ["load"] : [])];
   const moduleLabel = (id: string) => (id === "extra" ? "Additional inputs (your API description)" : moduleById(id)?.label ?? id);
   const modulesStarted = new Set<string>();
   const moduleBegin = (id: string) => {
@@ -301,7 +302,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const seo = await seoAudit(context.request, inp.target, paths.length ? paths : ["/"], { max: 60, render, deadline: until }).finally(() => renderPage?.close().catch(() => {}));
     writeSteady(path.join(inp.outDir, "seo.json"), JSON.stringify(seo, null, 2));
     const found = seoFindings(seo);
-    for (const f of found) await defect({ kind: "check_failed", title: `SEO: ${f.label} on ${f.path}`, detail: `${f.label}\nExpected: ${f.check.replace(/_/g, " ")} in order\nGot: ${f.detail}`, url: new URL(f.path, inp.target).toString(), verification: "confirmed", origin: { playbook: "seo", check: f.check, element: f.path } }, false);
+    for (const f of found) await defect({ kind: "check_failed", title: `SEO: ${f.label} on ${f.path}`, detail: `${f.label}\nExpected: ${f.check === "title_length" ? "a title of 10 to 60 characters; search results cut longer ones" : `no "${f.label.toLowerCase()}"`}\nGot: ${f.detail}`, url: new URL(f.path, inp.target).toString(), verification: "confirmed", origin: { playbook: "seo", check: f.check, element: f.path } }, false);
     const failed = found.filter((f) => f.severity !== "INFO"), failedChecks = new Set(failed.map((f) => f.check)), tips = new Set(found.filter((f) => f.severity === "INFO").map((f) => f.check));
     step(`SEO · ${seo.pages.length} page(s) (${seo.rendered} rendered), robots.txt ${seo.robots.status || "no answer"}, sitemap ${seo.sitemap.valid ? `${seo.sitemap.urls} URL(s)` : "none"}: ${failedChecks.size ? `${failedChecks.size} rule(s) failed (${[...failedChecks].join(", ")})` : "every rule passed"}${tips.size ? `; ${tips.size} suggestion(s)` : ""}`, failedChecks.size ? "warn" : "pass");
   };
@@ -1091,7 +1092,12 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         if (tookOver && g.origin === "plan") return; // the tester is directing the AI: its own checks are skipped
         phase("verify");
         await open(inp.target, `Back to the start page for the check "${g.text.slice(0, 60)}"`);
-        const r = await runOne(g); if (!r) return;
+        let r = await runOne(g); if (!r) return;
+        if (r.outcome === "fail" && sawBlankPage(r.reason)) { // the page had not appeared yet: looked at again, and never judged from an empty view
+          await open(inp.target, "The AI saw an empty page: opening it again"); await page!.waitForTimeout(2000);
+          r = await runOne(g); if (!r) return;
+          if (r.outcome === "fail" && sawBlankPage(r.reason)) { step(`AI check not judged: "${g.text}" (the page view stayed empty)`, "warn"); return; }
+        }
         if (r.outcome === "replaced") { step(`AI check stopped: you sent new instructions`, "info"); await followTester(); return; }
         step(`AI check ${r.outcome}: "${g.text}" — ${r.reason}`, r.outcome === "pass" ? "pass" : r.outcome === "fail" ? "fail" : "warn");
         if (r.outcome === "fail") {
@@ -1412,7 +1418,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
           .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, backForward: 0, localePages: 0, problems: [] as EnvProblem[] }));
         writeSteady(path.join(inp.outDir, "environments.json"), JSON.stringify(env, null, 2));
         step(`Other environments · ${env.note}`, env.problems.length ? "warn" : env.ran ? "pass" : "info");
-        for (const p of env.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "read-only: navigation history and a second-language render were compared with the default", origin: { playbook: "environment", check: p.kind, element: p.page } }, false);
+        for (const p of env.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "tried again in fresh tabs: it happened every time", origin: { playbook: "environment", check: p.kind, element: p.page } }, false);
       }
       // E-mail flows (gap 4, email-checks.ts): the site must send mail to the owner's test inbox. Needs the form authorization
       // (sign-up and reset are submitted) and the inbox in the plan. Only the test address is used; nothing reaches a person.
@@ -1479,14 +1485,6 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(interactions.length ? `INP · ${pagesInp.length} page(s) measured from the run's clicks; slowest ${pagesInp[0] ? `${pagesInp[0].inpMs} ms on ${pagesInp[0].path}` : "-"}${poor.length ? `; ${poor.length} poor` : ""}` : "INP · not measured: the run made no clicks", poor.length ? "warn" : "info");
       for (const p of poor) await defect({ kind: "check_failed", title: `Slow response to a click: ${p.path}`, url: new URL(p.path, inp.target).toString(), origin: { playbook: "latency", check: "interaction", element: p.path },
         detail: `Interaction to Next Paint ${p.inpMs} ms on ${p.path} (poor above ${latencyRules().inpMs.poor} ms; good up to ${latencyRules().inpMs.good} ms), from ${p.interactions} interaction(s). Slowest: "${p.slowest.target || "a control"}" took ${p.slowest.ms} ms until the next paint.\nExpected: the page responds within ${latencyRules().inpMs.good} ms\nGot: ${p.inpMs} ms` }, false);
-      });
-      await runModule("load", async () => {
-      // Load: only with the owner's approval record and a profile; otherwise BLOCKED with the reason, nothing sent.
-      const prof = inp.plan.loadProfile;
-      if (prof) extendRun(Date.now() + prof.durationSeconds * 1000 + 60_000);
-      const lr = prof ? await runLoad(inp.target, prof, inp.plan.loadApproval).catch((e: Error) => ({ ran: false, note: e.message } as const)) : { ran: false, note: "Load test blocked: no load profile in the plan (users, duration, pages)" };
-      writeSteady(path.join(inp.outDir, "load.json"), JSON.stringify(lr, null, 2));
-      step(`Load · ${lr.note}`, lr.ran ? "info" : "warn");
       });
       await runModule("api", async () => {
         if (inp.plan.apiSpec) step("API & backend · your API description is tested as an additional input, after the other modules", "info");
@@ -1610,9 +1608,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         const gridCap = inp.plan.fullRetest ? Math.min(all.length, 30) : scanProfile(inp.plan.scanProfile).gridPages;
         const rot = pickPages(all, changedPages, loadLedger(ledgerPath), "grid", gridCap || 4);
         rotations.push(rot); step(`Cross-browser · ${rotationNote(rot, "the grid")}`, "info");
-        const found = await inp.crossBrowser.run({ pages: rot.pick.map((x) => new URL(x, inp.target).toString()), network: net.map((n) => ({ url: n.url, status: n.status, failure: n.failure })), step: (t, st) => step(t, st ?? "info"), deadline: Math.max(inp.deadline, Date.now() + inp.crossBrowser.reserveMs) });
+        const found = await inp.crossBrowser.run({ pages: rot.pick.map((x) => new URL(x, inp.target).toString()), network: net.map((n) => ({ method: n.method, url: n.url, status: n.status, failure: n.failure })), step: (t, st) => step(t, st ?? "info"), deadline: Math.max(inp.deadline, Date.now() + inp.crossBrowser.reserveMs) });
         for (const d of found) if (!defects.some((x) => x.title === d.title)) { defects.push(d); inp.emit({ type: "defect", defect: d }); }
-        saveLedger(ledgerPath, markChecked(loadLedger(ledgerPath), rot.pick, "grid"));
+        // Only the pages every browser finished: the others come first in the next run.
+        const finished = (() => { try { return (JSON.parse(fs.readFileSync(path.join(inp.outDir, "grid.json"), "utf8")) as { pagesChecked?: string[] }).pagesChecked ?? []; } catch { return []; } })();
+        saveLedger(ledgerPath, markChecked(loadLedger(ledgerPath), rot.pick.filter((x) => finished.includes(x)), "grid"));
       });
       await runModule("data", async () => {
       // Database integrity (read-only) and infrastructure telemetry: only with the owner's connections; else REQUIRES ACCESS.
@@ -1622,6 +1622,15 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       });
       if (inp.plan.apiSpec) await runModule("extra", async () => {
         await Promise.race([runContract(), new Promise((r) => setTimeout(r, 90_000))]).catch((e: Error) => step(`API contract · could not be checked: ${e.message.split("\n")[0]}`, "info"));
+      });
+      // Load comes last: it can slow the site down or make its firewall refuse this computer, and every check above needs answers.
+      await runModule("load", async () => {
+      // Load: only with the owner's approval record and a profile; otherwise BLOCKED with the reason, nothing sent.
+      const prof = inp.plan.loadProfile;
+      if (prof) extendRun(Date.now() + prof.durationSeconds * 1000 + 60_000);
+      const lr = prof ? await runLoad(inp.target, prof, inp.plan.loadApproval).catch((e: Error) => ({ ran: false, note: e.message } as const)) : { ran: false, note: "Load test blocked: no load profile in the plan (users, duration, pages)" };
+      writeSteady(path.join(inp.outDir, "load.json"), JSON.stringify(lr, null, 2));
+      step(`Load · ${lr.note}`, lr.ran ? "info" : "warn");
       });
     }
     if (rotations.length) writeSteady(path.join(inp.outDir, "rotation.json"), JSON.stringify({ pages: sitePages.size, changed: changedPages.size, rotations }, null, 2));
