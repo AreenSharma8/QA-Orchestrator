@@ -191,6 +191,29 @@ test("push errors are recorded on the draft (bad project), and another workspace
   assert.equal((await fetch(`${base}/api/sessions/${sid}/report.pdf`, { headers: { cookie: member.jar } })).status, 404);
 });
 
+test("push: the connection is lost after Jira created the ticket: the next push finds it instead of making a second one", { skip }, async () => {
+  const d1 = ((await owner.req("GET", `/sessions/${sid}/drafts`)).json as any[]).find((x) => x.defect_id === "D1"), { db } = await import("@qa/data/db.ts");
+  await db().query("UPDATE app_drafts SET status='draft', jira_key=NULL, jira_url=NULL, error=NULL WHERE id=$1", [d1.id]);
+  jira.issues.length = 0; // the ticket of the earlier test is gone, so the draft is new to Jira
+  let drop = true; // forwards to the mock, and hangs up instead of passing on the answer to the first "create issue"
+  const lossy = http.createServer((q, s) => {
+    const chunks: Buffer[] = []; q.on("data", (x) => chunks.push(x)); q.on("end", async () => {
+      const r = await fetch(`${jira.url}${q.url}`, { method: q.method, headers: { authorization: q.headers.authorization ?? "", "content-type": q.headers["content-type"] ?? "application/json", "x-atlassian-token": "no-check" }, body: q.method === "GET" ? undefined : Buffer.concat(chunks) });
+      const body = Buffer.from(await r.arrayBuffer());
+      if (drop && q.method === "POST" && q.url === "/rest/api/3/issue") { drop = false; q.socket.destroy(); return; }
+      s.writeHead(r.status, { "content-type": "application/json" }); s.end(body);
+    });
+  }).listen(0, "127.0.0.1"); await new Promise((r) => lossy.once("listening", r));
+  try {
+    assert.equal((await owner.req("PUT", "/settings/jira", { baseUrl: `http://127.0.0.1:${(lossy.address() as { port: number }).port}` })).status, 200);
+    const before = jira.issues.length, lost = await owner.req("POST", `/drafts/${d1.id}/push`);
+    assert.equal(lost.status, 502, JSON.stringify(lost.json)); assert.equal(jira.issues.length, before + 1, "Jira did create it");
+    const ok = await owner.req("POST", `/drafts/${d1.id}/push`);
+    assert.equal(ok.status, 200, JSON.stringify(ok.json)); assert.equal(ok.json.jira_key, jira.issues.at(-1)!.key);
+    assert.equal(jira.issues.length, before + 1, "no second ticket"); assert.ok(jira.issues.at(-1)!.attachments.length > 0, "its files are added now");
+  } finally { lossy.close(); await owner.req("PUT", "/settings/jira", { baseUrl: jira.url }); }
+});
+
 test("ADF conversion: headings, ordered and bullet lists, paragraphs", () => {
   const doc = toAdf("## Steps\n1. Open /\n2. Click\n## Notes\n- a\n- b\nplain\n```\n{\"a\": 1}\n```\n### Sub");
   assert.deepEqual(doc.content.map((n: any) => n.type), ["heading", "orderedList", "heading", "bulletList", "paragraph", "codeBlock", "heading"]);

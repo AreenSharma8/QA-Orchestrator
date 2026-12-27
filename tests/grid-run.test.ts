@@ -86,3 +86,34 @@ test("grid, Docker tier: each cell in its own hardened container, run at the sam
     assert.deepEqual(left, [], "every cell's container is removed");
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
+
+test("grid page choice: the start page, core journey pages, then one page per template", async () => {
+  const { pickGridRoutes } = await import("@qa/runner/grid-run.ts");
+  const visited = ["/", "/product/12", "/product/40", "/product/77", "/about", "/cart", "/blog/2024/hello", "/blog/2025/again"];
+  assert.deepEqual(pickGridRoutes(visited, 4), ["/", "/cart", "/product/12", "/about"]);
+  assert.deepEqual(pickGridRoutes(visited, 20).length, 8, "with room, every page");
+});
+
+test("two websites, three browsers: a clean one full of traps gives no issue; a broken one gives every real one", { timeout: 600_000, skip: noEngines }, async () => {
+  const { runGrid } = await import("@qa/runner/grid-run.ts"), dirs: string[] = [];
+  const at = (x: number, y: number) => `position:absolute;left:${x}px;top:${y}px;width:120px;height:40px`, today = new Date().toISOString().slice(0, 10);
+  // Traps: a request for "until today" (refused for a day in the past), a hidden menu over the logo, a scrolled-out panel, wrapped links, a floating button, text for screen readers.
+  const clean = `<h1>Clinic</h1><div style="position:relative;height:300px"><a href="/" style="${at(0, 0)}">Logo</a><div style="opacity:0"><button style="${at(10, 5)}">Search</button></div><button style="${at(0, 120)}">Book</button>
+    <div style="position:absolute;left:0;top:60px;width:300px;height:40px;overflow:auto"><div style="height:500px;position:relative"><a href="/x" style="${at(0, -60)}">Up</a></div></div></div>
+    <p style="width:220px;font:16px/20px monospace">See <a href="/a">our long opening hours</a> and <a href="/b">the long price list page</a>.</p><span style="position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap">Copy the address</span>
+    <p style="width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">A description that is shortened on purpose</p><p style="width:120px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">Another description that is shortened after two lines on purpose</p>
+    <button style="position:fixed;left:20px;top:190px;width:120px;height:40px">Chat</button><script>fetch("/stats?until=" + new Date().toISOString().slice(0, 10));</script>`;
+  const broken = `<h1>Shop</h1><div style="position:relative;height:100px"><button style="${at(0, 0)}">Buy now</button><button style="${at(30, 10)}">Cancel</button></div><div style="width:2200px;height:10px;background:#ccc"></div><img src="/gone.png" width="40" height="40" alt="x"><p style="width:80px;height:18px;overflow:hidden;white-space:nowrap">Total price 1,299.00</p><script>fetch("/api/cart");</script>`;
+  const site = http.createServer((q, s) => { const u = new URL(q.url ?? "/", "http://x"), html = (b: string) => { s.writeHead(200, { "content-type": "text/html" }); s.end(`<!doctype html><html lang="en"><body style="margin:0;font:16px Arial">${b}</body></html>`); };
+    if (u.pathname === "/clean") return html(clean); if (u.pathname === "/broken") return html(broken);
+    s.writeHead(u.pathname === "/stats" ? (u.searchParams.get("until")! >= today ? 200 : 400) : u.pathname === "/api/cart" ? 500 : 404); s.end("{}"); });
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r)); const o = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
+  const look = async (page: string, mainNetwork: { url: string; status: number }[]) => { const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-two-")); dirs.push(outDir);
+    const r = await runGrid({ target: o, pages: [o + page], outDir, browsers: ["chromium", "firefox", "webkit"], viewports: ["desktop"], isolation: "local", concurrency: 2, mainNetwork, scope: { allowedHosts: ["127.0.0.1"], allowPrivate: true, authorizedBy: "test" }, deadline: Date.now() + 280_000, emit: () => {} });
+    assert.ok(r.cells.every((c) => c.status === "done"), JSON.stringify(r.cells.map((c) => c.error))); return r.defects.map((d) => d.title); };
+  try {
+    assert.deepEqual(await look("/clean", [{ url: `${o}/stats?until=${today}`, status: 200 }]), []);
+    const t = await look("/broken", [{ url: `${o}/api/cart`, status: 200 }]); // a server error is kept even if it worked in the main run
+    for (const b of ["chromium", "firefox", "webkit"]) for (const re of [/controls overlap/, /wider than the screen/, /did not load/, /failed request/, /cut off/]) assert.ok(t.some((x) => x.startsWith(`[${b} `) && re.test(x)), `${b} ${re}: ${t.join(" | ")}`);
+  } finally { site.close(); for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); }
+});

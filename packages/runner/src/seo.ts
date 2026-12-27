@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { APIRequestContext } from "playwright";
 import { PRIVATE_PATH, SEO_RULES } from "@qa/core/seo-rules.ts";
 import type { Severity } from "@qa/core/triage.ts";
@@ -14,9 +15,12 @@ export interface SeoPage {
   /** What only the rendered page had (the server HTML did not). */
   renderedOnly?: ("title" | "description" | "canonical" | "viewport")[];
   blockedBy?: string; error?: string;
+  /** Open Graph title and image; a hash of the page's visible text (for duplicate content); the redirect hops to reach it. */
+  ogTitle?: boolean; ogImage?: boolean; contentHash?: string; redirects?: string[]; redirectLoop?: boolean;
 }
 export interface RobotsRules { groups: { agents: string[]; rules: { allow: boolean; path: string }[] }[]; sitemaps: string[]; invalid: string[] }
 export interface SeoResult {
+  /** Addresses that gave no answer: not judged. */ unanswered?: string[];
   origin: string; robots: { status: number; disallowAll: boolean; sitemaps: string[]; invalid: string[] };
   sitemap: { url: string; status: number; urls: number; valid: boolean; broken: { url: string; status: number }[]; checked: number };
   pages: SeoPage[]; checks: string[]; rendered: number; ms: number;
@@ -55,6 +59,9 @@ export function parseHead(html: string): Omit<SeoPage, "path" | "status" | "noin
     badLinks: anchors.filter((a) => { const h = attr(a, "href"); return h === undefined ? /\sonclick\s*=/i.test(a) && !/\s(name|id)\s*=/i.test(a) : /^\s*javascript:(?!\s*void\(0\)\s*;?\s*$)/i.test(h); }).map((a) => a.slice(0, 120)),
     // Little text in the server HTML and scripts present: the page is built by JavaScript.
     clientRendered: text.length < 200 && /<script\b/i.test(body),
+    ogTitle: metas.some((m) => /^og:title$/i.test(attr(m, "property") ?? "")), ogImage: metas.some((m) => /^og:image$/i.test(attr(m, "property") ?? "")),
+    // Only pages with real text are compared (a near-empty shell is not "duplicate content").
+    contentHash: text.length >= 200 ? createHash("sha1").update(text.toLowerCase()).digest("hex").slice(0, 16) : undefined,
   };
 }
 
@@ -94,9 +101,17 @@ export function robotsAllows(rules: RobotsRules, path: string, agent = "googlebo
 }
 
 // ---------------- the audit ----------------
-export async function seoAudit(req: APIRequestContext, origin: string, paths: string[], o: { max?: number; deadline?: number; render?: (url: string) => Promise<string | undefined>; sitemapSample?: number } = {}): Promise<SeoResult> {
+export async function seoAudit(req: APIRequestContext, origin: string, paths: string[], o: { max?: number; deadline?: number; render?: (url: string) => Promise<string | undefined>; sitemapSample?: number; pauseMs?: number } = {}): Promise<SeoResult> {
   const t0 = Date.now(), base = new URL(origin).origin, deadline = o.deadline ?? Date.now() + 120_000;
+  const unanswered: string[] = [];
+  /** No answer is asked again (twice, with a pause), and never judged. */
   const get = async (u: string) => {
+    let r = await ask(u);
+    for (let i = 1; i <= 2 && !r.status && Date.now() < deadline; i++) { await new Promise((x) => setTimeout(x, (o.pauseMs ?? 2000) * i)); r = await ask(u); }
+    if (!r.status) unanswered.push(new URL(u).pathname);
+    return r;
+  };
+  const ask = async (u: string): Promise<{ status: number; headers: Record<string, string>; text: string; error?: string }> => {
     try { const r = await req.get(u, { timeout: 15_000, maxRedirects: 5, failOnStatusCode: false }); const h = r.headers(); return { status: r.status(), headers: h, text: /text|xml|html|json/.test(h["content-type"] ?? "") ? await r.text() : "" }; }
     catch (e) { return { status: 0, headers: {} as Record<string, string>, text: "", error: (e as Error).message.split("\n")[0] }; }
   };
@@ -113,15 +128,27 @@ export async function seoAudit(req: APIRequestContext, origin: string, paths: st
   const locs = smValid ? [...sm.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => decode(m[1])) : [];
   // A fixed sample (the first N listed, on this site): the same sitemap gives the same result.
   const sample = locs.filter((u) => { try { return new URL(u).origin === base; } catch { return false; } }).slice(0, o.sitemapSample ?? 15);
-  const broken: { url: string; status: number }[] = [];
-  for (const u of sample) { if (Date.now() > deadline) break; const r = await get(u); if (!r.status || r.status >= 400) broken.push({ url: new URL(u).pathname, status: r.status }); }
+  const broken: { url: string; status: number }[] = []; let sampled = 0;
+  const readSample = async () => { for (const u of sample) { if (Date.now() > deadline) break; const r = await get(u); if (!r.status) continue; sampled++; if (r.status >= 400) broken.push({ url: new URL(u).pathname, status: r.status }); } };
 
   const pages: SeoPage[] = []; let rendered = 0;
   for (const p of [...new Set(paths)].slice(0, o.max ?? 40)) {
     if (Date.now() > deadline) break;
-    const url = new URL(p, base).toString(), r = await get(url);
+    const url = new URL(p, base).toString();
+    // The redirect hops to reach the page (followed by hand, at most 10, as Google does).
+    const redirects: string[] = []; let redirectLoop = false;
+    { let at = url; const seen = new Set([url]);
+      for (let i = 0; i < 10; i++) {
+        const h = await req.fetch(at, { method: "GET", maxRedirects: 0, timeout: 15_000, failOnStatusCode: false }).catch(() => undefined);
+        const loc = h && h.status() >= 300 && h.status() < 400 ? h.headers()["location"] : undefined;
+        await h?.dispose().catch(() => {});
+        if (!loc) break;
+        at = new URL(loc, at).toString(); redirects.push(new URL(at).pathname + new URL(at).search);
+        if (seen.has(at)) { redirectLoop = true; break; } seen.add(at);
+      } }
+    const r = await get(url);
     if (!r.status || r.status >= 400 || !/<html|<head|<title/i.test(r.text)) { pages.push({ path: p, status: r.status, viewport: false, noindex: false, noindexHeader: false, h1: 0, hreflang: [], jsonLd: [], badLinks: [], clientRendered: false, canonical: [], error: r.status ? `HTTP ${r.status}` : (r as { error?: string }).error ?? "no answer" }); continue; }
-    const page: SeoPage = { path: p, status: r.status, noindexHeader: /\b(noindex|none)\b/i.test(r.headers["x-robots-tag"] ?? ""), ...parseHead(r.text) };
+    const page: SeoPage = { path: p, status: r.status, noindexHeader: /\b(noindex|none)\b/i.test(r.headers["x-robots-tag"] ?? ""), ...parseHead(r.text), ...(redirects.length ? { redirects } : {}), ...(redirectLoop ? { redirectLoop } : {}) };
     const missing = (x: SeoPage) => [!x.title && "title", !x.description && "description", !x.canonical?.length && "canonical", !x.viewport && "viewport"].filter(Boolean) as NonNullable<SeoPage["renderedOnly"]>;
     // Google renders JavaScript: what the server HTML lacks is looked for again in the rendered page.
     if (o.render && missing(page).length && Date.now() < deadline) {
@@ -137,8 +164,10 @@ export async function seoAudit(req: APIRequestContext, origin: string, paths: st
     if (!blocked.allowed) page.blockedBy = blocked.rule;
     pages.push(page);
   }
+  await readSample(); // after the pages: they matter more when time is short
   return { origin: base, robots: { status: rb.status, disallowAll, sitemaps: rules.sitemaps, invalid: rules.invalid },
-    sitemap: { url: smUrl, status: sm.status, urls: locs.length, valid: smValid, broken, checked: sample.length }, pages, checks: Object.keys(SEO_RULES), rendered, ms: Date.now() - t0 };
+    sitemap: { url: smUrl, status: sm.status, urls: locs.length, valid: smValid, broken, checked: sampled }, pages, unanswered: [...new Set(unanswered)],
+    checks: Object.keys(SEO_RULES).filter((k) => !(/^robots_/.test(k) && !rb.status) && !(/^sitemap_(missing|invalid)$/.test(k) && !sm.status) && !(k === "sitemap_broken" && sampled < sample.length)), rendered, ms: Date.now() - t0 };
 }
 
 /** One finding per check and page (the registry joins a check's pages into one defect). Pages that did not load are skipped. */
@@ -148,8 +177,8 @@ export function seoFindings(r: SeoResult): SeoFinding[] {
   if (r.robots.disallowAll) f("robots_disallow_all", "/robots.txt", "robots.txt disallows / for Googlebot and for every crawler (User-agent: *)");
   if (r.robots.invalid.length) f("robots_invalid", "/robots.txt", r.robots.invalid.slice(0, 5).join("; ") + (r.robots.invalid.length > 5 ? `; and ${r.robots.invalid.length - 5} more` : ""));
   const smPath = (() => { try { return new URL(r.sitemap.url).pathname; } catch { return "/sitemap.xml"; } })();
-  if (!r.sitemap.valid && (r.sitemap.status === 404 || r.sitemap.status === 410 || !r.sitemap.status)) f("sitemap_missing", smPath, `GET ${smPath} answered ${r.sitemap.status || "nothing"}`);
-  else if (!r.sitemap.valid) f("sitemap_invalid", smPath, `GET ${smPath} answered ${r.sitemap.status}${r.sitemap.status < 400 ? " without <urlset> or <sitemapindex>" : ""}`);
+  if (!r.sitemap.valid && (r.sitemap.status === 404 || r.sitemap.status === 410)) f("sitemap_missing", smPath, `GET ${smPath} answered ${r.sitemap.status || "nothing"}`);
+  else if (!r.sitemap.valid && r.sitemap.status) f("sitemap_invalid", smPath, `GET ${smPath} answered ${r.sitemap.status}${r.sitemap.status < 400 ? " without <urlset> or <sitemapindex>" : ""}`);
   if (r.sitemap.broken.length) f("sitemap_broken", smPath, `${r.sitemap.broken.length} of the first ${r.sitemap.checked} listed page(s) do not load: ${r.sitemap.broken.slice(0, 6).map((b) => `${b.url} (${b.status || "no answer"})`).join(", ")}`);
   const ok = r.pages.filter((p) => !p.error);
   const byTitle = new Map<string, string[]>(), byDesc = new Map<string, string[]>();
@@ -184,8 +213,14 @@ export function seoFindings(r: SeoResult): SeoFinding[] {
     if (badLd.length) f("structured_data_invalid", p.path, `${badLd.length} JSON-LD block(s) do not parse: ${badLd[0].error}`);
     if (p.badLinks.length) f("links_not_crawlable", p.path, `${p.badLinks.length} anchor(s), e.g. ${p.badLinks[0]}`);
     if (!p.h1) f("h1_missing", p.path, "no <h1>");
+    if (!p.ogTitle || !p.ogImage) f("og_missing", p.path, `no ${[!p.ogTitle && "og:title", !p.ogImage && "og:image"].filter(Boolean).join(" or ")}`);
+    if (p.redirectLoop) f("redirect_loop", p.path, `${p.path} → ${(p.redirects ?? []).join(" → ")} (back to an address already visited)`);
+    else if ((p.redirects?.length ?? 0) > 1) f("redirect_chain", p.path, `${p.redirects!.length} hops: ${p.path} → ${p.redirects!.join(" → ")}`);
   }
   for (const [t, ps] of byTitle) if (ps.length > 1) for (const p of ps) f("title_duplicate", p, `"${t.slice(0, 80)}" is the title of ${ps.length} pages: ${ps.slice(0, 6).join(", ")}${ps.length > 6 ? ", …" : ""}`);
+  const byText = new Map<string, string[]>();
+  for (const p of ok) if (p.contentHash) byText.set(p.contentHash, [...(byText.get(p.contentHash) ?? []), p.path]);
+  for (const ps of byText.values()) if (ps.length > 1) for (const p of ps) f("duplicate_content", p, `the same text as ${ps.filter((x) => x !== p).slice(0, 5).join(", ")}`);
   for (const [t, ps] of byDesc) if (ps.length > 1) for (const p of ps) f("description_duplicate", p, `"${t.slice(0, 80)}" is the description of ${ps.length} pages: ${ps.slice(0, 6).join(", ")}${ps.length > 6 ? ", …" : ""}`);
   return out;
 }

@@ -39,6 +39,22 @@ before(async () => {
         : icon ? { type: "hover", index: icon, value: "", reason: "open the profile menu" } : { type: "give_up", index: 0, value: "", reason: "no profile icon in the list" };
       res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(a) } }] })); return;
     }
+    if (/Plan QA quests/.test(t)) { // the quest planner: one good quest, one from an undiscovered route, one that pays, one over budget
+      const q = { quests: [
+        { goal: "Add a dish to the order and check the subtotal", kind: "task", startPath: "/menu", requiresAuth: false, maxSteps: 40, successCriteria: "the order shows the dish and a subtotal" },
+        { goal: "Check the admin panel", kind: "check", startPath: "/admin", successCriteria: "it opens" },
+        { goal: "Pay for the order with a card", kind: "task", startPath: "/menu", successCriteria: "paid" },
+        { goal: "Check the menu shows prices", kind: "check", startPath: "/menu", maxSteps: 1, successCriteria: "every dish shows a price" } ] };
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(q) } }] })); return;
+    }
+    if (/GOAL \(task[^\n]*Press next until something happens/.test(t)) { // a stubborn model: always the same click
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ type: "click", index: idx("Next"), value: "", reason: "next" }) } }] })); return;
+    }
+    if (/GOAL \(task[^\n]*Open the catalogue for the cache/.test(t)) { // the workflow-cache tests: Catalogue (or Shop all), then done
+      const a = /Current page: https:\/\/shop\.test\/(catalogue|shop)\b/.test(t) ? { type: "done", index: 0, value: "", reason: "the catalogue is open" }
+        : idx("Catalogue") ? { type: "click", index: idx("Catalogue"), value: "", reason: "open the catalogue" } : { type: "click", index: idx("Shop all"), value: "", reason: "open the shop" };
+      res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(a) } }] })); return;
+    }
     const hinted = /Hints from the tester[^\n]*\n- [^\n]*Catalogue/i.test(t);
     const a = /Catalogue page/.test(t) ? { type: "done", index: 0, value: "", reason: "the catalogue is open" }
       : hinted ? { type: "click", index: idx("Catalogue"), value: "", reason: "the tester said to use Catalogue" }
@@ -286,4 +302,96 @@ test("the agent never logs out (it would end the test account's session)", async
   await mods.agent.runGoal(c, { id: "g-lo", kind: "task", origin: "user", text: "Log me out" });
   assert.ok(steps.some((x) => /rejected \(logging out would end the test account's session/.test(x)), steps.join("\n"));
   assert.equal(await page.title(), "Home");
+});
+
+test("coverage graph: the prompt tags each control by what the session already tested, and the agent's clicks are recorded", async () => {
+  const { SiteCoverageGraph, controlKey } = await import("@qa/core/coverage-graph.ts");
+  await home();
+  const cov = new SiteCoverageGraph();
+  cov.markTested(controlKey({ href: "https://shop.test/about", name: "About" }, "https://shop.test/").key, { by: "explorer" });
+  const { c } = ctx({ coverage: cov, hints: async () => ["use Catalogue"] });
+  const n = prompts.length;
+  const r = await mods.agent.runGoal(c, goal);
+  assert.equal(r.outcome, "done");
+  const p = prompts.slice(n).find((x) => x.includes("Interactive elements"))!;
+  assert.match(p, /\[\d+\] a "About"[^\n]*\(ALREADY TESTED by the explorer: use only if the goal needs it\)/);
+  assert.match(p, /\[\d+\] a "Catalogue"[^\n]*\(UNTESTED: priority\)/);
+  assert.equal(cov.statusOf(controlKey({ href: "https://shop.test/catalogue", name: "Catalogue" }, "https://shop.test/").key), "VISITED");
+  assert.equal(cov.testedBy(controlKey({ href: "https://shop.test/catalogue", name: "Catalogue" }, "https://shop.test/").key), "agent");
+});
+
+
+test("workflow cache: learned once by the AI, replayed with no model call, found again after a rename, healed by the AI when the site changed", async () => {
+  const { memoryWorkflowCache } = await import("@qa/core/workflows.ts");
+  const cache = memoryWorkflowCache();
+  let body: (p: string) => string = (p: string) => p.endsWith("/catalogue") ? `<title>Catalogue page</title><h1>Catalogue page</h1><a href="/">Home</a>` : `<title>Home</title><h1>Welcome</h1><a href="/catalogue">Catalogue</a> <a href="/about">About</a>`;
+  await page.unroute("https://shop.test/**").catch(() => {});
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: body(r.request().url()) }));
+  const g = { id: "w1", kind: "task" as const, text: "Open the catalogue for the cache", origin: "user" as const };
+  const run = async () => { await page.goto("https://shop.test/"); const { c } = ctx({ workflows: cache }); const n = prompts.length; const r = await mods.agent.runGoalWithWorkflows(c, g); return { r, calls: prompts.length - n, w: c.report.workflows! }; };
+  const first = await run();
+  assert.equal(first.r.outcome, "done", JSON.stringify(first.r)); assert.ok(first.calls >= 1, `the AI did it: ${first.calls} call(s), ${JSON.stringify(first.r.steps)}`); assert.equal(first.w.saved, 1, `saved: ${JSON.stringify(first.w)} result: ${JSON.stringify(first.r).slice(0, 600)}`);
+  const e = [...cache.entries.values()][0];
+  assert.deepEqual(e.steps.map((s) => `${s.action} ${s.locator.role} ${s.locator.name} ${s.locator.href}`), ["click link Catalogue /catalogue"]);
+  assert.equal(e.endRoute, "/catalogue"); assert.equal(e.quest, "task");
+  const second = await run();
+  assert.equal(second.r.fromWorkflow, true); assert.equal(second.calls, 0, "no model call"); assert.equal(second.w.replayed, 1);
+  assert.match(page.url(), /\/catalogue$/);
+  // Renamed, same destination: the semantic locator falls back to the link's destination.
+  body = (p: string) => p.endsWith("/catalogue") ? `<title>Catalogue page</title><h1>Catalogue page</h1>` : `<title>Home</title><h1>Welcome</h1><a href="/catalogue">Browse everything</a>`;
+  const renamed = await run();
+  assert.equal(renamed.r.fromWorkflow, true); assert.equal(renamed.calls, 0);
+  // The site changed for real: the replay fails, the AI heals it, and the new path replaces the old one.
+  body = (p: string) => p.endsWith("/shop") ? `<title>Catalogue page</title><h1>Catalogue page</h1>` : `<title>Home</title><h1>Welcome</h1><a href="/shop">Shop all</a>`;
+  const healed = await run();
+  assert.equal(healed.r.outcome, "done"); assert.ok(healed.calls >= 1); assert.equal(healed.w.healed, 1);
+  const e2 = [...cache.entries.values()][0];
+  assert.equal(e2.steps[0].locator.name, "Shop all"); assert.equal(e2.endRoute, "/shop"); assert.equal(e2.heals, 1);
+  assert.equal((await run()).calls, 0, "and the healed path replays without the AI again");
+});
+
+test("workflow cache: a live payment key stops a payment replay; secrets are stored as templates only", async () => {
+  const { storableValue } = await import("@qa/core/workflows.ts");
+  assert.equal(storableValue("{{password}}", "password"), "{{password}}");
+  assert.equal(storableValue("hunter2", "password"), undefined, "a typed password is never stored");
+  assert.equal(storableValue("blue shirt", "text"), "blue shirt");
+  await page.unroute("https://shop.test/**").catch(() => {});
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: `<title>Checkout</title><script>var key="rzp_live_AbCdEf123456"</script><button>Pay now</button>` }));
+  await page.goto("https://shop.test/checkout");
+  const { c } = ctx({});
+  const r = await mods.agent.replayWorkflow(c, { signature: "x", quest: "checkout", goal: "pay", startRoute: "/checkout", endRoute: "/done", steps: [{ action: "click", locator: { role: "button", name: "Pay now", tag: "button" } }], savedAt: "", lastVerifiedAt: "", replays: 0, heals: 0 });
+  assert.equal(r.ok, false); assert.match((r as { why: string }).why, /LIVE payment key/);
+});
+
+
+test("quest planner: structured quests from discovered routes; undiscovered routes, payments and silly budgets are fixed or dropped", async () => {
+  await home();
+  const { c } = ctx({});
+  const qs = await mods.agent.planQuests(c, ["https://shop.test/", "https://shop.test/menu"], ["login"]);
+  assert.deepEqual(qs.map((q) => `${q.id} ${q.kind} ${q.startPath} ${q.maxSteps}`), ["Q1 task /menu 12", "Q2 check /menu 3"]);
+  assert.equal(qs[0].successCriteria, "the order shows the dish and a subtotal");
+  assert.ok(c.report.dropped.some((d) => /start route \/admin was not discovered/.test(d)));
+  assert.ok(c.report.dropped.some((d) => /not allowed/.test(d)));
+});
+
+test("loop-breaker: after two steps that change nothing the model is told, and the same click is refused", async () => {
+  await page.unroute("https://shop.test/**").catch(() => {});
+  await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: `<title>Wizard</title><h1>Step 1</h1><button>Next</button><button>Skip</button>` }));
+  await page.goto("https://shop.test/wizard");
+  const { c } = ctx({});
+  const n = prompts.length;
+  const r = await mods.agent.runGoal(c, { id: "lb", kind: "task", text: "Press next until something happens", origin: "quest", maxSteps: 6 });
+  const mine = prompts.slice(n).filter((p) => p.includes("Press next"));
+  assert.ok(mine.some((p) => /STATE_UNCHANGED: your last two actions did not change the page/.test(p)), "the model is warned");
+  assert.ok(r.steps.some((s) => !s.ok && /STATE_UNCHANGED/.test(s.note ?? "")), JSON.stringify(r.steps));
+  assert.ok(mine.length <= 6, "the quest's own budget");
+  assert.notEqual(r.outcome, "done");
+});
+
+test("Set-of-Mark: the screenshot carries the element numbers, and the overlay is removed afterwards", async () => {
+  await home();
+  await mods.agent.observe(page);
+  const shot = await mods.agent.markedShot(page);
+  assert.ok(shot && shot.length > 1000);
+  assert.equal(await page.locator("#__qa_marks").count(), 0, "nothing left on the page");
 });

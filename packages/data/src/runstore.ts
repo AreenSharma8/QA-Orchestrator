@@ -52,7 +52,7 @@ type Patch = Partial<Pick<RunRow, "outcome" | "error" | "error_kind">> & { attem
  * Moves a run to `to` if the lifecycle allows it (InvalidTransition otherwise), writes the event, and keeps the session's
  * state in step. Returns the run after the change and the event's sequence number.
  */
-export async function transition(runId: string, to: RunState, patch: Patch = {}, data: Record<string, unknown> = {}): Promise<{ run: RunRow; seq: number; from: RunState }> {
+export async function transition(runId: string, to: RunState, patch: Patch = {}, data: Record<string, unknown> = {}, summary?: unknown): Promise<{ run: RunRow; seq: number; from: RunState }> {
   return tx(async (c) => {
     const cur = (await c.query("SELECT * FROM app_runs WHERE id=$1 FOR UPDATE", [runId])).rows[0] as RunRow | undefined;
     if (!cur) throw Object.assign(new Error("run not found"), { status: 404 });
@@ -68,9 +68,10 @@ export async function transition(runId: string, to: RunState, patch: Patch = {},
         patch.attempt ?? null, patch.recoveries ?? null, !!patch.started, !!patch.finished])).rows[0] as RunRow;
     const seq = await event(c, runId, "transition", cur.state, to, { ...data, ...(patch.error ? { error: patch.error, errorKind: patch.error_kind } : {}), ...(patch.attempt ? { attempt: patch.attempt } : {}) });
     // The session mirrors its latest run (an older run finishing late must not overwrite a newer one's state).
-    await c.query(`UPDATE app_test_sessions SET state=$2, updated_at=now() WHERE id=$1
+    // The results go in with the final state, so nobody sees (and no crash leaves) a finished run without them.
+    await c.query(`UPDATE app_test_sessions SET state=$2, run=COALESCE($4::jsonb, run), updated_at=now() WHERE id=$1
       AND NOT EXISTS (SELECT 1 FROM app_runs r, app_runs me WHERE me.id=$3 AND r.session_id=$1 AND r.id<>me.id AND r.created_at > me.created_at)`,
-      [run.session_id, sessionStateFor(to, run.outcome), run.id]); // compared in SQL: JS dates drop the microseconds
+      [run.session_id, sessionStateFor(to, run.outcome), run.id, summary === undefined ? null : JSON.stringify(summary)]); // compared in SQL: JS dates drop the microseconds
     return { run, seq, from: cur.state };
   });
 }

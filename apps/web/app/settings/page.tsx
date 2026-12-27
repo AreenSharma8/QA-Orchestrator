@@ -4,14 +4,14 @@ import Link from "next/link";
 import { api, type GridSettings, type Member, type Me, type Role, type VaultItem } from "@/lib/api";
 import { BrowserIcon } from "@/components/browser-icons";
 import { browserLabel } from "@/components/grid-view";
-import { PasswordGate, TopBar, useMe } from "@/components/shell";
+import { PasswordGate, useMe, AppShell } from "@/components/shell";
 import { Boundary, EmptyState, Load, useResource } from "@/components/states";
 
 /**
  * Settings: every section loads on its own and always shows one clear state: a skeleton while loading, its content,
  * an empty state with the next step, or the error in place with a retry. A failing section never hides the others.
  */
-const SECTIONS: [string, string][] = [["vault", "Test data"], ["members", "Members"], ["sites", "Allowed sites"], ["browser", "Browser"], ["monitoring", "Monitoring"], ["jira", "Jira"], ["account", "Account"], ["workspaces", "Workspaces"]];
+const SECTIONS: [string, string][] = [["vault", "Test data"], ["members", "Members"], ["sites", "Allowed sites"], ["browser", "Browser"], ["database", "Database"], ["monitoring", "Monitoring"], ["jira", "Jira"], ["account", "Account"], ["workspaces", "Workspaces"]];
 
 function Section({ id, title, desc, children }: { id: string; title: string; desc: string; children: React.ReactNode }) {
   return (
@@ -24,7 +24,7 @@ function Section({ id, title, desc, children }: { id: string; title: string; des
 }
 const Err = ({ m }: { m: string }) => (m ? <p role="alert" className="mt-3 rounded-[10px] border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{m}</p> : null);
 const Ok = ({ m }: { m: string }) => (m ? <p role="status" className="mt-3 text-sm text-emerald-700">{m}</p> : null);
-const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-subtle";
+const th = "px-3 py-2 text-left text-[12px] font-medium text-subtle";
 
 function Vault() {
   const r = useResource<VaultItem[]>("/vault");
@@ -37,7 +37,7 @@ function Vault() {
         {(items) => (
           <div className="overflow-x-auto rounded-xl border border-line">
             <table className="w-full min-w-[520px] text-sm"><thead className="bg-sunken"><tr><th className={th}>Name</th><th className={th}>Kind</th><th className={th}>Hint</th><th /></tr></thead>
-              <tbody>{items.map((v) => <tr key={v.id} className="border-t border-line"><td className="px-3 py-2 font-mono text-xs text-fg">{v.name} <span className="text-subtle">→ {`{{${v.name}}}`}</span></td><td className="px-3 text-muted">{v.kind}</td><td className="px-3 font-mono text-xs text-muted">{v.hint}</td><td className="px-3 text-right"><button className="text-xs font-semibold text-red-700 hover:underline" onClick={() => del(v.id)}>Delete</button></td></tr>)}</tbody>
+              <tbody>{items.filter((v) => v.name !== "data.connection").map((v) => <tr key={v.id} className="border-t border-line"><td className="px-3 py-2 font-mono text-xs text-fg">{v.name} <span className="text-subtle">→ {`{{${v.name}}}`}</span></td><td className="px-3 text-muted">{v.kind}</td><td className="px-3 font-mono text-xs text-muted">{v.hint}</td><td className="px-3 text-right"><button className="text-xs font-semibold text-red-700 hover:underline" onClick={() => del(v.id)}>Delete</button></td></tr>)}</tbody>
             </table>
           </div>
         )}
@@ -172,7 +172,7 @@ function CrossBrowserGrid({ canEdit }: { canEdit: boolean }) {
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={g.enabled} disabled={!canEdit} onChange={(e) => save({ enabled: e.target.checked })} /><span className="font-semibold text-fg">Run the grid after every run</span></label>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Browsers">
               {g.options.browsers.map((b) => (
-                <label key={b} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${g.browsers.includes(b) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                <label key={b} className={`relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${g.browsers.includes(b) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
                   <input type="checkbox" className="sr-only" checked={g.browsers.includes(b)} disabled={!canEdit || !g.enabled} onChange={() => save({ browsers: toggle(g.browsers, b) })} />
                   <BrowserIcon name={browserLabel(b) as never} size={16} />{browserLabel(b)}
                 </label>
@@ -180,7 +180,7 @@ function CrossBrowserGrid({ canEdit }: { canEdit: boolean }) {
             </div>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Screen sizes">
               {(g.options.viewports as GridSettings["viewports"]).map((v) => (
-                <label key={v} className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm capitalize transition ${g.viewports.includes(v) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
+                <label key={v} className={`relative flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm capitalize transition ${g.viewports.includes(v) ? "border-brand bg-gradient-to-b from-white to-brand-soft text-fg" : "border-line text-fg-2 hover:bg-sunken"}`}>
                   <input type="checkbox" className="sr-only" checked={g.viewports.includes(v)} disabled={!canEdit || !g.enabled} onChange={() => save({ viewports: toggle(g.viewports, v) })} />{v}
                 </label>
               ))}
@@ -250,6 +250,41 @@ function Monitoring({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+interface DataView { connected: boolean; hint?: string; env: boolean }
+interface DataCheck { ran: boolean; note: string; database?: string; schemas: string[]; tables: number; findings: number }
+/**
+ * Database & data integrity: a read-only connection to a TEST or REPLICA database (PostgreSQL). Stored encrypted in the
+ * vault, never shown again, never offered to the AI agent; runs read it inside a READ ONLY transaction.
+ */
+function DataConnection({ canEdit }: { canEdit: boolean }) {
+  const r = useResource<DataView>("/settings/data");
+  const [url, setUrl] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [check, setCheck] = useState<DataCheck>();
+  const go = async (fn: () => Promise<unknown>, ok: string) => { setErr(""); setMsg(""); setBusy(true); try { await fn(); setMsg(ok); r.reload(); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); } };
+  return (
+    <Section id="database" title="Database" desc="For Database & data integrity testing: a read-only connection to a test or replica database (PostgreSQL). Tests only read, inside a READ ONLY transaction: tables without a primary key, unvalidated constraints, foreign keys without an index, duplicates, sequences near their limit. Never connect a production primary.">
+      <Load r={r} what="the database connection" rows={1}>
+        {(d) => (<>
+          <div className={`flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5 text-sm ${d.connected || d.env ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-line bg-sunken text-muted"}`}>
+            <span className={`h-2 w-2 rounded-full ${d.connected || d.env ? "bg-emerald-500" : "bg-slate-400"}`} aria-hidden />
+            <span className="flex-1">{d.connected ? <>Connected <span className="font-mono text-xs">({d.hint})</span></> : d.env ? "Connected through the server's QA_DATA_DATABASE_URL" : "No database connected: the module is reported as requires access."}</span>
+            {canEdit && (d.connected || d.env) && <button className="btn-ghost py-1 text-xs" disabled={busy} onClick={() => go(async () => setCheck(await api<DataCheck>("/settings/data/check", { method: "POST" })), "")}>{busy ? "Checking…" : "Check connection"}</button>}
+            {canEdit && d.connected && <button className="btn-danger py-1 text-xs" disabled={busy} onClick={() => confirm("Remove the database connection?") && go(() => api("/settings/data", { method: "DELETE" }), "Connection removed.")}>Remove</button>}
+          </div>
+          {check && <p role="status" className={`mt-3 rounded-lg border px-3 py-2 text-sm ${check.ran ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-300 bg-amber-50 text-amber-900"}`}>{check.ran ? `Works: ${check.database ?? "database"} · ${check.tables} table(s) in ${check.schemas.join(", ") || "no schema"} · ${check.findings} finding(s) a run would report.` : `Could not check: ${check.note}`}</p>}
+          {canEdit && (
+            <form onSubmit={(e) => { e.preventDefault(); void go(async () => { await api("/settings/data", { body: { url } }); setUrl(""); }, "Saved. Runs with Database & data integrity selected now use it."); }} className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <input className="input font-mono" type="password" autoComplete="off" aria-label="Connection URL" placeholder={d.connected ? "Replace with a new connection URL" : "postgres://readonly_user:password@host:5432/database"} value={url} onChange={(e) => setUrl(e.target.value)} required />
+              <button className="btn-primary shrink-0" disabled={busy}>Save connection</button>
+            </form>
+          )}
+          <p className="mt-2 text-xs text-subtle">Use a database user with read-only rights. The connection is encrypted (AES-256-GCM) and only a masked hint of it is shown again.</p>
+        </>)}
+      </Load>
+      <Ok m={msg} /><Err m={err} />
+    </Section>
+  );
+}
+
 interface JiraView { configured: boolean; baseUrl?: string; email?: string; projectKey?: string; issueType?: string; labels?: string[]; hasToken?: boolean; environmentName?: string }
 function JiraForm({ v, canEdit, reload }: { v: JiraView; canEdit: boolean; reload: () => void }) {
   const [f, setF] = useState({ baseUrl: v.baseUrl ?? "", email: v.email ?? "", token: "", projectKey: v.projectKey ?? "", issueType: v.issueType ?? "Bug", labels: (v.labels ?? ["qa-orchestrator"]).join(", "), environmentName: v.environmentName ?? "" });
@@ -289,7 +324,7 @@ function Account({ me }: { me: Me }) {
   async function save(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/auth/password", { body: f }); setF({ current: "", next: "" }); setMsg("Password changed. Other sessions were signed out."); } catch (x) { setErr((x as Error).message); } }
   return (
     <Section id="account" title="Your account" desc={me.user.sso ? "Linked to single sign-on. You can also keep a password for direct sign-in." : "Change your password. This signs out your other sessions."}>
-      <div className="mb-4 flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-night font-mono font-bold text-lime">{me.user.name.slice(0, 1).toUpperCase()}</span><div><div className="font-bold text-fg">{me.user.name}</div><div className="text-sm text-muted">{me.user.email} · {me.user.role}</div></div></div>
+      <div className="mb-4 flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-accent-soft font-semibold text-accent-ink">{me.user.name.slice(0, 1).toUpperCase()}</span><div><div className="font-bold text-fg">{me.user.name}</div><div className="text-sm text-muted">{me.user.email} · {me.user.role}</div></div></div>
       <form onSubmit={save} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
         <input className="input" type="password" aria-label="Current password" autoComplete="current-password" placeholder="current password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} />
         <input className="input" type="password" aria-label="New password" autoComplete="new-password" placeholder="new password (10+ chars)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required minLength={10} />
@@ -317,14 +352,13 @@ export default function Settings() {
   const canEdit = me?.user.role !== "member";
   return (
     <PasswordGate me={me} status={status} error={error} onRetry={reload}>
-      <div className="flex h-dvh flex-col">
-        <TopBar me={me} />
-        <main className="min-h-0 flex-1 overflow-y-auto scroll-smooth">
-          <div className="mx-auto max-w-[1180px] px-4 py-8 sm:px-6 sm:py-10">
-            <h1 className="display text-3xl sm:text-4xl">Settings</h1>
-            <p className="mt-2 text-sm text-muted">Test data, people, allowed sites, the browser profile, monitoring and integrations for <b className="font-semibold text-fg">{me?.workspaces.find((w) => w.id === me.workspaceId)?.name ?? "this workspace"}</b>.</p>
+      <AppShell me={me}>
+        <div>
+          <div className="mx-auto max-w-[1120px] px-4 py-6 sm:px-8 sm:py-8">
+            <h1 className="display text-2xl">Settings</h1>
+            <p className="mt-1 text-[13.5px] text-muted">Test data, people, allowed sites, the browser profile, monitoring and integrations for <b className="font-semibold text-fg">{me?.workspaces.find((w) => w.id === me.workspaceId)?.name ?? "this workspace"}</b>.</p>
             <div className="mt-8 grid gap-8 lg:grid-cols-[200px_1fr]">
-              <nav aria-label="Settings sections" className="glass no-scrollbar -mx-4 flex gap-1 overflow-x-auto rounded-none px-4 py-2 lg:sticky lg:top-4 lg:mx-0 lg:flex-col lg:self-start lg:rounded-2xl lg:border lg:border-line lg:p-2">
+              <nav aria-label="Settings sections" className="no-scrollbar -mx-4 flex gap-1 overflow-x-auto border-b border-line bg-surface px-4 py-2 lg:sticky lg:top-4 lg:mx-0 lg:flex-col lg:self-start lg:rounded-xl lg:border lg:border-line lg:p-2">
                 {SECTIONS.map(([id, label]) => <a key={id} href={`#${id}`} className="capsule justify-start">{label}</a>)}
               </nav>
               <div className="min-w-0 space-y-6">
@@ -333,6 +367,7 @@ export default function Settings() {
                   <Members me={me} />
                   <AllowedSites canEdit={canEdit} />
                   <BrowserProfile canEdit={canEdit} />
+                  <DataConnection canEdit={canEdit} />
                   <Monitoring canEdit={canEdit} />
                   <Jira canEdit={canEdit} />
                   <Account me={me} />
@@ -341,8 +376,8 @@ export default function Settings() {
               </div>
             </div>
           </div>
-        </main>
-      </div>
+        </div>
+      </AppShell>
     </PasswordGate>
   );
 }

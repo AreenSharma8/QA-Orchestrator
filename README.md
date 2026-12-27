@@ -101,7 +101,7 @@ docker compose up -d
 docker compose ps
 ```
 
-This starts Postgres on `127.0.0.1:15432` (database `qa`), Redis on `127.0.0.1:6379` and the S3 evidence store on `127.0.0.1:8333`. The database tables are created by the API on its first start. Postgres keeps its data in the Docker volume `pgdata`, so it survives restarts. There is no database folder in the repository.
+This starts Postgres on `127.0.0.1:15432` (database `qa`), Redis on `127.0.0.1:16379` and the S3 evidence store on `127.0.0.1:8333`. The database tables are created by the API on its first start. Postgres keeps its data in the Docker volume `pgdata`, so it survives restarts. There is no database folder in the repository.
 
 ### 4. Create your settings file
 
@@ -114,7 +114,7 @@ Open `.env` and set at least:
 
 ```ini
 DATABASE_URL=postgres://postgres:qa_local_only@127.0.0.1:15432/qa
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://127.0.0.1:16379
 APP_ORIGIN=http://localhost:3000
 QA_VAULT_KEY=<the 64 characters printed above>
 QA_WEB_RUN_LIMIT_S=1800
@@ -287,6 +287,44 @@ Benchmark on generated sites of 20 to 160 pages (results in [docs/BENCHMARK.md](
 npx tsx apps/cli/scripts/benchmark.ts --sizes 20,50,100,160 --workers 8 --repeat 3
 ```
 
+## Backups
+
+`docker compose up -d` also starts the `backup` service: one database backup a day into `./backups`, the newest 14 kept (`QA_BACKUP_DIR`, `BACKUP_KEEP`). Every dump is restored into a scratch database and compared with the live one before it counts.
+
+```powershell
+docker compose exec backup sh /backup.sh once
+```
+
+```powershell
+docker compose exec backup sh /backup.sh list
+```
+
+To restore, stop the API and the worker, then name the backup. The current database is kept under another name, so this can be undone:
+
+```powershell
+docker compose exec -e CONFIRM=qa backup sh /backup.sh restore qa-20261226T134958Z.dump
+```
+
+Not in the database backup: `QA_VAULT_KEY` (keep a copy apart from the backups; without it saved passwords cannot be read) and the run files (screenshots, network logs). Set `QA_S3_BUCKET` to keep those in object storage.
+
+## Production
+
+One Linux server with Docker and Node. HTTPS, web app, API, run worker, PostgreSQL, Redis and backups are in `docker-compose.prod.yml`; Caddy gets the certificate by itself once the domain points to the server and ports 80 and 443 are open.
+
+1. `cp .env.production.example .env.production`, fill it in.
+2. `node scripts/deploy.mjs` builds this checkout, backs up the database, switches over and waits until every part is healthy. If the new version does not become healthy, the previous one is started again by itself.
+3. Open the site and create the owner account.
+
+| Command | What it does |
+|---|---|
+| `node scripts/deploy.mjs` | Deploy the current checkout. A running test is finished first (up to 20 minutes) |
+| `node scripts/deploy.mjs rollback` | Go back to the version before |
+| `node scripts/deploy.mjs status` | Versions and containers |
+
+Watching it: logs are JSON lines (`docker compose logs`), each with a request id that is also in the `x-request-id` response header. `GET /ops/status` and `GET /metrics` (Prometheus) on the API show p50 / p95 / p99 per route, errors and the run queue; they need `Authorization: Bearer $QA_METRICS_TOKEN` and are not reachable from outside. With `QA_OPS_WEBHOOK` set, the app reports when the database or Redis is down, p95 is above 2 s or more than 5% of requests fail, and again when that is over.
+
+Limits of this setup: one server; the cross-browser grid and the Docker-based scanners (OWASP ZAP) are off inside the containers because they would start containers themselves. The database schema only moves forward, so a rollback keeps the newer schema.
+
 ## Main settings (`.env`)
 
 | Setting | Purpose |
@@ -295,6 +333,11 @@ npx tsx apps/cli/scripts/benchmark.ts --sizes 20,50,100,160 --workers 8 --repeat
 | `QA_LLM_REASONING_EFFORT=auto`, `QA_LLM_EFFORT_LEVELS` | Thinking set per call from how hard the task is (simple, normal, hard → `low,high,max` by default); any other value is sent on every call |
 | `OPENCODE_API_KEY` | The key for OpenCode Go (`QA_LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1`, `QA_LLM_MODEL=deepseek-v4.1-flash`) |
 | `DATABASE_URL`, `REDIS_URL`, `QA_VAULT_KEY`, `APP_ORIGIN` | Web app database, queue and live stream, vault key, UI origin |
+| `QA_RATE_LIMIT` | Request limits (sign-in, chat, starting tests ...): `0` off, `2` twice as generous. Counted in Redis when `REDIS_URL` is set |
+| `QA_LOG_FORMAT` | `json` (default in production) or `text` |
+| `QA_METRICS_TOKEN`, `QA_OPS_WEBHOOK`, `QA_ALERT_P95_MS`, `QA_ALERT_ERROR_PCT` | The app's own health: metrics access, where alerts go, when they fire |
+| `QA_TRUST_PROXY` | Whose `X-Forwarded-For` is believed (default: this machine; `uniquelocal` behind a proxy in Docker) |
+| `QA_DB_POOL`, `QA_DB_TIMEOUT_MS` | Database connections per process (8) and the time limit of one query (60000) |
 | `QA_WEB_RUN_LIMIT_S` | Time limit per web run (default 900; 1800 recommended for full journeys, 3600 for large sites) |
 | `QA_WEB_RUN_MAX_S` | Longest a run may last including time spent waiting for your answers, and when an abandoned run is too old to restart (default 2700; keep it above `QA_WEB_RUN_LIMIT_S`) |
 | `QA_PRODUCTION_HOSTS` | Production sites every run refuses |

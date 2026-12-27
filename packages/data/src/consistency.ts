@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readResults } from "./results.ts";
+import { summarize } from "@qa/core/coverage.ts";
+import { TEST_STATUSES } from "@qa/core/result-schema.ts";
 import { countsOf, moduleResults, rawFindings, type ModuleResult, type RegistryCounts, type RunDefect } from "./registry.ts";
 
 /**
@@ -45,9 +48,21 @@ export function checkConsistency(outDir: string): ConsistencyResult {
       const r = again.find((x) => x.id === m.id);
       check(!!r && r.status === m.status && r.active === m.active, `module ${m.id}: stored ${m.status} (${m.active} active), recomputed ${r?.status} (${r?.active} active)`);
       check(m.status !== "PASSED" || (m.selected && m.ran), `module ${m.id} is PASSED but did not run`);
+      check((m.status === "FAILED") === (m.active > 0 && m.selected && m.ran), `module ${m.id} is ${m.status} with ${m.active} active defect(s): FAILED must mean confirmed defects`);
     }
     const byMod = reg.modules.reduce((n, m) => n + m.active, 0);
     check(byMod === reg.counts.active, `active defects by module add up to ${byMod}, the registry says ${reg.counts.active}`);
+  }
+  // Execution accounting: every planned test has exactly one terminal state, the ones that did not run say why, ids are
+  // unique, and every coverage total matches the tests it summarizes.
+  const res = readResults(outDir);
+  if (res) {
+    check(res.tests.every((t) => TEST_STATUSES.includes(t.status)), "a test has no valid terminal state");
+    const silent = res.tests.filter((t) => t.status !== "PASSED" && t.status !== "FAILED" && !t.reason);
+    check(!silent.length, `${silent.length} test(s) did not pass or fail and give no reason (e.g. ${silent[0]?.title})`);
+    check(new Set(res.tests.map((t) => t.testId)).size === res.tests.length, "two tests share one test id");
+    for (const [m, c] of Object.entries(res.coverage)) check(same(c, summarize(res.tests.filter((t) => t.moduleId === m))), `module ${m}: stored coverage differs from its tests`);
+    for (const m of reg.modules ?? []) if (m.tests) check(same(m.tests, res.coverage[m.id]), `module ${m.id}: the verdict's test counts differ from results.json`);
   }
   const summary = readJson<{ registry?: RegistryCounts }>(path.join(outDir, "summary.json"), {});
   if (summary.registry) check(summary.registry.active === reg.counts.active && same(summary.registry.bySeverity, reg.counts.bySeverity), `run summary says ${summary.registry.active} active, the registry ${reg.counts.active}`);

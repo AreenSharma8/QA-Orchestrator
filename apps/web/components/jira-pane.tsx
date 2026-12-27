@@ -1,4 +1,5 @@
 "use client";
+import { ModuleProgress } from "@/components/module-progress";
 import { RunRegistry } from "@/components/registry";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -7,7 +8,7 @@ import { shortUrl, type Live } from "./live";
 import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
 
 export interface Draft {
-  id: string; session_id: string; defect_id: string; summary: string; description: string; priority: string; labels: string[];
+  id: string; session_id: string; defect_id: string; /** Its number and severity in the defect registry; earlier: open since an earlier run. */ bug?: string; severity?: string; earlier?: boolean; /** seen once, not counted */ toCheck?: boolean; summary: string; description: string; priority: string; labels: string[];
   attach_png: boolean; attach_har: boolean; pdf_at?: string | null; status: "draft" | "exported" | "failed"; jira_key: string | null; jira_url: string | null; error: string | null; exported_at: string | null;
 }
 const PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
@@ -43,7 +44,8 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   const load = useCallback(async () => {
     if (!session || !done) { setDrafts([]); return; }
     let d = await api<Draft[]>(`/sessions/${session.id}/drafts`).catch(() => []);
-    if (!d.length && (session.run?.defects ?? 0) > 0) d = await api<Draft[]>(`/sessions/${session.id}/drafts`, { method: "POST" }).catch(() => []);
+    // One draft per confirmed defect: the missing ones are written now.
+    if (d.length < (session.run?.registry?.active ?? 0) || (!d.length && !session.run?.registry && (session.run?.defects ?? 0) > 0)) d = await api<Draft[]>(`/sessions/${session.id}/drafts`, { method: "POST" }).catch(() => []);
     setDrafts(d); setSel((s) => (s && d.some((x) => x.id === s) ? s : d[0]?.id));
   }, [session, done]);
   useEffect(() => { load(); }, [load]);
@@ -62,14 +64,17 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="pane-title"><span className="flex items-center gap-2"><span className="step">3B</span>Bug report (PDF / Jira)</span>
-        {live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="raw findings of this run; the registry below counts unique defects">{live.defects.length} findings</span>}
+      <div className="pane-title"><span className="flex items-center gap-2">Report and bug tickets</span>
+        {done && session?.run?.registry ? <span className={`badge normal-case tracking-normal ${session.run.registry.active ? "bg-crimson/80 text-white" : "bg-emerald-50 text-emerald-700"}`}>{session.run.registry.active} confirmed defect{session.run.registry.active === 1 ? "" : "s"}</span>
+          : live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="Not sorted yet: duplicates and false alarms are taken out when the run ends">{live.defects.length} found so far</span>}
       </div>
       {session && done && <RunRegistry sessionId={session.id} />}
+      {session && !done && !live.defects.length && Object.keys(live.modules).length > 0 && <div className="p-3"><ModuleProgress session={session} live={live} compact /></div>}
       {!session || (!done && !live.defects.length) ? (
         <p className="p-4 text-sm text-subtle">When a defect is detected, a draft appears here with summary, steps to reproduce, expected vs actual, the annotated screenshot and the HAR. You review and edit it before anything is sent.</p>
       ) : !done ? (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
+          <ModuleProgress session={session} live={live} compact />
           <p className="text-xs text-subtle">Drafts are written when the run finishes.</p>
           {live.defects.map((d) => <div key={d.id} className="rounded-sm border border-line bg-sunken p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
         </div>
@@ -79,15 +84,15 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
         <div className="flex gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
           {drafts.map((d) => (
             <button key={d.id} onClick={() => setSel(d.id)} className={`shrink-0 rounded-sm px-2 py-1 text-[11px] ${sel === d.id ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>
-              {d.defect_id}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
-              {(() => { const v = live.defects.find((x) => x.id === d.defect_id)?.verification; return v ? <span className={`ml-1 ${v === "confirmed" ? "text-crimson" : v === "suspected" ? "text-amber-700" : "text-subtle"}`} title={live.defects.find((x) => x.id === d.defect_id)?.verificationNote}>· {v.replace("_", " ")}</span> : null; })()}
+              {(d.bug ?? d.defect_id).replace(/^BUG-0*/, "BUG-")}{d.status === "exported" ? ` · ${d.jira_key}` : d.status === "failed" ? " · !" : ""}
+              {d.severity && <span className={`ml-1 ${sel === d.id ? "text-white/80" : /CRITICAL|HIGH/.test(d.severity) ? "text-crimson" : d.severity === "MEDIUM" ? "text-amber-700" : "text-subtle"}`} title={d.earlier ? "Found in an earlier run, not checked again in this one" : undefined}>{d.severity.toLowerCase()}{d.toCheck ? " · seen once, not counted" : d.earlier ? " · earlier run" : ""}</span>}
             </button>
           ))}
         </div>
         {cur && (
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-xs">
             {cur.status === "exported" ? (
-              <div className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 p-2 text-emerald-200">Exported as <a className="font-mono underline" href={cur.jira_url ?? "#"} target="_blank" rel="noreferrer">{cur.jira_key}</a>{cur.error ? ` — ${cur.error}` : ""}</div>
+              <div className="rounded-sm border border-emerald-200 bg-emerald-50 p-2 text-emerald-800">Exported as <a className="font-mono underline" href={cur.jira_url ?? "#"} target="_blank" rel="noreferrer">{cur.jira_key}</a>{cur.error ? ` — ${cur.error}` : ""}</div>
             ) : cur.status === "failed" && cur.error && <div role="alert" className="rounded-sm border border-red-200 bg-red-50 p-2 text-red-700">Last push failed: {cur.error}</div>}
             <label className="label" htmlFor="jsum">Summary</label>
             <input id="jsum" className="input" value={edit.summary ?? ""} disabled={cur.status === "exported"} onChange={(e) => setEdit({ ...edit, summary: e.target.value })} maxLength={250} />
@@ -165,13 +170,13 @@ function ReportPreview({ text, priority, images }: { text: string; priority: str
     if (h2) {
       out.push(<div key={out.length} className="mt-3 border-t border-line pt-2 font-semibold text-fg">{h2[1]}</div>);
       if (/^6\./.test(h2[1]) && images.length) out.push(<div key={out.length} className="grid grid-cols-3 gap-1.5">{images.map((im) => <a key={im.src} href={im.src} target="_blank" rel="noreferrer" className="block"><img src={im.src} alt={im.label} className="h-16 w-full rounded-sm border border-line object-cover object-top" /><span className="text-[10px] text-subtle">{im.label}</span></a>)}</div>);
-    } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">{h3[1]}</div>);
+    } else if (h3) out.push(<div key={out.length} className="mt-1.5 text-[10px] font-semibold text-muted">{h3[1]}</div>);
     else if (line.trim()) out.push(<p key={out.length} className="text-fg">{line}</p>);
   }
   flush();
   const high = /highest|high/i.test(priority);
   return (
-    <div className="space-y-1 rounded-lg border border-line bg-ink/70 p-3 text-xs leading-relaxed">
+    <div className="space-y-1 rounded-lg border border-line bg-sunken p-3 text-xs leading-relaxed">
       <div className="flex items-start gap-2">
         <div><div className="text-sm font-semibold text-fg">QA Issue Report</div>{issueId && <div className="text-[11px] text-muted">Issue ID: {issueId}</div>}</div>
         <span className={`badge ml-auto ${high ? "bg-red-50 text-red-700" : "bg-amber-100 text-amber-700"}`}>{priority}</span>

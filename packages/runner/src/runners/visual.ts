@@ -26,7 +26,9 @@ import { baselineKey, findTarget, openTarget, type BrowserTarget, type OpenedTar
  */
 export const VIEWPORTS: Record<VisualViewport, { width: number; height: number }> = { desktop: { width: 1440, height: 900 }, tablet: { width: 834, height: 1112 }, phone: { width: 390, height: 844 } };
 const OS = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
-const FIXED_TIME = new Date("2026-01-01T12:00:00Z");
+// The clock stands still for steady captures, but on today's date: a site that asks another service for "the last weeks"
+// gets an error for a day in the past, which is ours and not the site's.
+const FIXED_TIME = new Date(new Date().toISOString().slice(0, 10));
 const MAX_HEIGHT = 4000;
 const STABLE_CSS = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}";
 const SEED = "(()=>{let s=123456789;Math.random=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};})();";
@@ -44,7 +46,8 @@ export interface Cell {
   layout?: Layout; consoleErrors: string[]; failedRequests: string[];
 }
 
-async function layoutChecks(page: Page): Promise<Layout> {
+export async function layoutChecks(page: Page): Promise<Layout> {
+  await page.evaluate(NAME_SHIM).catch(() => {});
   return page.evaluate(() => {
     const vis = (e: Element) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) > 0; };
     const desc = (e: Element) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""}${typeof e.className === "string" && e.className.trim() ? `.${e.className.trim().split(/\s+/).slice(0, 2).join(".")}` : ""}${(e.textContent ?? "").trim() ? ` "${(e.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 30)}"` : ""}`;
@@ -52,16 +55,35 @@ async function layoutChecks(page: Page): Promise<Layout> {
     const offenders = document.documentElement.scrollWidth > vw + 1 ? all.filter((e) => vis(e) && e.getBoundingClientRect().right > vw + 1 && !(e.parentElement && e.parentElement.getBoundingClientRect().right > vw + 1)).slice(0, 5).map(desc) : [];
     const clipped = all.filter((e) => {
       const cs = getComputedStyle(e);
-      if (!vis(e) || !(cs.overflow === "hidden" || cs.overflowX === "hidden" || cs.overflowY === "hidden" || cs.textOverflow === "ellipsis")) return false;
+      if (!vis(e) || !(cs.overflow === "hidden" || cs.overflowX === "hidden" || cs.overflowY === "hidden")) return false;
+      // Shortened with "…" on purpose (one line, or a set number of lines): the reader sees that there is more.
+      if (cs.textOverflow === "ellipsis" || Number(cs.getPropertyValue("-webkit-line-clamp")) > 0) return false;
+      if (e.clientWidth <= 2 || e.clientHeight <= 2) return false; // text for screen readers only: squeezed to a pixel on purpose
       return !!(e as HTMLElement).innerText?.trim() && (e.scrollWidth > e.clientWidth + 2 || e.scrollHeight > e.clientHeight + 2) && e.children.length === 0;
     }).slice(0, 5).map(desc);
-    const ctrls = Array.from(document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button]")).filter(vis).slice(0, 150).map((e) => ({ e, r: e.getBoundingClientRect() }));
+    // Only what a person sees: not hidden by a parent, not scrolled out of a panel; a link that wraps counts line by line.
+    const shown = (e: Element) => { for (let x: Element | null = e; x; x = x.parentElement) { const cs = getComputedStyle(x); if (cs.visibility === "hidden" && x === e || cs.display === "none" || Number(cs.opacity) < 0.05) return false; } return true; };
+    type Box = { l: number; t: number; r: number; b: number };
+    const boxes = (e: Element): Box[] => {
+      let c: Box = { l: -1e9, t: -1e9, r: 1e9, b: 1e9 };
+      for (let x = getComputedStyle(e).position === "fixed" ? null : e.parentElement; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+        const cs = getComputedStyle(x), q = x.getBoundingClientRect();
+        if (cs.overflowX !== "visible") c = { ...c, l: Math.max(c.l, q.left), r: Math.min(c.r, q.right) };
+        if (cs.overflowY !== "visible") c = { ...c, t: Math.max(c.t, q.top), b: Math.min(c.b, q.bottom) };
+        if (cs.position === "fixed") break;
+      }
+      return Array.from(e.getClientRects()).map((q) => ({ l: Math.max(q.left, c.l), t: Math.max(q.top, c.t), r: Math.min(q.right, c.r), b: Math.min(q.bottom, c.b) })).filter((q) => q.r - q.l > 1 && q.b - q.t > 1);
+    };
+    // A floating button passes over the page while it scrolls: what lies under it can be scrolled free.
+    const floats = (e: Element) => { for (let x: Element | null = e; x; x = x.parentElement) if (/fixed|sticky/.test(getComputedStyle(x).position)) return true; return false; };
+    const area = (q: Box) => Math.max(0, q.r - q.l) * Math.max(0, q.b - q.t);
+    const covers = (a: Box, b: Box) => { const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t); return w > 0 && h > 0 && w * h > 0.3 * Math.min(area(a), area(b)); };
+    const ctrls = Array.from(document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button]")).filter((e) => vis(e) && shown(e)).slice(0, 150).map((e) => ({ e, q: boxes(e), f: floats(e) })).filter((x) => x.q.length);
     const overlaps: string[] = [];
     for (let i = 0; i < ctrls.length && overlaps.length < 5; i++) for (let j = i + 1; j < ctrls.length && overlaps.length < 5; j++) {
       const a = ctrls[i], b = ctrls[j];
-      if (a.e.contains(b.e) || b.e.contains(a.e)) continue;
-      const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-      if (w > 0 && h > 0 && w * h > 0.3 * Math.min(a.r.width * a.r.height, b.r.width * b.r.height)) overlaps.push(`${desc(a.e)} overlaps ${desc(b.e)}`);
+      if (a.e.contains(b.e) || b.e.contains(a.e) || a.f !== b.f) continue;
+      if (a.q.some((x) => b.q.some((y) => covers(x, y)))) overlaps.push(`${desc(a.e)} overlaps ${desc(b.e)}`);
     }
     const brokenImages = Array.from(document.images).filter((i) => vis(i) && i.complete && i.naturalWidth === 0).slice(0, 10).map((i) => i.currentSrc || i.src);
     const styles: Record<string, Record<string, string>> = {};
@@ -74,7 +96,7 @@ async function layoutChecks(page: Page): Promise<Layout> {
   });
 }
 
-function diffPng(current: string, baseline: string, out: string): { ratio: number; sizeChanged: boolean } {
+export function diffPng(current: string, baseline: string, out: string): { ratio: number; sizeChanged: boolean } {
   const a = PNG.sync.read(fs.readFileSync(current)), b = PNG.sync.read(fs.readFileSync(baseline));
   if (a.width !== b.width || a.height !== b.height) {
     // Compare the shared area; the size change itself is reported.

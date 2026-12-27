@@ -1,8 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import type { Page, Request } from "playwright";
-import { gotoResilient, fillResilient } from "../resilient.ts";
+import { gotoResilient, fillResilient, clickResilient } from "../resilient.ts";
+import { allPassed, destinationAssertions, failedText, formFeedback, refusalAssertions, watchWrites, type Assertion } from "./assertions.ts";
+import { measurePage, trackRequests } from "../latency.ts";
+import type { PageTiming } from "@qa/core/latency-rules.ts";
 import { annotatedScreenshot } from "../annotate.ts";
 import { observePage } from "./observe.ts";
 import { scrollOnce } from "./enumerate.ts";
@@ -96,6 +100,8 @@ export function checkSignUp(trace: Live, acct: { email: string; password: string
 export interface Field { label: string; type: string; name?: string; required: boolean; kind: string; filled: boolean; hint: string }
 export interface PageInventory {
   path: string; url: string; kind: string; title: string; status?: number; sentTo?: string; consoleErrors: string[];
+  /** The latency engine's measurement of this page in this run (runner/latency.ts). */
+  timing?: PageTiming;
   /** Hash of the page's ARIA snapshot (structure: roles and names, numbers removed), compared on the next run. */
   aria?: string;
   /** WICE: the page's id (PAGE_001…), its structural fingerprint, its template (pages that share one URL pattern), whether
@@ -434,10 +440,13 @@ export async function walkthrough(o: {
     const errs: string[] = [], onC = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") errs.push(m.text().slice(0, 160)); };
     let status: number | undefined, ctype = ""; const onResp = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) { status = r.status(); ctype = r.headers()["content-type"] ?? ""; } };
     page.on("console", onC); page.on("response", onResp);
+    const tracker = trackRequests(page, new URL(o.origin).hostname, { frames: true }); await tracker.ready;
     const g = await gotoResilient(page, new URL(p, o.origin).toString());
     // A URL that answers with something other than HTML (text, JSON, XML, a PDF) is a file: page checks do not apply to it.
-    if (ctype && !/html/i.test(ctype)) { page.off("response", onResp); page.off("console", onC); map.gaps!.push(`${p}: a file (${ctype.split(";")[0].trim()}), not a web page (listed, not inspected)`); return; }
-    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    if (ctype && !/html/i.test(ctype)) { tracker.stop(); page.off("response", onResp); page.off("console", onC); map.gaps!.push(`${p}: a file (${ctype.split(";")[0].trim()}), not a web page (listed, not inspected)`); return; }
+    // The latency engine: readiness (load + the site's own requests quiet) and the browser's timings, every time the
+    // page is opened (also for a page that is otherwise reused: latency is always measured fresh).
+    const timing = g.error ? (tracker.stop(), undefined) : await measurePage(page, tracker, { where: "walk-through", maxWaitMs: 6000, path: p }).catch(() => { tracker.stop(); return undefined; });
     await observePage(page).catch(() => {});
     const now = norm(page.url()) ?? page.url(), pageId = idOf(p);
     // First view (no scrolling): its fingerprint decides whether the page changed since it was last recorded.
@@ -474,6 +483,7 @@ export async function walkthrough(o: {
     comp("footer", "Footer", entry.links.filter((l) => l.region === "footer").map((l) => `${l.group}:${l.text}`).sort().join("|"));
     for (const f of entry.forms) if (f.fields.length) comp("form", `Form: ${f.heading || f.submit[0] || f.fields.map((x) => x.label).join(", ")}`.slice(0, 60), f.fields.map((x) => `${x.type}:${x.label}`).join("|") + `|${f.submit.join(",")}`);
     for (const l of entry.links) { const t = norm(l.href); if (t && t !== p) map.edges!.push({ from: pageId, rel: "NAVIGATES_TO", to: idOf(t) }); }
+    if (timing) entry.timing = timing;
     if (a11y && !a11y.error) entry.a11y = { violations: a11y.violations.length, rules: a11y.violations.map((v) => v.rule), ms: a11y.ms };
     else if (a11y?.error) { entry.a11y = { violations: 0, rules: [], ms: a11y.ms, error: a11y.error }; map.gaps!.push(`${p}: axe-core could not run (${a11y.error})`); }
     // Carried over only when axe-core ran in this run: a page whose accessibility was not checked must not count as checked.
@@ -589,8 +599,8 @@ export function caseRunner(x: CaseContext) {
   async function runOne(page: Page, c: TestCase, dry = false): Promise<{ result: JourneyResult; failed: boolean; detail: string }> {
   let out: { result: JourneyResult; failed: boolean; detail: string } | undefined;
   const open = async (p: string) => { const g = await gotoResilient(page, new URL(p, x.origin).toString()); await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {}); await observePage(page).catch(() => {}); return !g.error; };
-  const record = async (c: TestCase, ok: boolean | "skipped", details: string[], actual?: string, target?: import("playwright").ElementHandle | null) => {
-    const r: JourneyResult = { step: c.type, name: `${c.id} ${c.title}`, result: ok === "skipped" ? "skipped" : ok ? "pass" : "fail", details, url: page.url() };
+  const record = async (c: TestCase, ok: boolean | "skipped", details: string[], actual?: string, target?: import("playwright").ElementHandle | null, assertions?: Assertion[]) => {
+    const r: JourneyResult = { step: c.type, name: `${c.id} ${c.title}`, result: ok === "skipped" ? "skipped" : ok ? "pass" : "fail", details, url: page.url(), ...(assertions?.length ? { assertions } : {}) };
     out = { result: r, failed: ok === false, detail: ok === false ? actual ?? details.join("; ") : details.join("; ") };
     if (dry) return;
     if (ok === false && x.evidenceDir) {
@@ -607,7 +617,6 @@ export function caseRunner(x: CaseContext) {
   const box = (hint: string) => page.locator(`input${hint}, select${hint}, textarea${hint}`).filter({ visible: true }).first();
   const value = (kind: string) => kind === "email" && x.account?.email ? x.account.email : kind === "name" && x.account?.name ? x.account.name : x.data?.value(kind as never) ?? "Test";
   const message = async () => norm(await page.locator('[role=alert], [aria-live], [class*="toast" i], [class*="error" i], [class*="invalid" i], [class*="message" i]').filter({ visible: true }).allInnerTexts().then((t) => t.join(" | ")).catch(() => ""));
-  const anyInvalid = async () => page.evaluate(() => Array.from(document.querySelectorAll("input, select, textarea")).some((el) => !(el as HTMLInputElement).checkValidity())).catch(() => false);
   {
     try {
       if (c.type === "page_opens") {
@@ -621,8 +630,9 @@ export function caseRunner(x: CaseContext) {
       } else if (c.type === "link_works") {
         let status: number | undefined; const onR = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
         page.on("response", onR); const ok = await open(c.target!.href!); page.off("response", onR);
-        const h = norm(await page.locator("h1, h2").first().innerText().catch(() => "")), lost = /not found|404|page doesn.t exist/i.test(h);
-        await record(c, ok && !lost && !(status && status >= 400), [`HTTP ${status ?? "?"}; "${h.slice(0, 50)}"`], !ok ? "it did not open" : lost ? `"${h}"` : `HTTP ${status}`, await page.$("h1, h2"));
+        if (!ok) { await record(c, false, ["it did not open"], "it did not open"); return out!; }
+        const as = await destinationAssertions(page, status);
+        await record(c, allPassed(as), [`HTTP ${status ?? "?"}; ${as.map((a) => `${a.id}: ${a.actual}`).join("; ")}`], failedText(as), await page.$("h1, h2"), as);
       } else if (c.type === "social_link") {
         const u = new URL(c.target!.href!);
         const st = await fetch(u.toString(), { redirect: "follow", headers: { "user-agent": "Mozilla/5.0" } }).then((r) => r.status, () => 0);
@@ -637,12 +647,14 @@ export function caseRunner(x: CaseContext) {
         const href = c.target!.href!, rel = (() => { try { const u = new URL(href); return u.pathname + u.search; } catch { return href; } })();
         const link = page.locator(`a[href="${href}"], a[href="${rel}"]`).filter({ visible: true }).first(), lh = await link.elementHandle().catch(() => null);
         const was = page.url();
+        let status: number | undefined; const onR = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+        page.on("response", onR);
         if (await link.count().catch(() => 0)) await link.click({ timeout: 5000 }).catch(() => {}); else await open(href);
-        await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(800);
-        // Opened: the address changed and it is not a "not found" page (a heading is reported, not required).
-        const h = norm(await page.locator("h1, h2, h3").first().innerText().catch(() => ""));
-        const lost = /not found|404|page doesn.t exist/i.test(h);
-        await record(c, page.url() !== was && !lost, [`now on ${new URL(page.url()).pathname}${h ? ` ("${h.slice(0, 50)}")` : ""}`], page.url() === was ? "the card did not open a page" : `"${h}"`, lh);
+        await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(800); page.off("response", onR);
+        // Opened: the address changed, and where it leads passes the destination assertions (status, not 'not found', content).
+        const moved: Assertion = { id: "opened_its_page", expected: "the card opens its own page", actual: page.url() === was ? "the address did not change" : `now on ${new URL(page.url()).pathname}`, passed: page.url() !== was };
+        const as = [moved, ...(moved.passed ? await destinationAssertions(page, status) : [])];
+        await record(c, allPassed(as), [as.map((a) => `${a.id}: ${a.actual}`).join("; ")], failedText(as), lh, as);
       } else if (c.type === "form_validation" || c.type === "email_validation") {
         await open(c.page);
         const t = c.target!, field = box(t.field!);
@@ -655,11 +667,22 @@ export function caseRunner(x: CaseContext) {
         }
         const btn = container.getByRole("button", { name: new RegExp(`^\\s*${(t.submit ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i") }).first().or(page.getByRole("button", { name: t.submit ?? "" }).first()).first();
         const bh = await btn.elementHandle().catch(() => null), was = page.url();
-        await btn.click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(1500);
-        const msg = await message(), invalid = await anyInvalid(), success = /thank|success|subscribed|sent|saved|welcome/i.test(msg) && !/fail|error|invalid|required/i.test(msg);
-        const refused = invalid || /required|valid|enter|please|missing|empty/i.test(msg);
-        const ok = !success && (refused || page.url() === was);
-        await record(c, ok, [`${invalid ? "the browser marked a field invalid" : "no field marked invalid"}${msg ? `; message "${msg.slice(0, 120)}"` : ""}${page.url() !== was ? `; now on ${new URL(page.url()).pathname}` : ""}`], success ? `it was accepted ("${msg.slice(0, 100)}")` : `it went on without asking for the fields (now on ${new URL(page.url()).pathname})`, bh);
+        // Text that was already on the page ("Enter your email") is not the site's answer: only what appears after the submit.
+        const before = new Set((await message()).split(" | "));
+        const writes = watchWrites(page, x.origin);
+        const clicked = await clickResilient(btn, 5000);
+        if (!clicked.ok) { writes.stop(); await record(c, "skipped", ["the submit button could not be clicked"]); return out!; }
+        await page.waitForTimeout(1500); writes.stop();
+        const msg = (await message()).split(" | ").filter((m) => m && !before.has(m)).join(" | ");
+        const fb = await formFeedback(page, page.url() === was ? container : page.locator("body"));
+        const as = refusalAssertions({ fb, message: msg, writes: writes.calls(), kind: c.type === "email_validation" ? "email" : "empty" });
+        // The positive control for an email field the browser refused: a valid address must be accepted by the same field.
+        if (c.type === "email_validation" && page.url() === was && fb.invalid.length && (await field.count().catch(() => 0))) {
+          await fillResilient(field, value("email").includes("@") ? value("email") : "qa.check@example.com", { timeout: 3000 });
+          const ok = await field.evaluate((el) => (el as HTMLInputElement).checkValidity() && el.getAttribute("aria-invalid") !== "true").catch(() => true);
+          as.push({ id: "valid_email_accepted", expected: "a valid address is accepted by the field", actual: ok ? "accepted" : "a valid address is refused too", passed: ok });
+        }
+        await record(c, allPassed(as), [as.map((a) => `${a.id}: ${a.actual}`).join("; ") + (page.url() !== was ? `; now on ${new URL(page.url()).pathname}` : "")], failedText(as), bh, as);
       } else if (c.type === "profile_shows_account") {
         await open(c.page);
         const shown = norm(`${await page.locator("body").innerText().catch(() => "")} ${(await page.locator("input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])).join(" ")}`).toLowerCase();
@@ -714,12 +737,12 @@ export function writeSurveyFiles(dir: string, s: import("./graph.ts").ExploreGra
   if (!s) return [];
   fs.mkdirSync(dir, { recursive: true });
   const written: string[] = [];
-  if (s.siteMap) { fs.writeFileSync(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); fs.writeFileSync(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
+  if (s.siteMap) { writeSteady(path.join(dir, "site-map.json"), JSON.stringify(s.siteMap, null, 2)); writeSteady(path.join(dir, "site-map.md"), siteMapMarkdown(s.siteMap)); written.push("site-map.md", "site-map.json"); }
   if (s.cases.length) {
-    fs.writeFileSync(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); fs.writeFileSync(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource));
-    fs.writeFileSync(path.join(dir, "test-plan.md"), readablePlan(s.cases, s.results, { site: s.siteMap?.origin ?? "", signedInAs: s.signUp.length ? "the run's account" : undefined, source: s.caseSource }));
+    writeSteady(path.join(dir, "test-cases.json"), JSON.stringify(s.cases, null, 2)); writeSteady(path.join(dir, "test-cases.md"), casesMarkdown(s.cases, s.results, s.caseSource));
+    writeSteady(path.join(dir, "test-plan.md"), readablePlan(s.cases, s.results, { site: s.siteMap?.origin ?? "", signedInAs: s.signUp.length ? "the run's account" : undefined, source: s.caseSource }));
     written.push("test-plan.md", "test-cases.md", "test-cases.json");
   }
-  if (s.blocked?.length) { fs.writeFileSync(path.join(dir, "plan-blocked.json"), JSON.stringify(s.blocked, null, 2)); written.push("plan-blocked.json"); }
+  if (s.blocked?.length) { writeSteady(path.join(dir, "plan-blocked.json"), JSON.stringify(s.blocked, null, 2)); written.push("plan-blocked.json"); }
   return written;
 }

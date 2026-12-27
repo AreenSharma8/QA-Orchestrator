@@ -36,7 +36,7 @@ before(async () => {
   if (!(await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [name])).rowCount) await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end();
   u.pathname = `/${name}`;
-  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_ALLOW_PRIVATE: "1", QA_WEB_QUEUE: `qa-web-agent-${process.pid}` });
+  Object.assign(process.env, { DATABASE_URL: u.toString(), QA_VAULT_KEY: crypto.randomBytes(32).toString("hex"), QA_GRID: "0", QA_ZAP: "0", QA_ALLOW_PRIVATE: "1", QA_WEB_QUEUE: `qa-web-agent-${process.pid}` });
   delete process.env.REDIS_URL; delete process.env.QA_WEB_WORKER; delete process.env.QA_LLM_REASONING_EFFORT; delete process.env.QA_LLM_API_KEY;
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-agent-runs-")); process.env.QA_WEB_RUNS_DIR = outRoot; process.env.QA_WEB_UPLOADS_DIR = path.join(outRoot, "uploads");
   llm = await startMockAgentLlm();
@@ -93,7 +93,7 @@ test("agent: plans checks, logs in and shops where the fixed selectors fail, ver
   assert.ok(llm.calls.some((c) => c.warmUp), "the model is warmed up at the start");
   assert.ok(llm.calls.some((c) => !c.warmUp && !c.hasImage && /GOAL \(task/.test(c.text)), "task steps without a reason to look are sent without the screenshot");
   assert.ok(tm && tm.stages.length >= 5 && tm.stages.every((x: any) => typeof x.ms === "number" && x.ms >= 0), JSON.stringify(tm));
-  for (const name of ["Start the browser", "Open the site", "Sign-up and login", "AI tasks and checks", "Report"]) assert.ok(tm.stages.some((x: any) => x.name === name), `stage ${name}: ${tm.stages.map((x: any) => x.name).join(", ")}`);
+  for (const name of ["Start the browser", "Open the site", "Sign-up and login", "AI tasks and checks", "AI summary of the functional pass", "Save evidence"]) assert.ok(tm.stages.some((x: any) => x.name === name), `stage ${name}: ${tm.stages.map((x: any) => x.name).join(", ")}`);
   assert.ok(tm.stages.some((x: any) => x.parallel && /AI plans extra checks/.test(x.name)), "planning ran in the background");
   assert.equal(tm.ai.calls, ag.aiCalls.length); assert.ok(tm.ai.calls >= ag.calls && tm.ai.textOnly > 0 && tm.ai.withImage > 0, JSON.stringify(tm.ai));
   assert.ok(typeof tm.queuedMs === "number" && tm.queuedMs >= 0, "queue wait recorded");

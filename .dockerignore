@@ -1,0 +1,25 @@
+# Only the source goes into the images: no secrets, no run data, no local builds.
+.env
+.env.*
+*.local.json
+.git
+.claude
+.deploy
+**/node_modules
+**/.next*
+backups
+runs
+runs-*
+uploads-web
+visual-baselines-web
+data
+page-ledger
+graphify-out
+**/graphify-out
+test-results
+ai/.venv
+.qa
+tests
+docs
+targets
+*.log

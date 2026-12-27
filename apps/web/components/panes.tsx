@@ -24,23 +24,23 @@ function ProbeCard({ session }: { session: TestSession }) {
   return (
     <div className="mx-auto max-w-xl space-y-4">
       <div className="rounded-[14px] border border-line bg-white p-5 shadow-xs">
-        <div className="font-display text-sm font-black uppercase tracking-wide text-fg" style={{ fontStretch: "85%" }}>Reachability probe</div>
+        <div className="text-sm font-semibold text-fg">Reachability probe</div>
         {p.error ? <p className="mt-2 text-sm text-red-700">Could not load the site: {p.error}</p> : (<>
           <dl className="mt-3 grid grid-cols-[auto_auto_1fr] gap-x-8 gap-y-1">
             <dt className="text-xs text-subtle">Status</dt><dt className="text-xs text-subtle">Response</dt><dt className="text-xs text-subtle">Title</dt>
-            <dd className={`font-mono text-lg font-semibold ${p.status >= 400 ? "text-red-700" : "text-[#3e7a12]"}`}>HTTP {p.status}</dd>
+            <dd className={`font-mono text-lg font-semibold ${p.status >= 400 ? "text-red-700" : "text-emerald-700"}`}>HTTP {p.status}</dd>
             <dd className="font-mono text-lg text-fg">{p.ms} ms</dd>
             <dd className="truncate text-[15px] text-fg" title={p.title}>{p.title ? `“${p.title}”` : "—"}</dd>
           </dl>
           <div className="mt-4 flex flex-wrap gap-1.5">
-            {feats.map(([l, on]) => <span key={l} className={`rounded-full px-2.5 py-1 text-xs ring-1 ring-inset ${on ? "bg-[#f4f9e4] text-[#3e5110] ring-[#c2de63]" : "bg-sunken text-subtle line-through ring-line"}`}>{l}</span>)}
+            {feats.map(([l, on]) => <span key={l} className={`rounded-full px-2.5 py-1 text-xs ring-1 ring-inset ${on ? "bg-[#eef2ff] text-[#3730a3] ring-[#c7d2fe]" : "bg-sunken text-subtle line-through ring-line"}`}>{l}</span>)}
             {p.payments.map((x) => <span key={x} className="rounded-full bg-amber-50 px-2.5 py-1 text-xs text-amber-800 ring-1 ring-inset ring-amber-200">payments: {x}</span>)}
           </div>
         </>)}
       </div>
       {session.intake.plan && (
         <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-xs">
-          <div className="text-xs font-semibold uppercase tracking-wide text-subtle">Confirmed plan</div>
+          <div className="text-xs font-semibold text-subtle">Confirmed plan</div>
           <ul className="mt-2 list-disc space-y-0.5 pl-5">
             {session.intake.plan.flows.map((f) => <li key={f}>{{ public: "Public pages", auth: "Sign-up and login", journey: "Shopping journey" }[f] ?? f}</li>)}
             <li>{session.intake.plan.allowPlaceOrder ? "May place a Cash on Delivery order" : "Stops before placing any order"}</li>
@@ -74,8 +74,8 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
   const showRun = !!session && (running || !!run);
   const { ready: pdfReady, markDownloaded: markPdf } = usePdfReady(session?.id, !!run && !running);
   return (
-    <section className="flex min-h-0 flex-1 flex-col border-r border-line">
-      <div className="pane-title"><span className="flex items-center gap-2"><span className="step">2</span>Live browser</span>
+    <section className="flex min-h-0 flex-1 flex-col">
+      <div className="pane-title"><span className="flex items-center gap-2">Live browser</span>
         {session && cells.length > 0 && (
           <span role="tablist" aria-label="Browser view" className="flex gap-1 rounded-full bg-sunken p-0.5 shadow-[inset_0_0_0_1px_var(--color-line)]">
             <button role="tab" aria-selected={view === "live"} onClick={() => { setView("live"); setPicked(true); }} className="capsule px-3 py-1 text-xs">Live</button>
@@ -87,31 +87,41 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
       <div className="flex items-center gap-2 border-b border-line bg-sunken px-3 py-1.5">
         <span className="font-mono text-xs text-subtle">← → ⟳</span>
         <div className="flex-1 truncate rounded-sm bg-sunken px-2 py-1 font-mono text-xs text-fg-2">{live.url ?? run?.pages.at(-1) ?? session?.intake.probe.finalUrl ?? "about:blank"}</div>
-        {running && <span className="badge bg-emerald-50 text-emerald-700"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />LIVE</span>}
+        {running && !live.browserClosed && <span className="badge bg-emerald-50 text-emerald-700"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />LIVE</span>}
+        {running && live.browserClosed && <span className="badge bg-slate-100 text-fg-2">Browser closed</span>}
       </div>
+      {running && (live.module || live.browserClosed) && (
+        <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5 text-xs" role="status" aria-live="polite">
+          {live.browserClosed ? <span className="text-fg-2">All {live.module?.total ?? ""} testing modules are done. The browser is closed; the report is being written.</span> : live.module && (<>
+            <span className="badge bg-blue-50 text-blue-700">Module {live.module.index} of {live.module.total}</span>
+            <span className="font-medium text-fg">{live.module.label}</span>
+            <span className="ml-auto flex gap-0.5" aria-hidden>{Array.from({ length: live.module.total }, (_, i) => <span key={i} className={`h-1.5 w-4 rounded-full ${i + 1 < live.module!.index || (i + 1 === live.module!.index && live.module!.status === "done") ? "bg-emerald-400" : i + 1 === live.module!.index ? "animate-pulse bg-blue-500" : "bg-slate-200"}`} />)}</span>
+          </>)}
+        </div>
+      )}
       {!session ? (
-        <div className="flex flex-1 flex-col items-center justify-center bg-slate-100 text-center text-slate-800">
+        <div className="flex flex-1 flex-col items-center justify-center bg-sunken text-center text-fg-2">
           <div className="mb-3 rounded-full bg-slate-200 p-4 font-mono text-subtle">▢</div>
           <p className="font-medium text-slate-700">No active session</p>
           <p className="mt-1 max-w-xs text-sm text-subtle">Enter your website on the left. The browser runs here once you press Run.</p>
           <GridPreview g={gridSettings.data} />
         </div>
       ) : view === "grid" && cells.length ? (
-        <GridView cells={cells} sid={session.id} />
+        <GridView cells={cells} sid={session.id} finished={!!run && !running} />
       ) : !showRun ? (
-        <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100 p-6 text-slate-800"><ProbeCard session={session} /></div>
+        <div className="min-h-0 flex-1 overflow-y-auto bg-sunken p-6 text-fg-2"><ProbeCard session={session} /></div>
       ) : (<>
-        <div className="relative flex min-h-0 flex-3 items-center justify-center overflow-hidden bg-slate-200">
-          {img ? <img src={img} alt="Live view of the browser under test" className="max-h-full max-w-full object-contain shadow-sm" /> : <p className="text-sm text-subtle">Waiting for the first frame…</p>}
+        <div className="relative flex min-h-0 flex-3 items-center justify-center overflow-hidden bg-sunken p-3">
+          {img ? <img src={img} alt="Live view of the browser under test" className="max-h-full max-w-full rounded-lg object-contain shadow-[var(--shadow-pop)] ring-1 ring-line" /> : <p className="text-sm text-subtle">Waiting for the first frame…</p>}
           {flash && (
             <div className="absolute left-3 right-3 top-3 rounded-md border-2 border-crimson bg-white/95 p-2 text-sm text-slate-800 shadow-lg">
               <span className="badge mr-2 bg-crimson text-white">Screenshot captured</span>{flash.title}
             </div>
           )}
           {run && !running && (
-            <div className="absolute bottom-3 left-3 right-3 flex items-center gap-3 rounded-md bg-ink/90 px-3 py-2 text-xs text-fg">
+            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-surface/95 px-3 py-2 text-xs text-fg-2 shadow-[var(--shadow-pop)]">
               <span className={`badge ${run.outcome === "completed" ? "bg-emerald-50 text-emerald-700" : "bg-crimson/80 text-white"}`}>{run.outcome.replace("_", " ")}</span>
-              <span>{run.pages.length} pages · {run.requests} requests · {run.defects} findings · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
+              <span>{run.pages.length} pages · {run.requests} requests · {run.registry ? `${run.registry.active} confirmed defect${run.registry.active === 1 ? "" : "s"}` : `${run.defects} findings`} · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
               <a className="relative ml-auto pr-1 text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/report.pdf`} onClick={markPdf} title={pdfReady ? "The report is ready to download" : undefined}>
                 Full report (PDF){pdfReady && <span className={PDF_DOT} role="status" aria-label="The report is ready to download" />}
               </a>
@@ -160,7 +170,7 @@ function TimingPanel({ timing, total, running }: { timing?: RunTiming; total?: n
       </table>
       <p className="text-[10px] text-subtle">∥ ran at the same time as the other stages, so it does not add to the total.</p>
       <div className="rounded-sm border border-line bg-panel/50 p-2 text-fg-2">
-        <div className="mb-1 text-[10px] uppercase tracking-wider text-subtle">AI model calls</div>
+        <div className="mb-1 text-[10px] text-subtle">AI model calls</div>
         {ai.calls ? <>
           <p>{ai.calls} calls · {fmtMs(ai.totalMs)} in total · average {fmtMs(ai.avgMs)}</p>
           <p className="text-muted">{ai.textOnly} text only, {ai.withImage} with a screenshot{ai.interrupted ? ` · ${ai.interrupted} restarted by your hints` : ""}</p>
@@ -188,8 +198,8 @@ function AgentPanel({ agent, running, steps }: { agent?: AgentReport; running: b
         <span>{agent.used ? `${agent.calls} model calls` : agent.note ?? "not used"}</span>
         {agent.used && agent.note && <span className="text-amber-700">{agent.note}</span>}
       </div>
-      {agent.summary && <div className="rounded-sm border border-line bg-sunken p-2 text-fg"><div className="mb-1 text-[10px] uppercase tracking-wider text-subtle">Summary · {agent.summarySource === "ai" ? "written by the model, checked by guardrails" : "rules-based (model text was not used)"}</div>{agent.summary}</div>}
-      {agent.plannedChecks.length > 0 && <div><div className="mb-1 text-[10px] uppercase tracking-wider text-subtle">Planned checks</div><ul className="list-disc pl-4 text-fg-2">{agent.plannedChecks.map((c) => <li key={c}>{c}</li>)}</ul></div>}
+      {agent.summary && <div className="rounded-sm border border-line bg-sunken p-2 text-fg"><div className="mb-1 text-[10px] text-subtle">Summary · {agent.summarySource === "ai" ? "written by the model, checked by guardrails" : "rules-based (model text was not used)"}</div>{agent.summary}</div>}
+      {agent.plannedChecks.length > 0 && <div><div className="mb-1 text-[10px] text-subtle">Planned checks</div><ul className="list-disc pl-4 text-fg-2">{agent.plannedChecks.map((c) => <li key={c}>{c}</li>)}</ul></div>}
       {agent.goals.map((g) => (
         <details key={g.goal.id} className="rounded-sm border border-line bg-sunken/60 p-2" open={g.outcome === "fail"}>
           <summary className="flex cursor-pointer items-start gap-2">
@@ -202,7 +212,7 @@ function AgentPanel({ agent, running, steps }: { agent?: AgentReport; running: b
           </ol>
         </details>
       ))}
-      {agent.dropped.length > 0 && <div><div className="mb-1 text-[10px] uppercase tracking-wider text-subtle">Dropped by guardrails</div><ul className="list-disc pl-4 text-subtle">{agent.dropped.map((d, i) => <li key={i}>{d}</li>)}</ul></div>}
+      {agent.dropped.length > 0 && <div><div className="mb-1 text-[10px] text-subtle">Dropped by guardrails</div><ul className="list-disc pl-4 text-subtle">{agent.dropped.map((d, i) => <li key={i}>{d}</li>)}</ul></div>}
     </div>
   );
 }
@@ -210,7 +220,7 @@ function AgentPanel({ agent, running, steps }: { agent?: AgentReport; running: b
 function Pre({ label, text }: { label: string; text?: string }) {
   if (!text) return null;
   let pretty = text; try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch { /* not JSON */ }
-  return (<div><div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-subtle">{label}</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-sunken p-2 font-mono text-[11px] text-fg-2">{pretty}</pre></div>);
+  return (<div><div className="mb-0.5 text-[10px] font-semibold text-subtle">{label}</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-sunken p-2 font-mono text-[11px] text-fg-2">{pretty}</pre></div>);
 }
 function Headers({ label, h }: { label: string; h?: Record<string, string> }) {
   if (!h) return null;
@@ -228,7 +238,7 @@ export function NetworkPane({ session, live }: { session?: TestSession; live: Li
   const errors = live.network.filter((n) => n.status >= 400 || n.status === 0).length;
   return (
     <section className="flex min-h-0 flex-1 flex-col border-b border-line">
-      <div className="pane-title"><span className="flex items-center gap-2"><span className="step">3A</span>Network inspector {live.network.length > 0 && <span className="ml-1 normal-case tracking-normal text-subtle">{live.network.length} requests{errors ? `, ${errors} failing` : ""}</span>}</span>
+      <div className="pane-title"><span className="flex items-center gap-2">Network inspector {live.network.length > 0 && <span className="ml-1 normal-case tracking-normal text-subtle">{live.network.length} requests{errors ? `, ${errors} failing` : ""}</span>}</span>
         <div className="flex gap-1 normal-case tracking-normal">
           {([["all", "All"], ["xhr", "Fetch/XHR"], ["errors", "Errors"]] as const).map(([k, l]) => <button key={k} onClick={() => setFilter(k)} className={`rounded-sm px-2 py-0.5 text-[11px] ${filter === k ? "bg-brand-deep text-white" : "text-muted hover:bg-sunken"}`}>{l}</button>)}
         </div>

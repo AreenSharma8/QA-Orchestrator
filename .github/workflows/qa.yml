@@ -11,7 +11,7 @@ permissions:
 jobs:
   qa:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # the suite takes about 14 minutes; leave room for a slow runner
     services:
       postgres:   # throwaway database for the web-app API tests
         image: pgvector/pgvector:pg16
@@ -49,3 +49,14 @@ jobs:
           name: qa-report-${{ github.sha }}
           path: runs/
           retention-days: 7
+
+  images: # the production images still build and the compose file is valid (nothing is published)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: { VERSION: ci }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: sed -E 's/^([A-Z_]+)=$/\1=ci/' .env.production.example > .env.production
+      - run: docker compose --env-file .env.production -f docker-compose.prod.yml config -q
+      - run: docker compose --env-file .env.production -f docker-compose.prod.yml build api web

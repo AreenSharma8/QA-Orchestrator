@@ -132,8 +132,8 @@ test("lasting refusals (no balance, used-up free allowance) are not retried and 
 
 // ---------- free-tier quota ----------
 for (const store of ["memory", "redis"] as const) {
-  const redisUrl = process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6379";
-  const redisUp = store === "memory" ? true : await (async () => { try { const { Redis } = await import("ioredis"); const r = new Redis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 2000 }); await r.connect(); await r.ping(); r.disconnect(); return true; } catch { return false; } })();
+  const redisUrl = process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:16379";
+  const redisUp = store === "memory" ? true : await (async () => { try { const { Redis } = await import("ioredis"); const r = new Redis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 2000, retryStrategy: () => null }); r.on("error", () => {}); try { await r.connect(); await r.ping(); return true; } finally { r.disconnect(); } } catch { return false; } })();
   test(`free-tier quota (${store}): waits for room in the minute, then refuses for the rest of the day`, { skip: redisUp ? false : `no Redis at ${redisUrl}` }, async () => {
     const quota = await import("@qa/ai/quota.ts");
     const model = `mock-quota-${store}-${Date.now()}`; // a fresh counter

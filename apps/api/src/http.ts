@@ -1,13 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
+import { logEvent } from "@qa/core/log.ts";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 /** Errors thrown by the app carry `status` (400 bad input, 403, 404, 409 ...); Fastify's own carry `statusCode`. */
-export function errorHandler(e: FastifyError & { status?: number }, _req: FastifyRequest, reply: FastifyReply) {
+/** A database connection failure (Postgres down or unreachable), as opposed to a query error. */
+export function isDbDown(e: unknown): boolean {
+  const x = e as { code?: string; message?: string; errors?: unknown[] } | undefined;
+  return !!x && (["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "57P01", "57P03", "08001", "08006"].includes(String(x.code)) || /Connection terminated|connect ECONNREFUSED|the database system is (starting up|shutting down)/i.test(String(x.message)) || (Array.isArray(x.errors) && x.errors.some(isDbDown)));
+}
+export const DB_DOWN_MESSAGE = () => { let at = "the database"; try { const u = new URL(process.env.DATABASE_URL ?? ""); at = `the database at ${u.hostname}:${u.port || 5432}`; } catch { /* keep */ } return `${at} is not reachable. Start it (Docker Desktop, then docker compose up -d) and try again`; };
+export function errorHandler(e: FastifyError & { status?: number }, req: FastifyRequest, reply: FastifyReply) {
+  // Database down: say so (503), never a generic "internal error" or a missing workspace.
+  if (isDbDown(e)) return reply.code(503).send({ error: DB_DOWN_MESSAGE(), code: "db_unavailable" });
   const s = e.status ?? e.statusCode;
   const status = s && s >= 400 && s < 600 ? s : 500;
-  if (status === 500) console.error("[api]", e);
-  return reply.code(status).send({ error: status === 500 ? "internal error" : e.message });
+  if (status === 500) logEvent("error", "unexpected error", { id: req.id, route: `${req.method} ${req.routeOptions?.url ?? ""}`, err: e });
+  const code = typeof e.code === "string" && /^[a-z_]+$/.test(e.code) ? e.code : undefined; // the app's own codes, for the web app
+  return reply.code(status).send({ error: status === 500 ? "internal error" : e.message, ...(code ? { code } : {}), ...(status === 500 ? { requestId: req.id } : {}) });
 }
 
 /** JSON bodies up to `limit` bytes; an empty body is "no body" rather than an error (as with express.json). */

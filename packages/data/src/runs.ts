@@ -27,7 +27,12 @@ export const runQueue = () => (queue ??= new Queue(QUEUE, { connection: redisCon
 /** Creates the run record (refused if the session already has an active run) and hands the run to the queue. */
 export async function enqueueRun(sid: string, opts: { kind?: RunKind; createdBy?: string | null; retryOf?: string | null } = {}): Promise<RunRow> {
   const run = await createRun({ sessionId: sid, ...opts });
-  await deliver(run);
+  // Redis away or slow: the run is recorded as queued, and the worker's recovery (every minute) delivers it. The same run
+  // delivered twice is one job, so a late delivery does no harm.
+  let t: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((r) => { t = setTimeout(() => { console.warn(`[queue] Redis did not take run ${run.id} within 5 s; it is delivered when Redis answers`); r(); }, 5000); });
+  const sent = deliver(run).catch((e: Error) => console.warn(`[queue] run ${run.id} not delivered yet: ${e.message}`));
+  await Promise.race([sent, late]); clearTimeout(t);
   return run;
 }
 /** (Re)delivers an existing queued run to the queue, e.g. after a restart of an in-memory setup. */

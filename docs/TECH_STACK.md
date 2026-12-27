@@ -144,7 +144,7 @@ How it is kept safe and fast:
 | Technology | Version | Use |
 |---|---|---|
 | **Docker Desktop** | 29.10 | Postgres, Redis, ZAP, isolated runner containers |
-| **Docker Compose** | — | `docker-compose.yml` for Postgres (`127.0.0.1:15432`), Redis (`127.0.0.1:6379`) and an S3-compatible evidence store (SeaweedFS 3.97, `127.0.0.1:8333`; MinIO no longer publishes community images) |
+| **Docker Compose** | — | `docker-compose.yml` for Postgres (`127.0.0.1:15432`), Redis (`127.0.0.1:16379`) and an S3-compatible evidence store (SeaweedFS 3.97, `127.0.0.1:8333`; MinIO no longer publishes community images) |
 | **AWS SDK for JavaScript** (`@aws-sdk/client-s3`) | 3.1184 | Evidence upload/restore/retention against any S3 API (the local store, or S3 in production) |
 | Runner image | `docker/Dockerfile.runner` on `mcr.microsoft.com/playwright:v1.65.1-noble`, built by `npm run build:runner` from a staged copy (cloud-synced folders hold placeholder files Docker cannot read) | The step sandbox and its egress proxy |
 | **npm workspaces** | — | Monorepo: `apps/*`, `packages/*`, `demo-app` |
@@ -228,7 +228,7 @@ How it is kept safe and fast:
 
 ## 9. Development environment
 
-Windows 11, Node.js 24, Python 3.14, Docker Desktop 29.5, Ollama 0.40, GTX 1650 Ti (4 GB) with 8 GB RAM. Ports: web 3000, API 8080, Postgres 15432, Redis 6379, Ollama 11434.
+Windows 11, Node.js 24, Python 3.14, Docker Desktop 29.5, Ollama 0.40, GTX 1650 Ti (4 GB) with 8 GB RAM. Ports: web 3000, API 8080, Postgres 15432, Redis 16379, Ollama 11434.
 
 ## Version pinning
 

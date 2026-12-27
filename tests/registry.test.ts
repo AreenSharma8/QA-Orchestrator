@@ -58,7 +58,7 @@ test("lifecycle: resolved only when covered, reopened when back, intermittent by
   assert.equal(nextStatus("OPEN", { seen: false, covered: false }, h(true, false)).status, "OPEN", "not checked: unchanged");
   assert.equal(nextStatus("OPEN", { seen: false, covered: true }, h(true, false)).status, "RESOLVED");
   assert.equal(nextStatus("RESOLVED", { seen: true, confidence: "confirmed", covered: true }, h(true, false, true)).status, "REOPENED");
-  assert.equal(isIntermittent(h(true, false, true, false)), true); assert.equal(isIntermittent(h(true, true, false)), false);
+  assert.equal(isIntermittent(h(true, false, true, false)), true); assert.equal(isIntermittent(h(true, true, false)), false); assert.equal(isIntermittent(h(true, false, true, false, true, true, true)), false, "seen three runs in a row: no longer coming and going");
   assert.equal(nextStatus("REOPENED", { seen: true, confidence: "confirmed", covered: true }, h(true, false, true, false, true)).status, "INTERMITTENT");
   assert.equal(nextStatus(undefined, { seen: true, confidence: "observed", covered: true }, h(true)).status, "NEEDS_VERIFICATION", "a single unverified sighting");
   assert.equal(nextStatus("NEEDS_VERIFICATION", { seen: true, confidence: "observed", covered: true }, h(true, true)).status, "OPEN", "seen in two runs in a row");
@@ -163,7 +163,7 @@ test("customer report: 15 sections from the registry; what was not measured says
   const html = customerReportHtml(data);
   for (let n = 1; n <= 15; n++) assert.match(html, new RegExp(`<h2><span>${n}\.</span>`), `section ${n}`);
   assert.match(html, /Load, stress and scalability[\s\S]*NOT (TESTED|SELECTED)/, "never a result for load testing");
-  assert.match(html, /REQUIRES ACCESS/);
+  assert.match(html, /requires access/i);
   assert.match(html, new RegExp(snap.defects.find((x: { status: string }) => x.status === "REOPENED").bug));
 });
 
@@ -229,4 +229,100 @@ test("a module that was not selected cannot resolve a defect, even when the run'
   const s = scopedCoverage(structuredClone(cov), ["security", "seo"]);
   assert.equal(coveredBy(a11y, s), false, "a reused page's old axe result is not a fresh check");
   assert.equal(s.perf.size + s.passedCases.size, 0); assert.equal(s.explore, false);
+});
+
+// ---------------- identity v2 and the defect history ----------------
+test("identity v2: SHA-256 over a structured identity, the same grouping as v1, wording is not identity", async () => {
+  const { canonicalJson, fingerprintV2, identityOf, legacyFingerprint } = await import("@qa/core/defect-identity.ts");
+  const crypto = await import("node:crypto");
+  const a = triage(d({ kind: "console_error", title: "Console error: x", detail: "TypeError: cannot read properties of undefined (reading 'id') in chunk 1234" }), ctx);
+  const b = triage(d({ id: "D2", kind: "console_error", title: "Console error: y", detail: "TypeError: cannot read properties of undefined (reading 'id') in chunk 98" }), ctx);
+  assert.match(a.fingerprint, /^v2-[0-9a-f]{32}$/);
+  assert.equal(a.fingerprint, b.fingerprint, "the same message with other numbers is the same defect");
+  assert.deepEqual(a.identity, { v: 2, project: HOST, category: "console", rule: "console_error", discriminators: [a.identity.discriminators[0]] });
+  // v1 compatibility: the legacy fingerprint is exactly the triage-6 formula, so rows created before v2 are found.
+  const v1 = crypto.createHash("sha1").update([HOST, "console", "console_error", ...a.identity.discriminators].join("|")).digest("hex").slice(0, 16);
+  assert.equal(a.legacyFingerprint, v1);
+  // Different rules on the same page are different defects; key order never changes the hash.
+  const c1 = triage(d({ kind: "check_failed", title: 'Explore: a11y/color-contrast failed on ".x"', verification: "confirmed" }), ctx);
+  const c2 = triage(d({ kind: "check_failed", title: 'Explore: a11y/image-alt failed on ".x"', verification: "confirmed" }), ctx);
+  assert.notEqual(c1.fingerprint, c2.fingerprint);
+  assert.equal(canonicalJson({ b: 1, a: [2, { d: 3, c: 4 }] }), canonicalJson({ a: [2, { c: 4, d: 3 }], b: 1 }));
+  const id = identityOf("www.shop.test", "http", "http_500", ["POST", "shop.test", "/api/cart/add", "500"]);
+  assert.equal(id.project, "shop.test"); assert.equal(fingerprintV2(id), fingerprintV2({ ...id })); assert.notEqual(legacyFingerprint(id), fingerprintV2(id));
+  assert.equal(groupRun([a, b]).length, 1);
+});
+
+test("identity upgrade keeps the BUG number; every status change is recorded once in the defect history", { skip }, async () => {
+  const P = "legacy.test", lctx = { host: P };
+  // A console error: a later run that opens the same page and does not see it resolves it.
+  const err: Defect = { id: "D1", kind: "console_error", title: "Console error", detail: "ReferenceError: foo is not defined", url: `https://${P}/`, at: "", verification: "confirmed" };
+  const t = triage(err, lctx);
+  // A row created by triage-6: keyed by the v1 fingerprint, no v2 identity, BUG-0007.
+  await dbm.db().query(`INSERT INTO app_defect_registry(workspace_id, project, fingerprint, bug_no, category, check_id, title, severity, severity_reason, status, status_reason, confidence, route, history, times_seen, first_seen, first_session, triage_version)
+    VALUES ('ws_t',$1,$2,7,'console','console_error','Console error','LOW','x','OPEN','reproduced','confirmed','/','[]',1,now(),'old','triage-6')`, [P, t.legacyFingerprint]);
+  const mk = async (sid: string, defects: Defect[]) => {
+    const dir = path.join(tmp, sid); fs.mkdirSync(path.join(dir, "explore"), { recursive: true });
+    await dbm.db().query("INSERT INTO app_test_sessions(id, workspace_id, target_url, state) VALUES ($1,'ws_t',$2,'defect_detected') ON CONFLICT DO NOTHING", [sid, `https://${P}/`]);
+    fs.writeFileSync(path.join(dir, "defects.json"), JSON.stringify(defects));
+    fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify({ pages: [`https://${P}/`] }));
+    return reg.reconcileRun({ workspaceId: "ws_t", project: P, sessionId: sid, outDir: dir, at: new Date(Date.UTC(2026, 11, 10, 10, Number(sid.replace(/\D/g, "")))).toISOString() });
+  };
+  const r1 = await mk("l1", [err]);
+  assert.equal(r1.rows.length, 1, "matched through the v1 fingerprint: no second defect");
+  assert.equal(r1.rows[0].bug, "BUG-0007"); assert.equal(r1.rows[0].change, "persistent");
+  const row = (await dbm.db().query("SELECT fingerprint, fingerprint_v2, identity FROM app_defect_registry WHERE project=$1", [P])).rows[0];
+  assert.equal(row.fingerprint, t.legacyFingerprint, "the key is kept (observations and events point to it)");
+  assert.equal(row.fingerprint_v2, t.fingerprint); assert.equal(row.identity.rule, "console_error");
+  // Next run: found by v2 directly; a run that re-checked the page and did not see it resolves it.
+  const r2 = await mk("l2", []);
+  assert.equal(r2.rows[0].status, "RESOLVED");
+  await mk("l2", []); // reconciling again adds nothing
+  await reg.setManualStatus("ws_t", P, 7, "WONT_FIX", "accepted");
+  const ev = await reg.defectEvents("ws_t", P, 7);
+  assert.deepEqual(ev.map((e: { kind: string; from_status: string | null; to_status: string }) => `${e.kind}:${e.from_status ?? "-"}>${e.to_status}`),
+    ["identity_upgraded:OPEN>OPEN", "status:OPEN>RESOLVED", "manual:RESOLVED>WONT_FIX"]);
+  // A new defect starts its history with "created" and gets a v2 key.
+  const r3 = await mk("l3", [{ ...err, id: "D5", detail: "ReferenceError: bar is not defined" }]);
+  const fresh = r3.rows.find((x) => x.bug !== "BUG-0007")!;
+  assert.match(fresh.fingerprint, /^v2-/); assert.equal(fresh.bug, "BUG-0008");
+  assert.deepEqual((await reg.defectEvents("ws_t", P, 8)).map((e: { kind: string }) => e.kind), ["created"]);
+});
+
+test("one number everywhere: the registry, the run summary and the PDF cover count the same confirmed defects, also after a person's triage", { skip }, async () => {
+  const { isCounted } = await import("@qa/core/triage.ts"), { buildBugDocs, bugRows } = await import("@qa/reports/bug-doc.ts"), { reportPdfHtml } = await import("@qa/reports/report-html.ts");
+  await run("s50", [contrast("D1", "/about"), { ...cart500, id: "D2" }], { a11y: ["/about"] });
+  const r = await run("s51", [contrast("D1", "/about"), { id: "D3", kind: "expectation_failed", title: "AI check not met: a badge", detail: "", url: `https://${HOST}/`, at: "" }], { a11y: ["/about"] }); // cart/add not checked: carried over
+  const dir = path.join(tmp, "s51"); await dbm.db().query("UPDATE app_test_sessions SET run='{\"defects\": 2}' WHERE id='s51'");
+  await dbm.db().query("INSERT INTO app_messages(session_id, role, body) VALUES ('s51','system',$1)", [JSON.stringify({ text: reg.finishedText(1, 2, r.counts), run: true })]);
+  fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify({ pages: ["x"], requests: 2 }));
+  const cover = () => { const s = JSON.parse(fs.readFileSync(path.join(dir, "registry.json"), "utf8")), rows = bugRows(buildBugDocs({ dir, project: HOST, defects: s.defects.filter((x: { seenThisRun: boolean }) => x.seenThisRun || isCounted(x as never)), summary: {}, consoleMsgs: [], image: () => undefined } as never));
+    const html = reportPdfHtml([], { title: "T", target: "t", runId: "s51" } as never, { bugs: { rows, html: "", css: "" } });
+    return { active: s.counts.active as number, kpi: Number(/<b>(\d+)<\/b><span>confirmed defects/.exec(html)![1]), listed: Number(/Confirmed defects \((\d+)\)/.exec(html)?.[1] ?? 0) }; };
+  const a = cover(); assert.ok(a.active >= 1); assert.deepEqual([a.kpi, a.listed], [a.active, a.active], "raw findings: 2, but only confirmed ones are counted");
+  assert.equal(a.active, r.counts.active);
+  const one = r.rows.find((x) => isCounted(x))!, row = (await reg.setManualStatus("ws_t", HOST, one.bug_no, "FALSE_POSITIVE", "checked by hand"))!;
+  assert.equal(await reg.syncSnapshot("s51", dir, [row]), true);
+  const b = cover(); assert.equal(b.active, a.active - 1); assert.deepEqual([b.kpi, b.listed], [b.active, b.active]);
+  assert.equal((await dbm.db().query("SELECT run->'registry'->>'active' AS n FROM app_test_sessions WHERE id='s51'")).rows[0].n, String(b.active), "the badge on the run's page");
+  assert.equal(reg.countsOf(await reg.projectRegistry("ws_t", HOST)).active, b.active, "the defects page");
+  const said = (await dbm.db().query("SELECT body->>'text' AS t FROM app_messages WHERE session_id='s51'")).rows[0].t as string;
+  assert.match(said, b.active ? new RegExp(`: ${b.active} confirmed defect`) : /no confirmed defects/, "the chat's closing message"); assert.doesNotMatch(said, /raw|finding/);
+});
+
+test("tickets: one draft per confirmed defect, also for one that is open since an earlier run; none for a finding that is not a defect", { skip }, async () => {
+  const { isCounted } = await import("@qa/core/triage.ts"), { createDrafts, listDrafts } = await import("@qa/reports/jira.ts");
+  const was = process.env.QA_WEB_RUNS_DIR; process.env.QA_WEB_RUNS_DIR = tmp;
+  try {
+    const defects: Defect[] = [contrast("D1", "/about"), { id: "D2", kind: "expectation_failed", title: "AI check not met: a badge", detail: "", url: `https://${HOST}/`, at: "" }];
+    await run("s52", [contrast("D1", "/about"), { id: "D2", kind: "page_error", title: "TypeError: pay is not a function", detail: "TypeError: pay is not a function at pay.js", url: `https://${HOST}/pay`, at: "2026-12-09T10:00:00Z", verification: "confirmed" }], { a11y: ["/about"] });
+    const r = await run("s53", defects, { a11y: ["/about"] }), sure = r.rows.filter(isCounted).map((x) => x.bug).sort();
+    await dbm.db().query("INSERT INTO app_drafts(id, workspace_id, session_id, defect_id, summary, description, priority) VALUES ('dr_mine','ws_t','s53','D1','my own words','text','High')").catch((e) => { throw e; });
+    await createDrafts("ws_t", "s53"); const list = await listDrafts("ws_t", "s53") as { bug: string; defect_id: string; summary: string; description: string; earlier: boolean; priority: string }[];
+    assert.equal(list.length, r.counts.active, "as many tickets as confirmed defects"); assert.deepEqual(list.map((x) => x.bug).sort(), sure);
+    if (sure.length) { const mine = list.find((x) => x.defect_id === "D1"); if (mine) assert.equal(mine.summary, "my own words", "an edited draft is kept"); }
+    const old = list.find((x) => x.earlier); assert.ok(old, "the error of the earlier run"); assert.match(old!.description, /pay is not a function/); assert.match(old!.defect_id, /^BUG-\d+/);
+    assert.ok(!list.some((x) => /badge/.test(x.summary)), "an AI judgment gets no ticket");
+    assert.equal((await createDrafts("ws_t", "s53")).length, list.length, "asking again adds nothing");
+  } finally { if (was === undefined) delete process.env.QA_WEB_RUNS_DIR; else process.env.QA_WEB_RUNS_DIR = was; }
 });

@@ -1,14 +1,43 @@
 export class ApiError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
 
-/** Same-origin fetch to the orchestrator (proxied). Unsafe methods carry the CSRF header the server requires. */
+/** Requests the server does once per Idempotency-Key: safe to send again when the answer got lost. */
+const ONCE = /^\/(sessions|sessions\/[^/]+\/start|runs\/[^/]+\/retry|drafts\/[^/]+\/push)$/;
+/** Requests that wait for a model, Jira or a tested site. */
+const LONG = /\/(ai|push|test|check)$|\/messages$/;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Same-origin fetch to the orchestrator (proxied). Unsafe methods carry the CSRF header the server requires. Every
+ * request has a time limit. Starting or retrying a run, creating a session and pushing to Jira carry an
+ * Idempotency-Key, and are sent again when the connection was lost: the server still does them only once.
+ */
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
-  const res = await fetch(`/api${path}`, {
-    method, credentials: "same-origin", cache: "no-store",
-    headers: { ...(init.body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-qa-csrf": "1" } : {}) },
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-  });
-  const data = await res.json().catch(() => undefined);
+  const once = method === "POST" && ONCE.test(path), key = once ? newKey() : undefined;
+  for (let left = once ? 3 : 0; ; left--) {
+    try { return await send<T>(path, method, init.body, key); }
+    catch (e) {
+      const again = e instanceof ApiError && (e.code === "unreachable" || e.code === "in_progress");
+      if (!again || left <= 0) throw e;
+      await pause(e.code === "in_progress" ? 3000 : 1000);
+    }
+  }
+}
+/** crypto.randomUUID needs https or localhost; getRandomValues works everywhere. */
+const newKey = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function send<T>(path: string, method: string, body: unknown, key?: string): Promise<T> {
+  let res: Response, data: unknown;
+  try {
+    res = await fetch(`/api${path}`, {
+      method, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(LONG.test(path) ? 300_000 : method === "GET" ? 30_000 : 90_000),
+      headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-qa-csrf": "1" } : {}), ...(key ? { "idempotency-key": key } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    data = await res.json().catch((e: Error) => { if (e.name === "TimeoutError") throw e; return undefined; });
+  } catch (e) {
+    if ((e as Error).name === "TimeoutError") throw new ApiError(504, "the server took too long to answer; try again", "timeout");
+    throw new ApiError(0, "the orchestrator API could not be reached", "unreachable");
+  }
   if (!res.ok) {
     // No JSON error from the orchestrator: the proxy could not reach it (it answers 5xx with a page). Status 0 = unreachable.
     if (!data || typeof (data as { error?: unknown }).error !== "string") throw new ApiError(0, "the orchestrator API could not be reached", "unreachable");
@@ -16,10 +45,13 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   }
   return (data ?? {}) as T;
 }
+/** One page of a long list; `next` is the cursor of the following page (null: that was all). */
+export interface Page<T> { items: T[]; next: string | null }
 
 export type Role = "owner" | "admin" | "member";
 export interface Me { user: { id: string; email: string; name: string; role: Role; mustChangePassword: boolean; sso: boolean }; workspaceId: string; workspaces: { id: string; name: string; role: Role }[] }
-export interface Option { value: string; label: string; /** Second line (what it covers). */ hint?: string; /** Support badge: available, partial, not_available, requires_access. */ badge?: string; /** What this version runs, or what it needs. */ note?: string }
+export interface ModuleReadiness { runs: "yes" | "limited" | "no"; reason?: string; fix?: { profile?: string; settings?: string } }
+export interface Option { value: string; label: string; /** Second line (what it covers). */ hint?: string; /** Support badge: available, partial, not_available, requires_access. */ badge?: string; /** What this version runs, or what it needs. */ note?: string; /** Testing modules: whether it will run, per scan profile. */ readiness?: Record<string, ModuleReadiness> }
 export type Question =
   | { id: string; kind: "confirm"; prompt: string; required: true }
   | { id: string; kind: "choice"; prompt: string; options: Option[]; required: boolean; default?: string }
@@ -56,12 +88,12 @@ export interface NetEntry { id: number; method: string; url: string; status: num
 export interface Defect { id: string; kind: string; title: string; detail: string; url: string; at: string; screenshot?: string; consoleShot?: string; networkShot?: string; highlighted?: boolean; requestId?: number; source?: "rules" | "ai";
   verification?: "confirmed" | "suspected" | "not_reproduced" | "unverified"; verificationNote?: string; regression?: string }
 /** WICE: the walk-through's live counters (discovery, testing and verification apart) and the manager's lanes. */
-export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
+export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; /** checked in this run (not reused) */ inspectedNow?: number; /** distinct problems among the failed cases */ problems?: number; /** distinct test cases run (executed counts page checks) */ casesRun?: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
 export interface AgentsView { queued: number; started: number; done: number; failed: number; deferred: number; lanes: { lane: number; state: "idle" | "busy" | "closed"; task?: string; kind?: string; since?: number; done: number; failed: number }[] }
 export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }
 export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
 export interface Step { text: string; status: "info" | "pass" | "fail" | "warn"; at: string }
-export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport; timing?: RunTiming }
+export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport; timing?: RunTiming; /** Confirmed defects (the number every screen and report shows); `defects` counts raw findings. */ registry?: { active: number } }
 export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null }
 export interface VaultItem { id: string; name: string; kind: "username" | "password" | "token" | "other"; hint: string; created_at: string }
 export interface Member { id: string; email: string; name: string; role: Role; active: boolean; sso: boolean; has_password: boolean }
@@ -87,6 +119,13 @@ export interface RegistryCounts {
   thisRun: { seen: number; new: number; reopened: number; resolved: number; persistent: number };
 }
 export interface RegistryProject { project: string; total: number; active: number; updated_at: string }
+/** The latest completed run of a site, as the Defects page shows it. */
+export interface LatestRun { sessionId: string; at: string; thisRun: { new: number; persistent: number; reopened: number; resolved: number } | null; modules: ModuleResult[]; seen: number[]; changes: Record<number, string> }
+/** One defect's evidence: the latest run that checked it, and the occurrences of the latest run that saw it. */
+export interface DefectEvidence {
+  bug: string; latest?: { sessionId: string; at: string; seen: boolean; covered: boolean; status: string; reason?: string }; seenIn?: { sessionId: string; at: string };
+  occurrences: { id: string; title: string; url: string; page: string; screenshot?: string; steps: string[]; expected?: string; actual?: string; detail: string; environment?: string }[];
+}
 
 /** One testing module in one run (the registry snapshot). NOT_TESTED / NOT_SELECTED / REQUIRES_ACCESS are never passed. */
-export interface ModuleResult { id: string; label: string; support: string; selected: boolean; ran: boolean; status: "PASSED" | "FAILED" | "WARNING" | "NOT_TESTED" | "NOT_SELECTED" | "REQUIRES_ACCESS"; active: number; unconfirmed: number; detail: string }
+export interface ModuleResult { id: string; label: string; support: string; selected: boolean; ran: boolean; status: "PASSED" | "FAILED" | "WARNING" | "PARTIAL" | "NOT_TESTED" | "NOT_SELECTED" | "REQUIRES_ACCESS"; active: number; unconfirmed: number; detail: string; tests?: { planned: number; executed: number; passed: number; failed: number; skipped: number; blocked: number; carriedOver: number; timedOut?: number; inconclusive?: number; flaky?: number; percent?: number } }

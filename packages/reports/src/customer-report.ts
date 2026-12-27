@@ -3,28 +3,48 @@
  * charts drawn in HTML/CSS, the verified defect registry with evidence, history across runs, and methodology.
  * Built only from measured data; anything not measured says NOT TESTED / NOT AVAILABLE / REQUIRES ACCESS.
  */
+import { placeOf, BUG_DOC_CSS, bugDocsHtml, optionalHtml, toCheckHtml, type BugDoc } from "./bug-doc.ts";
+import { COVERAGE_CSS, coverageRows, coverageTableHtml, type CoverageRow } from "./coverage-table.ts";
+import type { ModuleResult } from "@qa/data/registry.ts";
+import { formatMetric, rate, type LatencyMetric, type PageTiming } from "@qa/core/latency-rules.ts";
 export type Sev = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
-export interface ReportDefect {
+export interface ReportDefect { /** the registry's check id */ check?: string;
   /** Testing module (packages/core/src/modules.ts). */ module?: string;
   bug: string; title: string; severity: Sev; severityReason: string; status: string; statusReason: string; category: string; firstParty: boolean;
   confidence: string; pages: string[]; environments: string[]; firstSeen: string; lastSeen: string | null; timesSeen: number; seenThisRun: boolean; change?: string;
   expected?: string; actual?: string; steps?: string[]; url?: string; evidence?: { label: string; dataUrl: string }[]; evidenceIds?: string[];
 }
 export interface CustomerReportData {
+  /** Section 11: one JIRA-style bug document per defect (bug-doc.ts). */ bugDocs?: BugDoc[];
   ids: { project: string; reportId: string; runId: string; websiteVersion: string; generatedAt: string };
   site: string; startedAt?: string; durationMs?: number; browser?: string; scanProfile: string; scanProfileSummary: string; model?: string;
   counts: { active: number; bySeverity: Record<Sev, number>; needsVerification: number; suspected: number; resolved: number; informational: number; thisRun: { new: number; persistent: number; reopened: number; resolved: number } };
   coverage?: { pagesDiscovered: number; pagesInspected: number; pagesNotReached: number; elementsDiscovered: number; untested: string[] };
   functional: { total: number; passed: number; failed: number; skipped: number; failedRows: { id: string; name: string; expected?: string; actual?: string; bug?: string }[]; journey: { name: string; result: string }[] };
   performance: { path: string; scores?: Record<string, number>; metrics?: { fcpMs: number; lcpMs: number; tbtMs: number; cls: number; speedIndexMs: number }; error?: string }[];
+  /** Load (load.json), reliability (reliability.json), database (data.json), telemetry (telemetry.json). */
+  load?: { ran: boolean; note: string; mode?: string; requests?: number; rps?: number; errorRatePct?: number; p50Ms?: number; p95Ms?: number; p99Ms?: number; stoppedBy?: string; approval?: { approvedBy: string; expiresAt: string } } | null;
+  reliability?: { scenario: string; path: string; intercepted: number; error?: string; assertions: { id: string; actual: string; passed: boolean; advisory?: boolean }[] }[];
+  data?: { ran: boolean; note: string; database?: string; tables?: number; findings?: { check: string; severity: string; object: string; detail: string }[] } | null;
+  telemetry?: { ran: boolean; note: string; source?: string; series?: { id: string; ok: boolean; note?: string; min?: number; max?: number; avg?: number; points: number }[]; findings?: { id: string; severity: string; detail: string }[] } | null;
+  /** The session's coverage graph statistics (coverage-graph.json, core/coverage-graph.ts). */
+  coverageGraph?: import("@qa/core/coverage-graph.ts").CoverageStats;
+  /** API contract testing (contract.json, runner/api/contract.ts). */
+  contract?: { ran?: boolean; note?: string; source?: string; title?: string; version?: string; operations?: number; results?: { operation: string; assertions: { id: string; status: string; expected: string; actual: string }[] }[]; notExercised?: { operation: string; safe: boolean }[]; undocumented?: string[] } | null;
+  /** The latency engine's page timings (core/latency-rules.ts). */
+  latency?: PageTiming[];
   api: { total: number; byClass: Record<string, number>; p50?: number; p95?: number; failures: { method: string; path: string; status: number; host: string; firstParty: boolean }[] } | null;
   security: { ran: boolean; note?: string; findings: { risk: string; title: string; where: string }[] };
   defects: ReportDefect[];
   history: { runId: string; at: string; seen: number; newCount: number; resolvedCount: number; profile?: string; current: boolean }[];
   consistency?: { ok: boolean; checks: number; failures: string[] };
   /** Testing modules of the run: selected or not, and what each did. */
-  modules?: { id: string; label: string; support: string; selected: boolean; ran: boolean; status: string; active: number; unconfirmed: number; detail: string }[];
+  /** Each testing module's result in the run (registry.json), the source of the coverage table. */ modules?: ModuleResult[];
   seo?: { robots: { status: number; sitemaps: string[] }; sitemap: { url: string; status: number; urls: number }; pages: { path: string; title?: string; description?: string; canonical?: string; noindex: boolean; h1: number; error?: string }[] };
+  /** Requirements traceability (traceability.json): each requirement mapped to the tests that cover it (core/traceability.ts). */
+  traceability?: { rows: { id: string; text: string; status: "covered" | "covered_failing" | "not_covered"; tests: string[]; defects: string[]; pages: string[] }[]; total: number; covered: number; failing: number; notCovered: number; percentCovered?: number };
+  /** Exploratory testing notes (exploration.json): charters per area and a timeline (core/exploration.ts). */
+  exploration?: { charters: { area: string; mission: string; pages: string[]; findings: number; coverage: string }[]; timeline: { at: string; kind: string; note: string }[]; areas: number; summary: string };
 }
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
@@ -53,6 +73,15 @@ const REMEDY: Record<string, string> = {
   performance: "Reduce render-blocking resources and long main-thread tasks; re-measure with several loads.",
 };
 
+/** Section 11 with bug documents: an index of the defects shown, then one JIRA-style bug report per defect, same order. */
+function bugSection(shown: ReportDefect[], docs: BugDoc[], counted: (x: ReportDefect) => boolean, tbl: (head: string[], rows: string[][]) => string, cov?: CoverageRow[]) {
+  const by = new Map(docs.map((b) => [b.bugId, b]));
+  // A bug page for each confirmed defect; useful notes in one short list.
+  const all = shown.map((x) => ({ x, b: by.get(x.bug) })).filter((y): y is { x: ReportDefect; b: BugDoc } => !!y.b);
+  const ordered = all.filter((y) => counted(y.x)).map((y) => y.b), rest = all.filter((y) => !counted(y.x)).map((y) => y.b), optional = toCheckHtml(rest.filter((b) => b.toCheck)) + optionalHtml(rest.filter((b) => !b.toCheck));
+  if (!ordered.length) return `<p class="muted">No defects.</p>${optional}`;
+  return `${tbl(["ID", "Summary", "Priority", "Severity", "Status"], ordered.map((b) => [`<b style="white-space:nowrap">${esc(b.bugId)}</b>`, esc(b.summary), esc(b.priority), esc(b.severity), esc(b.status)]))}${bugDocsHtml(ordered, cov)}${optional}`;
+}
 export function customerReportHtml(d: CustomerReportData): string {
   // Testing modules: the report covers the modules chosen for the run; the others say NOT SELECTED (never passed).
   const mods = d.modules, isSel = (id: string) => !mods || !!mods.find((m) => m.id === id)?.selected;
@@ -62,7 +91,11 @@ export function customerReportHtml(d: CustomerReportData): string {
   // Headline counts for the selected modules, from the same registry snapshot (equal to the registry's when every module is selected).
   const scoped = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 } as Record<Sev, number>; for (const x of active) scoped[x.severity]++;
   const c = { ...d.counts, active: active.length, bySeverity: scoped }, outOfScope = d.counts.active - active.length;
-  const passRate = d.functional.total ? Math.round((d.functional.passed / Math.max(1, d.functional.passed + d.functional.failed)) * 100) : undefined;
+  // The functional module's own accounting when the run has it (the same numbers as the coverage table), else the test cases.
+  const fnTests = mods?.find((m) => m.id === "functional")?.tests;
+  const fn = fnTests ? { passed: fnTests.passed, failed: fnTests.failed, runNow: fnTests.executed, reused: fnTests.carriedOver }
+    : { passed: d.functional.passed, failed: d.functional.failed, runNow: d.functional.passed + d.functional.failed, reused: d.functional.skipped };
+  const passRate = fn.passed + fn.failed ? Math.round((fn.passed / (fn.passed + fn.failed)) * 100) : undefined;
   const lh = d.performance.filter((p) => p.metrics);
   const verdict = c.bySeverity.CRITICAL ? "Not ready: at least one critical defect affects users or data." : c.bySeverity.HIGH ? "Needs attention before release: high-severity defects in core flows." : c.active ? "Acceptable with fixes: only medium or low-severity defects are open." : "No confirmed active defects in the tested scope.";
   const section = (n: number, title: string, sub: string, body: string) => `<section class="sec"><h2><span>${n}.</span> ${esc(title)}</h2><p class="sub">${esc(sub)}</p>${body}</section>`;
@@ -77,9 +110,9 @@ export function customerReportHtml(d: CustomerReportData): string {
   </section>`;
 
   const s1 = section(1, "Executive summary", "A decision-oriented overview. Counts come from the defect registry: one row per unique defect, whatever the number of pages or runs it appeared on.",
-    `<div class="kpis">${kpi(c.active, "Confirmed active defects", "dark")}${kpi(c.bySeverity.CRITICAL, "Critical")}${kpi(c.bySeverity.HIGH, "High")}${kpi(passRate === undefined ? "—" : `${passRate}%`, `Functional pass rate${d.functional.skipped ? ` · ${d.functional.skipped} carried over` : ""}`)}</div>
+    `<div class="kpis">${kpi(c.active, "Confirmed active defects", "dark")}${kpi(c.bySeverity.CRITICAL, "Critical")}${kpi(c.bySeverity.HIGH, "High")}${kpi(passRate === undefined ? "—" : `${passRate}%`, `Functional pass rate · ${fn.runNow} run now${fn.reused ? `, ${fn.reused} reused, not re-tested` : ""}`)}</div>
      ${bars("Active defects by severity", "unique defects", `Only reproduced, first-party defects are counted; third-party errors, suggestions and measurements are listed separately.${outOfScope ? ` ${outOfScope} more active defect(s) of this site belong to modules not selected for this run (see the Defects page).` : ""}`, SEVS.map((s) => ({ label: s[0] + s.slice(1).toLowerCase(), value: c.bySeverity[s], cls: sevClass[s] })))}
-     ${mods ? `<h3>Testing modules</h3>${tbl(["Module", "Status", "In this run"], mods.map((m) => [`<b>${esc(m.label)}</b>`, `<span class="ms ms-${esc(m.status.toLowerCase())}">${esc(m.status.replace("_", " "))}</span>`, esc(m.detail)]))}<p class="note">PASSED means the module ran and found no confirmed defect; NOT TESTED, NOT SELECTED and REQUIRES ACCESS are never counted as passed.</p>` : ""}
+     ${mods ? `<h3>Test coverage</h3>${coverageTableHtml(coverageRows(mods))}` : ""}
      ${tbl(["Assessment area", "Outcome", "Interpretation"], [
        ["Functional testing", d.functional.total ? `${d.functional.passed} passed / ${d.functional.passed + d.functional.failed} executed` : "NOT TESTED", `${d.functional.failed ? `${d.functional.failed} failed; confirmed ones are in the defect registry (section 11).` : "No failed checks."}${d.functional.skipped ? ` ${d.functional.skipped} not re-run: their page was unchanged and they passed in the previous run.` : ""}`],
        ["Performance", lh.length ? `LCP ${lh.map((p) => fmtMs(p.metrics!.lcpMs)).join(" / ")}` : "NOT TESTED", lh.length ? `Lighthouse (desktop, one load per page) on ${lh.length} page(s).` : "Lighthouse did not run in this scan profile."],
@@ -100,24 +133,39 @@ export function customerReportHtml(d: CustomerReportData): string {
   const s3 = section(3, "Functional testing", "Generated test cases and the site's journeys: expected versus observed.", !isSel("functional") ? notSel("Functional testing") : `
     <div class="kpis">${kpi(d.functional.total, "Test cases")}${kpi(d.functional.passed, "Passed")}${kpi(d.functional.failed, "Failed")}${kpi(d.functional.skipped, "Carried over (page unchanged)")}</div>
     ${tbl(["Test", "Expected", "Observed", "Defect"], d.functional.failedRows.slice(0, 30).map((r) => [`<b>${esc(r.id)}</b> ${esc(r.name)}`, esc(r.expected ?? ""), esc(r.actual ?? ""), r.bug ? `<b>${esc(r.bug)}</b>` : `<span class="muted">not confirmed</span>`]))}
+    ${d.coverageGraph ? (() => { const c = d.coverageGraph; return `<h3>UI state coverage</h3><div class="kpis">${kpi(c.uniqueStates, "UI states")}${kpi(c.elementsFound - c.ignored, "Controls to test")}${kpi(`${c.percent}%`, "Tested")}${kpi(c.failed, "Failed")}</div>
+    <p class="small">Every distinct screen state (a page, or the same page with a drawer, modal or tab open) and every control on it, tested once for the whole session: a link by its destination, a header or footer control once for every page. ${c.globalTestedOnce} site-wide control(s) were tested once instead of on each page; ${c.unvisited} were left untested by the run's time or step budget; ${c.ignored} were not to be used (guardrails, other sites). By engine: ${Object.entries(c.byEngine).map(([k, v]) => `${esc(k)} ${v}`).join(", ") || "none"}.</p>`; })() : ""}
     ${d.functional.journey.length ? `<h3>Journey steps</h3>${tbl(["Step", "Result"], d.functional.journey.map((j) => [esc(j.name), `<span class="res r-${esc(j.result)}">${esc(j.result.toUpperCase())}</span>`]))}` : ""}`);
 
-  const s4 = section(4, "Performance and page loading", "Lighthouse lab measurements (desktop, one load per page). Field metrics such as INP need real-user data.", !isSel("performance") ? notSel("Performance testing") : lh.length || d.performance.length ? `
+  const tr = d.traceability;
+  const trStatus = (s: string) => s === "covered" ? `<span class="sev s-low">Covered</span>` : s === "covered_failing" ? `<span class="sev s-high">Covered, failing</span>` : `<span class="sev s-crit">No test</span>`;
+  const sTrace = !tr ? "" : `<section class="sec"><h2>Requirements traceability</h2><p class="sub">Each requirement you gave, matched to the tests, defects and pages about it. A requirement with no test is a coverage gap a reviewer should close.</p>
+    <div class="kpis">${kpi(tr.total, "Requirements")}${kpi(tr.covered, "Covered")}${kpi(tr.failing, "Covered, failing", tr.failing ? "bad" : "")}${kpi(tr.notCovered, "No test", tr.notCovered ? "bad" : "")}${kpi(tr.percentCovered === undefined ? "—" : `${tr.percentCovered}%`, "Have a test")}</div>
+    ${tbl(["Requirement", "Status", "Tests / evidence", "Related pages"], tr.rows.map((r) => [`<b>${esc(r.id)}</b> ${esc(r.text)}`, trStatus(r.status), esc([...r.tests, ...r.defects].slice(0, 4).join("; ") || "—"), esc(r.pages.slice(0, 4).join(", ") || "—")]))}</section>`;
+
+  const ex = d.exploration;
+  const sExplore = !ex ? "" : `<section class="sec"><h2>Exploratory testing notes</h2><p class="sub">The run's exploration recorded as a reviewer would: a charter (mission) per area of the site, and a timeline of the notable observations. ${esc(ex.summary)}</p>
+    ${tbl(["Area", "Mission", "Pages", "Findings", "Coverage"], ex.charters.map((c) => [`<b>${esc(c.area)}</b>`, esc(c.mission), String(c.pages.length), c.findings ? `<b>${c.findings}</b>` : "0", esc(c.coverage)]))}
+    ${ex.timeline.filter((t) => t.kind === "finding").length ? `<h3 class="msub">Notable observations</h3><ul class="notes">${ex.timeline.filter((t) => t.kind === "finding").slice(0, 30).map((t) => `<li>${esc(t.note)}</li>`).join("")}</ul>` : ""}</section>`;
+
+  const s4 = section(4, "Performance and page loading", "Lighthouse lab measurements (desktop) and the latency engine's timing of every measured page (web.dev thresholds). Field metrics such as INP need real-user data.", !isSel("performance") ? notSel("Performance testing") : lh.length || d.performance.length ? `
     ${tbl(["Page", "Performance", "FCP", "LCP", "TBT", "CLS", "Speed Index"], d.performance.map((p) => p.metrics ? [esc(p.path), `${Math.round((p.scores?.performance ?? 0) * 100)}`, fmtMs(p.metrics.fcpMs), fmtMs(p.metrics.lcpMs), fmtMs(p.metrics.tbtMs), p.metrics.cls.toFixed(2), fmtMs(p.metrics.speedIndexMs)] : [esc(p.path), "NOT AVAILABLE", "", "", "", "", esc(p.error ?? "")]))}
     ${lh.length ? bars("Largest Contentful Paint by page", "milliseconds (lower is better; good ≤ 2,500 ms)", "One measurement per page; repeated loads give a more stable value.", lh.map((p) => ({ label: p.path, value: p.metrics!.lcpMs, display: fmtMs(p.metrics!.lcpMs), cls: p.metrics!.lcpMs > 4000 ? "s-high" : p.metrics!.lcpMs > 2500 ? "s-med" : "s-low" }))) : ""}
-    ${notTested("TTFB, INP, resource waterfall", "NOT AVAILABLE in this report version (TTFB needs the HAR timing phases; INP needs field data).")}` : notTested("Performance", "Lighthouse did not run in this scan profile (quick scans skip it)."));
+    ${latencyTable(d.latency)}
+    ${notTested("INP", "NOT AVAILABLE: Interaction to Next Paint needs real interactions or field data.")}` : d.latency?.length ? latencyTable(d.latency) : notTested("Performance", "Lighthouse did not run in this scan profile and no page was measured."));
 
-  const s5 = section(5, "Load, stress and scalability", "Run only with explicit authorization, agreed traffic limits and a safe test environment.", !isSel("load") ? notSel("Load & stress testing") : notTested("Load, stress and scalability", "NOT TESTED — requires the owner's written authorization and agreed limits (virtual users, duration, stop thresholds). Capacity cannot be inferred from functional browsing."));
+  const s5 = section(5, "Load, stress and scalability", "Run only with the owner's approval record: exact target, users, requests per second, duration, stop thresholds and an expiry.", !isSel("load") ? notSel("Load & stress testing") : loadSection(d.load));
 
   const a = d.api;
-  const s6 = section(6, "API and backend", "The API calls the browser made during the run, by status class and response time. Schema and contract checks need an OpenAPI description.", !isSel("api") ? notSel("API & backend testing") : a ? `
+  const s6 = section(6, "API and backend", "The API calls the browser made during the run, by status class and response time, and checked against the site's API description (OpenAPI) when there is one.", !isSel("api") ? notSel("API & backend testing") : a ? `
     <div class="kpis">${kpi(a.total, "API calls observed")}${kpi(fmtMs(a.p50), "Median response")}${kpi(fmtMs(a.p95), "95th percentile")}${kpi(a.failures.filter((f) => f.firstParty).length, "First-party failures")}</div>
     ${bars("API responses by status class", "requests", "As observed by the browser during the run (not a load test).", Object.entries(a.byClass).map(([k, v]) => ({ label: k, value: v, cls: k.startsWith("5") ? "s-high" : k.startsWith("4") ? "s-med" : "s-low" })))}
     ${tbl(["Request", "Status", "Party"], a.failures.slice(0, 20).map((f) => [`<code>${esc(f.method)} ${esc(f.path)}</code>`, String(f.status), f.firstParty ? "first-party" : `third-party (${esc(f.host)})`]))}
-    ${notTested("Response schemas, invalid payloads, authorization (IDOR)", "NOT TESTED in this version; planned with Schemathesis-style checks.")}` : notTested("API", "No API calls were recorded."));
+    ${contractSection(d.contract)}
+    ${notTested("Invalid payloads, authorization between accounts (IDOR), rate limits", "NOT TESTED: these send requests the site did not make and need an authorized test environment and a second test account.")}` : notTested("API", "No API calls were recorded."));
 
-  const s7 = section(7, "Infrastructure and architecture", "These need the owner's telemetry; a public URL alone cannot measure them.",
-    !isSel("infrastructure") && !isSel("data") ? notSel("Infrastructure, database and data integrity") : tbl(["Area", "Status", "What is needed"], [["Load balancing, failover", "REQUIRES ACCESS", "Topology and health endpoints, or a staging environment"], ["Server CPU and memory", "REQUIRES ACCESS", "Prometheus / cloud metrics during a load test"], ["Database performance, connection pools", "REQUIRES ACCESS", "Database metrics or OpenTelemetry traces"], ["Caching, queues", "REQUIRES ACCESS", "Cache hit ratios and queue depth metrics"]].map((r) => r.map(esc))));
+  const s7 = section(7, "Infrastructure and data integrity", "These need the owner's connections: telemetry (Prometheus) and a read-only test or replica database. A public URL alone cannot measure them.",
+    !isSel("infrastructure") && !isSel("data") ? notSel("Infrastructure, database and data integrity") : `${isSel("infrastructure") ? telemetrySection(d.telemetry) : ""}${isSel("data") ? dataSection(d.data) : ""}`);
 
   const s8 = section(8, "Security assessment", "Authorized, non-destructive checks. A signal is not a confirmed vulnerability until verified.", !isSel("security") ? notSel("Security testing") : d.security.ran
     ? tbl(["Risk", "Finding", "Where"], d.security.findings.slice(0, 30).map((f) => [esc(f.risk), esc(f.title), `<span class="small">${esc(f.where)}</span>`])) + (d.defects.some((x) => x.category === "security") ? `<p class="small">Access-control defects are in the registry (section 11).</p>` : "")
@@ -132,14 +180,13 @@ export function customerReportHtml(d: CustomerReportData): string {
       <div class="kpis">${kpi(seo.pages.length, "Pages read")}${kpi(seo.robots.status && seo.robots.status < 400 ? "present" : "missing", "robots.txt")}${kpi(seo.sitemap.urls || "missing", "Sitemap URLs")}${kpi(seo.pages.filter((p) => !p.error && p.title && p.description && p.canonical).length, "Pages with title, description and canonical")}</div>
       ${tbl(["ID", "Severity", "Issue", "Pages", "Status"], vis.filter((x) => x.category === "seo").map(row9))}`));
 
-  const s10 = section(10, "Reliability and resilience", "Failure scenarios need controlled fault injection in a test environment.",
-    !isSel("reliability") ? notSel("Reliability & resilience") : tbl(["Scenario", "Status"], [["Third-party service failure", "NOT TESTED"], ["Network interruption, retries", "NOT TESTED"], ["Database / queue interruption", "REQUIRES ACCESS"], ["Recovery after overload", "NOT TESTED (needs a load test)"]].map((r) => r.map(esc))) +
-    `<p class="small">Observed during the run: temporary request failures are re-checked by the next run and resolved automatically when they do not recur.</p>`);
+  const s10 = section(10, "Reliability and resilience", "Faults simulated inside the browser (nothing reaches the servers); server-side faults need the owner's staging tools.",
+    !isSel("reliability") ? notSel("Reliability & resilience") : reliabilitySection(d.reliability));
 
-  const shown = d.defects.filter((x) => inScope(x) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
+  const shown = d.defects.filter((x) => inScope(x) && ["defect", "to_check", "optional"].includes(placeOf({ ...x, first_party: x.firstParty, check_id: x.check ?? "" })) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
   const counted = (x: ReportDefect) => active.includes(x);
-  const s11 = section(11, "Verified defect registry", "Each unique defect with its permanent ID. Counted defects are reproduced and first-party; the rest are listed with their status for transparency.",
-    shown.map((x) => `<article class="defect ${counted(x) ? "" : "dim"}">
+  const s11 = section(11, "Verified defect registry", "Each unique defect with its permanent ID. Every defect here was reproduced and belongs to the site itself.",
+    d.bugDocs ? bugSection(shown, d.bugDocs, counted, tbl, mods ? coverageRows(mods) : undefined) : shown.map((x) => `<article class="defect ${counted(x) ? "" : "dim"}">
       <header><b>${esc(x.bug)}</b>${sev(x.severity)}<span class="st">${esc(x.status.replace("_", " ").toLowerCase())}</span><span class="cat">${esc(x.category)}${x.firstParty ? "" : " · third-party"}</span></header>
       <h3>${esc(x.title)}</h3>
       <table class="kv">${[
@@ -172,7 +219,7 @@ export function customerReportHtml(d: CustomerReportData): string {
     ["Limitations", "Lab performance (one load per page); time-boxed exploration (untested controls listed in section 2); third-party services out of scope"],
   ].map((r) => r.map(esc))));
 
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(d.ids.reportId)} · ${esc(d.site)}</title><style>${CSS}</style><body>${cover}${s1}${s2}${s3}${s4}${s5}${s6}${s7}${s8}${s9}${s10}${s11}${s12}${s13}${s14}${s15}</body></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(d.ids.reportId)} · ${esc(d.site)}</title><style>${CSS}\n${BUG_DOC_CSS}\n${COVERAGE_CSS}</style><body>${cover}${s1}${s2}${s3}${sTrace}${sExplore}${s4}${s5}${s6}${s7}${s8}${s9}${s10}${s11}${s12}${s13}${s14}${s15}</body></html>`;
 }
 
 const CSS = `
@@ -216,6 +263,8 @@ code { font: 9px ui-monospace, Consolas, monospace; }
 .ms { font: 700 8.5px ui-monospace, Consolas, monospace; padding: .4mm 1.6mm; border-radius: 3px; white-space: nowrap; }
 .ms-passed { background: #e8f3c4; color: #3e5110; } .ms-failed { background: #fde2e2; color: #8a1c1c; } .ms-warning { background: #fdf0cf; color: #8a5a00; }
 .ms-not_tested, .ms-not_selected, .ms-requires_access { background: #eef2e6; color: #4b574a; }
+.ms-partial { background: #fdf0cf; color: #6b4600; }
+.lat-good { color: #1d6b3a; } .lat-needs_improvement { color: #8a5a00; } .lat-poor { color: #a3261b; font-weight: 600; }
 .nt { border: 1px dashed #c4cdb8; border-radius: 8px; padding: 3mm 4mm; margin: 2mm 0 4mm; display: flex; flex-direction: column; gap: 1mm; background: #fbfcf8; }
 .nt b { font: 700 9.5px ui-monospace, Consolas, monospace; text-transform: uppercase; letter-spacing: .08em; color: #13231c; }
 .callout { border-left: 3px solid #a9c93a; background: #f4f9e4; padding: 3mm 4mm; margin-top: 3mm; }
@@ -227,3 +276,55 @@ table.kv th { width: 34mm; text-align: left; font: 600 8.5px ui-monospace, Conso
 table.kv td { border-bottom: 1px solid #eef2e6; padding: 1.4mm 0; background: none !important; }
 .shot { margin: 3mm 0 0; } .shot img { width: 100%; border: 1px solid #dfe5d6; border-radius: 4px; } .shot figcaption { font-size: 9px; color: #5a6759; margin-top: 1mm; }
 `;
+
+/** The latency engine's timing per page: each value with its web.dev rating (good / needs improvement / poor). */
+function latencyTable(ts?: PageTiming[]): string {
+  if (!ts?.length) return "";
+  const esc = (x: string) => x.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]!));
+  const cell = (m: LatencyMetric, v?: number) => (v === undefined ? "—" : `<span class="lat-${rate(m, v)}">${formatMetric(m, v)}</span>`);
+  const rows = ts.slice(0, 40).map((t) => `<tr><td>${esc(t.path)}</td><td>${cell("ttfbMs", t.ttfbMs)}</td><td>${cell("fcpMs", t.fcpMs)}</td><td>${cell("lcpMs", t.lcpMs)}</td><td>${cell("cls", t.cls)}</td><td>${t.readyTimeout ? `<span class="lat-poor">not ready in ${formatMetric("readyMs", t.maxWaitMs)}</span>` : cell("readyMs", t.readyMs)}</td><td>${t.where === "main" ? "main window" : "walk-through"}</td></tr>`).join("");
+  return `<h3>Page timing (latency engine)</h3><table><thead><tr><th>Page</th><th>TTFB</th><th>FCP</th><th>LCP</th><th>CLS</th><th>Ready</th><th>Measured in</th></tr></thead><tbody>${rows}</tbody></table>
+<p class="small">Ready: the load event fired and the site's own data requests were quiet for 0.5 s (analytics and other sites' requests do not count). Thresholds: web.dev (TTFB 0.8 / 1.8 s, FCP 1.8 / 3 s, LCP 2.5 / 4 s, CLS 0.1 / 0.25); green good, amber needs improvement, red poor; "—" not reported. Lab measurements vary between loads.${ts.length > 40 ? ` First 40 of ${ts.length} pages.` : ""}</p>`;
+}
+
+/** The API contract: operations exercised, the ones that break it (with the failed assertion), undocumented endpoints. */
+function contractSection(c?: CustomerReportData["contract"]): string {
+  const esc = (x: string) => x.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]!));
+  if (!c) return "";
+  if (!c.ran) return `<h3>API contract</h3><p class="small"><b>NOT TESTED</b>: ${esc(c.note ?? "no API description")}.</p>`;
+  const rows = (c.results ?? []).map((r) => { const f = r.assertions.filter((a) => a.status === "FAILED"); return [`<code>${esc(r.operation)}</code>`, f.length ? `<span class="lat-poor">FAILED</span>` : r.assertions.some((a) => a.status === "PASSED") ? `<span class="lat-good">PASSED</span>` : "INCONCLUSIVE", esc(f.map((a) => `${a.id}: ${a.actual}`).join("; ").slice(0, 200) || r.assertions.filter((a) => a.status === "NOT_EVALUATED").map((a) => `${a.id} not evaluated`).join(", "))]; });
+  return `<h3>API contract (${esc(c.title ?? "API")}${c.version ? ` ${esc(c.version)}` : ""})</h3>
+<p class="small">From ${esc(c.source ?? "")}: ${(c.results ?? []).length} of ${c.operations ?? 0} documented operation(s) were called during the run and checked (status, media type, response schema; secured GET endpoints called again without credentials). ${(c.notExercised ?? []).filter((n) => !n.safe).length} unsafe operation(s) are never sent by this check.</p>
+${rows.length ? `<table><thead><tr><th>Operation</th><th>Result</th><th>Detail</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table>` : ""}
+${c.undocumented?.length ? `<p class="small">Called but not documented: ${c.undocumented.slice(0, 12).map((u) => `<code>${esc(u)}</code>`).join(", ")}${c.undocumented.length > 12 ? ", …" : ""}</p>` : ""}`;
+}
+
+const escH = (x: string) => x.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]!));
+const rowsH = (head: string[], rows: string[][]) => `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+/** Load: the approved profile's numbers, or why it did not run. */
+function loadSection(l?: CustomerReportData["load"]): string {
+  if (!l) return `<p class="small"><b>NOT TESTED</b>: the load step did not run in this run.</p>`;
+  if (!l.ran) return `<p class="small"><b>BLOCKED</b>: ${escH(l.note)}. Nothing was sent.</p>`;
+  return `${rowsH(["Profile", "Requests", "Per second", "Errors", "p50", "p95", "p99", "Ended by"], [[escH(l.mode ?? ""), String(l.requests), String(l.rps), `${l.errorRatePct}%`, `${l.p50Ms ?? "—"} ms`, `${l.p95Ms ?? "—"} ms`, `${l.p99Ms ?? "—"} ms`, escH(l.stoppedBy === "duration" ? "its planned duration" : `the ${l.stoppedBy} stop threshold`)]])}
+<p class="small">${escH(l.note)}. Approved by ${escH(l.approval?.approvedBy ?? "?")} until ${escH(l.approval?.expiresAt ?? "?")}. GET requests only.</p>`;
+}
+/** Reliability: each browser-side fault scenario and whether the page kept working. */
+function reliabilitySection(rs?: CustomerReportData["reliability"]): string {
+  if (!rs?.length) return `<p class="small"><b>NOT TESTED</b>: no fault scenario ran in this run.</p>`;
+  return `${rowsH(["Scenario", "Page", "Result", "Detail"], rs.map((r) => { const hard = r.assertions.filter((a) => !a.advisory), ok = !r.error && hard.every((a) => a.passed);
+    return [escH(r.scenario.replace(/_/g, " ")), escH(r.path), r.error ? "INCONCLUSIVE" : ok ? `<span class="lat-good">KEPT WORKING</span>` : `<span class="lat-poor">BROKE</span>`, escH(r.error ?? r.assertions.map((a) => `${a.id.replace(/_/g, " ")}: ${a.actual}`).join("; ").slice(0, 220))]; }))}
+<p class="small">Faults were simulated inside the browser (the site's API answering 503 or never answering, every third party down): nothing reached the servers. Database, queue and server-side faults need the owner's staging tools.</p>`;
+}
+/** Database: the read-only integrity checks, or what access is needed. */
+function dataSection(dj?: CustomerReportData["data"]): string {
+  if (!dj) return `<h3>Database</h3><p class="small"><b>NOT TESTED</b>: the database step did not run.</p>`;
+  if (!dj.ran) return `<h3>Database</h3><p class="small"><b>${/requires access/i.test(dj.note) ? "REQUIRES ACCESS" : "NOT TESTED"}</b>: ${escH(dj.note)}.</p>`;
+  return `<h3>Database (${escH(dj.database ?? "")}, read-only)</h3>${dj.findings?.length ? rowsH(["Check", "Object", "Severity", "Detail"], dj.findings.map((f) => [escH(f.check.replace(/_/g, " ")), `<code>${escH(f.object)}</code>`, escH(f.severity), escH(f.detail)])) : `<p class="small">No problem found in ${dj.tables} table(s).</p>`}`;
+}
+/** Infrastructure: the owner's telemetry for the run's minutes. */
+function telemetrySection(t?: CustomerReportData["telemetry"]): string {
+  if (!t) return `<h3>Infrastructure</h3><p class="small"><b>NOT TESTED</b>: the telemetry step did not run.</p>`;
+  if (!t.ran) return `<h3>Infrastructure</h3><p class="small"><b>${/requires access/i.test(t.note) ? "REQUIRES ACCESS" : "NOT TESTED"}</b>: ${escH(t.note)}.</p>`;
+  return `<h3>Infrastructure (${escH(t.source ?? "")})</h3>${rowsH(["Metric", "Min", "Avg", "Max", "Note"], (t.series ?? []).map((x) => [escH(x.id.replace(/_/g, " ")), x.min?.toFixed(3) ?? "—", x.avg?.toFixed(3) ?? "—", x.max?.toFixed(3) ?? "—", escH(x.note ?? "")]))}
+${t.findings?.length ? `<p class="small">${t.findings.map((f) => `<b>${escH(f.severity)}</b> ${escH(f.detail)}`).join("<br>")}</p>` : ""}<p class="small">Read for the minutes the run tested the site; a correlation with the run, never claimed as a cause.</p>`;
+}

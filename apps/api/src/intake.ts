@@ -1,5 +1,9 @@
+import { pageOf, readCursor } from "@qa/data/page.ts";
 import { SCAN_PROFILES } from "@qa/core/scan-profile.ts";
-import { checksFor, DEFAULT_MODULES, MODULE_IDS, MODULES, moduleById } from "@qa/core/modules.ts";
+import { checksFor, DEFAULT_MODULES, MODULE_IDS, MODULES, moduleById, moduleReadiness, type ReadinessEnv } from "@qa/core/modules.ts";
+import { gridSettings } from "@qa/data/grid-settings.ts";
+import { loadPlanFrom, LoadPlanError } from "@qa/core/load-plan.ts";
+import { listVault } from "@qa/data/vault.ts";
 import dns from "node:dns/promises";
 import type { SessionState, Option, Question, Probe, CredentialAnswer, Intake, Plan } from "@qa/core/session.ts";
 export type { SessionState, Option, Question, Probe, CredentialAnswer, Intake, Plan } from "@qa/core/session.ts";
@@ -73,7 +77,9 @@ export async function probe(target: URL): Promise<Probe> {
 }
 
 // ---------------- questions ----------------
-export function buildQuestions(p: Probe): Question[] {
+/** The vault entry holding the workspace's read-only database connection (Settings → Database). */
+export const DATA_SECRET = "data.connection";
+export function buildQuestions(p: Probe, env?: ReadinessEnv): Question[] {
   const host = new URL(p.finalUrl).host;
   const auth = p.hasLogin || p.hasSignup || p.spa, shop = p.hasCart || p.hasCheckout || p.spa;
   const flows: Option[] = [{ value: "public", label: "Public pages (load, links, console, network, layout)" }];
@@ -86,6 +92,13 @@ export function buildQuestions(p: Probe): Question[] {
     { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: ["public", ...(auth ? ["auth"] : []), ...(shop ? ["journey"] : [])] },
   ];
   q.push({ id: "credentials", kind: "credential", prompt: "Login and logged-in pages need a test account. Pick one from the vault, add one (stored encrypted), or skip logged-in testing.", required: true });
+  if (auth) q.push({ id: "secondAccount", kind: "credential", prompt: "Optional: a second test account, to check that one account cannot see another's details. Skip if you have only one.", required: false });
+  if (shop || auth || flows.length) q.push({ id: "uploadApproval", kind: "confirm", prompt: "Optional: I approve test uploads to this site for 7 days. The run sends a small test file through the site's upload forms; the file stays on the site.", required: false });
+  q.push({ id: "activeSecurity", kind: "confirm", prompt: "Optional: I authorise active security checks on this site for 7 days. The run sends harmless test values in the site's own link parameters (a marker to see if it is echoed unescaped, and one quote to see if a database error appears). Nothing is written and no data is read.", required: false });
+  if (auth) q.push({ id: "crossAccountWrites", kind: "confirm", prompt: "Optional: I approve the run changing account B's details as account A, for 7 days (a test value is written into one free-text field of B's page, then put back). Only with a second test account.", required: false });
+  if (auth) q.push({ id: "regularAccount", kind: "confirm", prompt: "Optional: the first test account is a regular user, not an administrator. If so, the run checks that it cannot open the site's administrator pages.", required: false });
+  q.push({ id: "activeForms", kind: "confirm", prompt: "Optional: I also authorise the run to SUBMIT the site's forms with test values, for 7 days. Each form is submitted up to three times, so the test values are saved on the site if it stores them. Payment, account, upload, checkout and delete forms are never submitted.", required: false });
+  if (auth) q.push({ id: "emailInbox", kind: "text", prompt: "Optional: a test inbox the site sends mail to (a Mailpit API URL), to check sign-up, password reset and order e-mails. Point the site's SMTP at it first.", required: false, placeholder: "http://127.0.0.1:8025" });
   q.push({ id: "signup", kind: "choice", prompt: "How should I use the test account with sign-up?", required: false, default: "no",
     options: [{ value: "no", label: "Only log in" }, { value: "yes", label: "Log in; sign up first only if the site says the account does not exist" },
       { value: "first", label: "Create the account first (Create account / sign-up page), then log in" }] });
@@ -95,9 +108,19 @@ export function buildQuestions(p: Probe): Question[] {
   // Testing modules: the kinds of testing, and what this version can run of each (never shown as passed when not run).
   q.push({ id: "modules", kind: "multi", prompt: "Which kinds of testing should I run? The report covers these; the rest are listed as not selected.", required: false, default: DEFAULT_MODULES,
     options: MODULES.map((m) => ({ value: m.id, label: m.label, hint: m.covers, badge: m.support,
-      note: m.support === "available" || m.support === "partial" ? `Runs: ${m.runs}` : `Needs ${m.needs}; reported as ${m.support === "requires_access" ? "REQUIRES ACCESS" : "NOT TESTED"}` })) });
+      note: m.support === "available" || m.support === "partial" ? `Runs: ${m.runs}` : `Needs ${m.needs}; reported as ${m.support === "requires_access" ? "REQUIRES ACCESS" : "NOT TESTED"}`,
+      // Whether it will run under each scan profile, so the setup can warn before the run instead of reporting it after.
+      readiness: env ? Object.fromEntries((["quick", "standard", "full"] as const).map((n) => [n, moduleReadiness(m.id, n, env)])) : undefined })) });
   q.push({ id: "scanProfile", kind: "choice", prompt: "How deep should the scan be? Runs are compared only with runs of the same depth.", required: false, default: "standard",
     options: (["quick", "standard", "full"] as const).map((n) => ({ value: n, label: `${SCAN_PROFILES[n].label}: ${SCAN_PROFILES[n].summary}` })) });
+  // Shown by the setup only with their module: the site's API description (API & backend), the owner's load-test approval (Load & stress).
+  q.push({ id: "apiSpec", kind: "text", prompt: "The site's API description (OpenAPI or Swagger), if it is not published at a usual address", required: false, placeholder: "https://api.example.com/openapi.json" });
+  q.push({ id: "repository", kind: "text", prompt: "The site's code on GitHub: its dependencies and secrets are checked, and the API routes it defines are tested", required: false, placeholder: "https://github.com/owner/repo" });
+  q.push({ id: "pullRequest", kind: "text", prompt: "A pull request to check (GitHub link): its changed files are matched to the pages and API endpoints they affect", required: false, placeholder: "https://github.com/owner/repo/pull/123" });
+  q.push({ id: "apiHosts", kind: "text", prompt: "The site's backend API addresses, if they are on another domain", required: false, placeholder: "api.example.com, backend.example.app" });
+  q.push({ id: "load", kind: "text", prompt: "Load test approval", required: false });
+  q.push({ id: "fullRetest", kind: "confirm", prompt: "Optional: full retest for release sign-off. Re-inspect every page (no reuse of unchanged pages) and extend Lighthouse and the cross-browser grid to cover as many pages as time allows. Slower, but nothing is skipped.", required: false });
+  q.push({ id: "requirements", kind: "text", prompt: "Requirements or acceptance criteria, one per line (optional). The run shows which requirement each test covers and which have no test.", required: false, placeholder: "REQ-1: Users can reset their password by e-mail\nThe checkout total includes shipping\nOrders appear in the order history" });
   q.push({ id: "expected", kind: "text", prompt: "Anything specific to check, or what counts as success? (optional)", required: false, placeholder: "e.g. the cart total must include shipping once" });
   return q;
 }
@@ -119,6 +142,16 @@ export async function listSessions(ws: string) {
     `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by
        FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by WHERE s.workspace_id=$1 ORDER BY s.created_at DESC LIMIT 200`, [ws])).rows;
 }
+/** One page of the workspace's sessions, newest first. `next` is the cursor of the following page (null: that was all). */
+export async function pageSessions(ws: string, limit: number, cursor?: string) {
+  const at = cursor ? readCursor(cursor) : undefined;
+  const rows = (await db().query(
+    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by, s.created_at::text AS cur
+       FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by
+      WHERE s.workspace_id=$1 AND ($2::timestamptz IS NULL OR (s.created_at, s.id) < ($2::timestamptz, $3))
+      ORDER BY s.created_at DESC, s.id DESC LIMIT $4`, [ws, at?.at ?? null, at?.id ?? "", limit + 1])).rows;
+  return pageOf(rows, limit);
+}
 export async function getSession(u: AuthUser, sid: string) {
   const s = await load(u, sid);
   const messages = (await db().query("SELECT id, role, body, created_at FROM app_messages WHERE session_id=$1 ORDER BY id", [sid])).rows;
@@ -139,7 +172,12 @@ export async function createSession(u: AuthUser, rawUrl: string) {
   const target = normalizeTarget(rawUrl);
   const prod = productionReason(target.hostname); if (prod) throw err(403, prod);
   const p = await probe(target);
-  const intake: Intake = { probe: p, questions: buildQuestions(p), answers: {} };
+  const g = await gridSettings(u.workspaceId).catch(() => undefined);
+  const env: ReadinessEnv = { gridEnabled: !!g && g.enabled && g.browsers.length > 0 && g.viewports.length > 0,
+    // Load: the setup collects the owner's approval. Database: a connection in Settings (vault) or the server's environment.
+    loadApproved: true, dataConnected: !!process.env.QA_DATA_DATABASE_URL || (await listVault(u.workspaceId).catch(() => [])).some((v) => v.name === DATA_SECRET),
+    telemetryConnected: !!process.env.QA_PROMETHEUS_URL };
+  const intake: Intake = { probe: p, questions: buildQuestions(p, env), answers: {} };
   const sid = newId("ts");
   await db().query("INSERT INTO app_test_sessions(id, workspace_id, created_by, target_url, state, intake) VALUES ($1,$2,$3,$4,'clarifying',$5)", [sid, u.workspaceId, u.id, p.finalUrl, JSON.stringify(intake)]);
   await addMessage(sid, "user", { text: `Test ${target.toString()}` });
@@ -169,6 +207,45 @@ export async function answer(u: AuthUser, sid: string, raw: Record<string, unkno
       const arr = Array.isArray(v) ? v.map(String) : [];
       if (!arr.length || arr.some((x) => !q.options.some((o) => o.value === x))) throw err(400, `${id}: pick at least one listed option`);
       intake.answers[id] = [...new Set(arr)]; shown.push(`Scope: ${arr.join(", ")}`);
+    } else if (q.kind === "text" && id === "load") {
+      const t = String(v ?? "").trim();
+      if (!t) { delete intake.answers[id]; continue; }
+      // Checked now, so a mistake is reported at once; the plan builds the approval record from it.
+      try { const { approval, profile } = loadPlanFrom(t.slice(0, 4000), s.target_url, u.email); intake.answers[id] = t.slice(0, 4000);
+        shown.push(`Load test (${profile.mode}) approved by ${approval.approvedBy}: up to ${profile.vus} users, ${profile.rps} requests/s, ${profile.durationSeconds} s, stops at ${approval.stopErrorRatePct} % errors`); }
+      catch (e) { if (e instanceof LoadPlanError) throw err(400, `Load test approval: ${e.message}`); throw e; }
+    } else if (q.kind === "text" && id === "apiHosts") {
+      const hosts = [...new Set(String(v ?? "").split(/[\s,]+/).map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0]).filter(Boolean))];
+      if (!hosts.length) { delete intake.answers[id]; continue; }
+      if (hosts.length > 10) throw err(400, "Backend addresses: at most 10");
+      for (const h of hosts) if (!/^[a-z0-9.-]+(:\d+)?$/.test(h) || !h.includes(".")) throw err(400, `Backend address "${h}" is not a host name (like api.example.com)`);
+      intake.answers[id] = hosts.join(", "); shown.push(`Backend: ${hosts.join(", ")}`);
+    } else if (q.kind === "text" && id === "repository") {
+      const t = String(v ?? "").trim().replace(/\/+$/, "");
+      if (!t) { delete intake.answers[id]; continue; }
+      if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(?:\.git)?(?:\/tree\/[^?#\s]+)?$/i.test(t)) throw err(400, "Code repository: a GitHub repository link, like https://github.com/owner/repo");
+      intake.answers[id] = t.slice(0, 500); shown.push(`Code: ${t.slice(0, 120)}`);
+    } else if (q.kind === "text" && id === "pullRequest") {
+      const t = String(v ?? "").trim();
+      if (!t) { delete intake.answers[id]; continue; }
+      if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:[/?#].*)?$/i.test(t)) throw err(400, "Pull request: a GitHub pull request link, like https://github.com/owner/repo/pull/123");
+      intake.answers[id] = t.slice(0, 500); shown.push(`Pull request: ${t.slice(0, 120)}`);
+    } else if (q.kind === "text" && id === "emailInbox") {
+      const t = String(v ?? "").trim().replace(/\/+$/, "");
+      if (!t) { delete intake.answers[id]; continue; }
+      try { const x = new URL(t); if (!/^https?:$/.test(x.protocol)) throw new Error("scheme"); } catch { throw err(400, "Test inbox: a Mailpit API URL, like http://127.0.0.1:8025"); }
+      intake.answers[id] = t.slice(0, 300); shown.push(`Test inbox: ${t.slice(0, 80)}`);
+    } else if (q.kind === "text" && id === "apiSpec") {
+      const t = String(v ?? "").trim();
+      if (!t) { delete intake.answers[id]; continue; }
+      if (/^https?:\/\//i.test(t)) { try { new URL(t); } catch { throw err(400, "API description: not a valid URL"); } intake.answers[id] = t.slice(0, 2000); shown.push(`API description: ${t.slice(0, 120)}`); }
+      else if (/^\s*[{]|^\s*(openapi|swagger)\s*:/i.test(t)) { if (t.length > 500_000) throw err(400, "API description: at most 500 KB"); intake.answers[id] = t; shown.push("API description: pasted"); }
+      else throw err(400, "API description: a URL (https://…) or the OpenAPI / Swagger document itself (JSON or YAML)");
+    } else if (q.kind === "text" && id === "requirements") {
+      const t = String(v ?? "").trim().slice(0, 20_000);
+      if (!t) { delete intake.answers[id]; continue; }
+      const n = t.split(/\r?\n/).filter((x) => x.trim().length >= 3).length;
+      intake.answers[id] = t; shown.push(`Requirements: ${n} line(s)`);
     } else if (q.kind === "text") { const t = String(v ?? "").trim().slice(0, 1000); intake.answers[id] = t; if (t) shown.push(`Expected: ${t}`); }
     else if (q.kind === "credential") {
       const c = (v ?? {}) as Record<string, string>;
@@ -178,7 +255,11 @@ export async function answer(u: AuthUser, sid: string, raw: Record<string, unkno
         if (!a || !b) throw err(400, "pick a user name and a password from this workspace's vault");
         intake.answers[id] = { mode: "vault", usernameId: a.id, passwordId: b.id }; shown.push(`Test account ${a.hint} (from vault)`);
       } else if (c.mode === "new") {
-        const label = String(c.label ?? "").trim() || new URL(s.target_url).hostname.replace(/[^A-Za-z0-9]+/g, "-");
+        // The second account gets its own label, so its vault entries never overwrite the first account's.
+        const base = String(c.label ?? "").trim() || new URL(s.target_url).hostname.replace(/[^A-Za-z0-9]+/g, "-");
+        const label = id === "secondAccount" ? (String(c.label ?? "").trim() || `${base}-second`) : base;
+        if (id === "secondAccount" && label === (intake.answers.credentialLabel as string | undefined)) throw err(400, "the second account needs its own label");
+        if (id === "credentials") intake.answers.credentialLabel = label;
         if (!c.username || !c.password) throw err(400, "user name and password are both required");
         const a = await putSecret(u, `${label}.username`, "username", String(c.username));
         const b = await putSecret(u, `${label}.password`, "password", String(c.password));
@@ -208,12 +289,33 @@ async function planFrom(u: AuthUser, target: string, i: Intake): Promise<Plan> {
   const flows = [...new Set([...((i.answers.flows as string[]) ?? ["public"]), ...(chk.walkThrough ? ["explore"] : []), ...(chk.security ? ["security"] : [])])].filter((f) => chk.functional || (f !== "journey" && f !== "auth"));
   let credentials: Plan["credentials"];
   if (c?.mode === "vault") { const a = await secretExists(u.workspaceId, c.usernameId); credentials = { usernameId: c.usernameId, passwordId: c.passwordId, label: a?.hint ?? "vault" }; }
+  // The second account only counts with a first one, and never the same account twice.
+  const s2 = i.answers.secondAccount as CredentialAnswer | undefined;
+  let secondAccount: Plan["secondAccount"];
+  if (credentials && s2?.mode === "vault" && c?.mode === "vault" && s2.usernameId !== c.usernameId) { const b = await secretExists(u.workspaceId, s2.usernameId); secondAccount = { usernameId: s2.usernameId, passwordId: s2.passwordId, label: b?.hint ?? "vault" }; }
   return {
     flows: credentials ? flows : flows.filter((f) => f !== "journey" || !i.questions.some((q) => q.id === "credentials")),
-    credentials, expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod" || i.answers.placeOrder === "test", testPayments: i.answers.placeOrder === "test", allowSignup: !!credentials && (i.answers.signup === "yes" || i.answers.signup === "first"), signupFirst: !!credentials && i.answers.signup === "first",
+    credentials, secondAccount,
+    // Active security: a written authorization for this origin, with an expiry (safety-policy.ts validateSecurityScope).
+    securityScope: i.answers.activeSecurity === true ? { origin: new URL(target).origin, allowedHosts: [], mode: "active", authorizationId: globalThis.crypto.randomUUID(), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() } : undefined,
+    firstAccountRegular: credentials && i.answers.regularAccount === true ? true : undefined,
+    crossAccountWrites: credentials && secondAccount && i.answers.crossAccountWrites === true ? { origin: new URL(target).origin, authorizationId: globalThis.crypto.randomUUID(), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() } : undefined,
+    activeForms: i.answers.activeForms === true && i.answers.activeSecurity === true ? { origin: new URL(target).origin, authorizationId: globalThis.crypto.randomUUID(), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() } : undefined,
+    // Test inbox: the address is generated per plan (Mailpit catches any address); only the API URL comes from the owner.
+    emailInbox: i.answers.emailInbox ? { apiUrl: String(i.answers.emailInbox), toAddress: `qa-${new URL(target).hostname.replace(/[^a-z0-9]+/gi, "-")}-${Date.now().toString(36)}@${process.env.QA_TEST_EMAIL_DOMAIN || "qa-test.local"}` } : undefined,
+    uploadApproval: i.answers.uploadApproval === true ? { origin: new URL(target).origin, approvedBy: u.email, expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() } : undefined,
+    requirements: (i.answers.requirements as string) || undefined,
+    fullRetest: i.answers.fullRetest === true ? true : undefined,
+    expected: (i.answers.expected as string) || undefined, allowPlaceOrder: i.answers.placeOrder === "cod" || i.answers.placeOrder === "test", testPayments: i.answers.placeOrder === "test", allowSignup: !!credentials && (i.answers.signup === "yes" || i.answers.signup === "first"), signupFirst: !!credentials && i.answers.signup === "first",
     authorizedBy: `${u.email} confirmed authorization in the intake chat`, host: new URL(target).host,
     scanProfile: ["quick", "standard", "full"].includes(String(i.answers.scanProfile)) ? String(i.answers.scanProfile) : "standard",
     modules,
+    apiSpec: (!modules || modules.includes("api")) && i.answers.apiSpec ? String(i.answers.apiSpec) : undefined,
+    repository: (!modules || modules.includes("api") || modules.includes("security")) && i.answers.repository ? { url: String(i.answers.repository) } : undefined,
+    pullRequest: (!modules || modules.includes("api")) && i.answers.pullRequest ? { url: String(i.answers.pullRequest) } : undefined,
+    apiHosts: i.answers.apiHosts ? String(i.answers.apiHosts).split(/,\s*/).filter(Boolean) : undefined,
+    // The load test runs only with its module selected and the owner's approval given in the setup (24 h, this site only).
+    ...((modules ?? []).includes("load") && i.answers.load ? (({ approval, profile }) => ({ loadApproval: approval, loadProfile: profile }))(loadPlanFrom(String(i.answers.load), target, u.email)) : {}),
   };
 }
 export function describePlan(p: Plan): string {
@@ -223,8 +325,11 @@ export function describePlan(p: Plan): string {
   return [`Plan for ${p.host}: ${p.flows.map((f) => names[f] ?? f).join(", ")}.`,
     mods.length ? `Testing modules: ${mods.map((m) => m.label).join(", ")}.${notRun.length ? ` ${notRun.map((m) => m.label).join(", ")} cannot be run from a public URL in this version and will be reported as ${notRun.length === 1 ? "not tested" : "not tested or requires access"}.` : ""}${p.modules && !p.modules.includes("functional") ? " Without functional testing, pages are checked as a visitor: no account, no journey, no orders." : ""}` : "",
     p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") && (!p.modules || p.modules.includes("functional")) ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No test account: logged-in steps are skipped.",
-    p.credentials ? (p.signupFirst ? "I will create the account first (Create account), then log in with it and open the home page." : p.allowSignup ? "If the site says the account does not exist, I will sign up with it first, then log in and open the home page." : "I will only log in (no sign-up).") : "",
+    p.secondAccount ? `A second test account (${p.secondAccount.label}) is used to check that the first account cannot see its details.` : "",
+    p.credentials ? (p.signupFirst ?"I will create the account first (Create account), then log in with it and open the home page." : p.allowSignup ? "If the site says the account does not exist, I will sign up with it first, then log in and open the home page." : "I will only log in (no sign-up).") : "",
     p.testPayments ? "A test order may be placed: a payment gateway in test mode if the site's code proves it, else Cash on Delivery." : p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
+    p.fullRetest ? "Full retest: every page is re-inspected (no reuse), and Lighthouse and the cross-browser grid cover as many pages as time allows." : "",
+    p.requirements ? `Requirements traceability: ${p.requirements.split(/\r?\n/).filter((x) => x.trim().length >= 3).length} requirement(s) will be matched to the tests that cover them.` : "",
     p.expected ? `Also checking: ${p.expected.replace(/[.!?]?$/, ".")}` : "",
     "Press Start to queue the run."].filter(Boolean).join(" ");
 }
@@ -321,7 +426,11 @@ export async function say(u: AuthUser, sid: string, text: string, rawAttachments
       return getSession(u, sid);
     }
   }
-  const pendingText = s.intake.questions.find((q) => q.kind === "text" && s.intake.answers[q.id] === undefined);
+  // Free text in the chat answers the open "anything specific to check" question only: the API description and the
+  // load-test approval are structured answers given in the setup form, never guessed from a chat message.
+  // Only "expected" takes free chat text; the structured text questions (URLs, approvals) are answered through the form.
+  const structuredText = new Set(["apiSpec", "repository", "pullRequest", "apiHosts", "load", "emailInbox", "requirements"]);
+  const pendingText = s.intake.questions.find((q) => q.kind === "text" && !structuredText.has(q.id) && s.intake.answers[q.id] === undefined);
   if (s.state === "clarifying" && pendingText && t && !attachments.length) return answer(u, sid, { [pendingText.id]: t });
   if (s.state === "queued" || s.state === "running") {
     // A hint for the AI agent: the runner reads intake.hints before every AI step (it may run in another process).

@@ -1,13 +1,16 @@
+import type { PageTiming } from "@qa/core/latency-rules.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { db } from "@qa/data/db.ts";
 import { sessionRegistry, type RunDefect } from "@qa/data/registry.ts";
 import { checkConsistency } from "@qa/data/consistency.ts";
+import { runBackendHosts } from "@qa/data/results.ts";
 import { moduleOf } from "@qa/core/modules.ts";
 import { isFirstParty, routeTemplate } from "@qa/core/triage.ts";
 import { scanProfile } from "@qa/core/scan-profile.ts";
 import type { Defect } from "@qa/data/bus.ts";
 import type { CustomerReportData, ReportDefect, Sev } from "./customer-report.ts";
+import { buildBugDocs, imageFrom, type RegistryDefectSnap } from "./bug-doc.ts";
 
 /**
  * Everything the customer report shows, read from the run's own files and the defect registry: the one source of
@@ -20,6 +23,7 @@ const tcId = (name: string) => /^(TC-\d+)\s+/.exec(name)?.[1];
 export async function customerReportData(ws: string, sid: string, dir: string, targetUrl: string): Promise<CustomerReportData> {
   const host = new URL(targetUrl).hostname.replace(/^www\./, "");
   const reg = await sessionRegistry(ws, sid, dir);
+  const siteHosts = runBackendHosts(dir, host);
   const summary = readJson<Record<string, any>>(path.join(dir, "summary.json"), {});
   const ex = path.join(dir, "explore");
   const map = readJson<{ pages?: { path: string; links?: unknown[]; buttons?: unknown[]; forms?: { fields?: unknown[] }[] }[]; gaps?: string[] } | null>(path.join(ex, "site-map.json"), null);
@@ -34,7 +38,7 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
     const src = r.defectIds.map((id) => raw.get(id)).filter(Boolean) as Defect[];
     const first = src[0] as (Defect & { expected?: string; actual?: string; steps?: string[]; url?: string }) | undefined;
     const evidence = src.slice(0, 2).flatMap((d) => { const u = shot(d.screenshot); return u ? [{ label: `${r.bug} · ${d.title}`.slice(0, 160), dataUrl: u }] : []; });
-    return { module: moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }), bug: r.bug, title: r.title, severity: r.severity as Sev, severityReason: r.severity_reason, status: r.status, statusReason: r.status_reason, category: r.category, firstParty: r.first_party,
+    return { module: moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }), bug: r.bug, check: r.check_id, title: r.title, severity: r.severity as Sev, severityReason: r.severity_reason, status: r.status, statusReason: r.status_reason, category: r.category, firstParty: r.first_party,
       confidence: r.confidence, pages: r.pages, environments: r.environments, firstSeen: r.first_seen, lastSeen: r.last_seen, timesSeen: r.times_seen, seenThisRun: r.seenThisRun, change: r.change,
       expected: first?.expected, actual: first?.actual, steps: first?.steps, url: first?.url, evidence };
   });
@@ -66,7 +70,7 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
   for (const n of net) { const k = !n.status ? "failed" : `${String(n.status)[0]}xx`; byClass[k] = (byClass[k] ?? 0) + 1; }
   const api = net.length ? { total: net.length, byClass, p50: pct(net.map((n) => n.ms ?? 0).filter(Boolean), 50), p95: pct(net.map((n) => n.ms ?? 0).filter(Boolean), 95),
     failures: [...new Map(net.filter((n) => !n.status || n.status >= 400).map((n) => { const u = new URL(n.url); return [`${n.method} ${u.hostname} ${routeTemplate(n.url)} ${n.status ?? 0}`,
-      { method: n.method, path: routeTemplate(n.url), status: n.status ?? 0, host: u.hostname, firstParty: isFirstParty(u.hostname, { host }) }] as const; })).values()] } : null;
+      { method: n.method, path: routeTemplate(n.url), status: n.status ?? 0, host: u.hostname, firstParty: isFirstParty(u.hostname, { host, siteHosts }) }] as const; })).values()] } : null;
 
   const sec = readJson<{ findings: { risk: string; title: string; where: string[] }[]; zap: { note: string } } | null>(path.join(dir, "security.json"), null);
   const security = sec ? { ran: true, note: sec.zap.note, findings: sec.findings.map((f) => ({ risk: f.risk, title: f.title, where: f.where.slice(0, 3).join(", ") })) } : { ran: false, note: "Security checks were not selected for this run.", findings: [] };
@@ -84,12 +88,25 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
 
   const prof = scanProfile(summary.scanProfile ?? (reg as { scanProfile?: string } | undefined)?.scanProfile);
   const c = reg?.counts;
+  // Section 11's bug documents (JIRA layout): the defects the report shows, from this run's own evidence.
+  const envName = (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [ws])).rows[0]?.e ?? undefined;
+  const bugDocs = buildBugDocs({ dir, project: reg?.project ?? host, defects: all.filter((x) => x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status)) as unknown as RegistryDefectSnap[],
+    summary, environmentName: envName, image: imageFrom(dir) });
   return {
+    bugDocs,
     ids: { project: reg?.project ?? host, reportId: `RPT-${sid.replace(/^ts_/, "").slice(0, 8).toUpperCase()}`, runId: sid, websiteVersion: summary.appBuild ?? "not exposed by the site", generatedAt: new Date().toISOString() },
     site: host, startedAt: summary.startedAt, durationMs: summary.durationMs, browser: summary.browser, scanProfile: prof.name, scanProfileSummary: prof.summary, model: summary.agent?.model,
-    counts: c ? { active: c.active, bySeverity: c.bySeverity as Record<Sev, number>, needsVerification: c.needsVerification + c.notReproduced, suspected: c.suspected, resolved: c.resolved, informational: c.informational, thisRun: c.thisRun }
+    counts: c ? { active: c.active, bySeverity: c.bySeverity as Record<Sev, number>, needsVerification: all.filter((x) => x.seenThisRun && x.severity !== "INFO" && ["NEEDS_VERIFICATION", "NOT_REPRODUCED"].includes(x.status)).length, suspected: c.suspected, resolved: c.resolved, informational: c.informational, thisRun: c.thisRun }
       : { active: 0, bySeverity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 }, needsVerification: 0, suspected: 0, resolved: 0, informational: 0, thisRun: { new: 0, persistent: 0, reopened: 0, resolved: 0 } },
     coverage, functional, performance, api, security, defects, history, consistency: checkConsistency(dir), modules: reg?.modules,
+    // The latency engine's page timings: the main window's measurement of a page wins over a walk-through tab's.
+    latency: (() => { const by = new Map<string, PageTiming>(); for (const p of (map?.pages ?? []) as { path: string; timing?: PageTiming }[]) if (p.timing) by.set(p.path, p.timing); for (const t of readJson<PageTiming[]>(path.join(dir, "latency.json"), [])) by.set(t.path, t); return [...by.values()]; })(),
     seo: readJson<CustomerReportData["seo"]>(path.join(dir, "seo.json"), undefined),
+    traceability: readJson<CustomerReportData["traceability"]>(path.join(dir, "traceability.json"), undefined),
+    exploration: readJson<CustomerReportData["exploration"]>(path.join(dir, "exploration.json"), undefined),
+    contract: readJson<CustomerReportData["contract"]>(path.join(dir, "contract.json"), null),
+    coverageGraph: readJson<{ stats?: CustomerReportData["coverageGraph"] } | null>(path.join(dir, "coverage-graph.json"), null)?.stats,
+    load: readJson<CustomerReportData["load"]>(path.join(dir, "load.json"), null), reliability: readJson<NonNullable<CustomerReportData["reliability"]>>(path.join(dir, "reliability.json"), []),
+    data: readJson<CustomerReportData["data"]>(path.join(dir, "data.json"), null), telemetry: readJson<CustomerReportData["telemetry"]>(path.join(dir, "telemetry.json"), null),
   };
 }

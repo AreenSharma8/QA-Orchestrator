@@ -46,6 +46,8 @@ before(async () => {
   if (process.env.TEST_REDIS_URL) process.env.REDIS_URL = process.env.TEST_REDIS_URL; else delete process.env.REDIS_URL;
   process.env.QA_VAULT_KEY = crypto.randomBytes(32).toString("hex"); process.env.QA_GRID = "0"; // web runs here do not start the Docker grid
   process.env.QA_ALLOW_PRIVATE = "1";
+  // These tests are about streaming and results: no OWASP ZAP scan (minutes in Docker; tested on its own) and Lighthouse on 3 pages.
+  process.env.QA_ZAP ??= "0"; process.env.QA_LIGHTHOUSE_PAGES ??= "3";
   outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "qa-web-runs-"));
   process.env.QA_WEB_RUNS_DIR = outRoot;
   process.env.QA_WEB_QUEUE = `qa-web-runs-test-${process.pid}`; // never shared with a running dev worker
@@ -109,8 +111,8 @@ test("live run: streams frames, network and defects; records a scrubbed HAR and 
   assert.equal(s.run.login, "passed", JSON.stringify(s.run.steps));
   assert.ok(s.run.steps.some((x: { text: string }) => /Did not click "Place order"/.test(x.text)) || !s.run.steps.some((x: { text: string }) => /Place order/.test(x.text)));
   assert.ok(s.run.steps.some((x: { text: string }) => x.text === "Cart shows a total"), "journey reached the cart");
-  // The chat counts confirmed defects from the registry, and says how many raw findings they came from.
-  assert.match(s.messages.at(-1).body.text, /Run finished across \d+ page\(s\) and \d+ requests: \d+ confirmed defects? in the registry \(\d+ new, \d+ resolved\), from \d+ raw findings?\./);
+  // The chat names the confirmed defects, the number every screen and report shows; raw findings are not a number for people.
+  assert.match(s.messages.at(-1).body.text, new RegExp(`^Run finished across \\d+ page\\(s\\) and \\d+ requests: ${s.run.registry.active} confirmed defects? \\(`));
 
   const net = (await owner.get(`/sessions/${sid}/network`)).json as any[];
   const broken = net.find((n) => n.url.endsWith("/api/broken"));

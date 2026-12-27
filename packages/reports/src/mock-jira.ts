@@ -102,6 +102,10 @@ export async function startMockJira(port = 0, o: MockJiraOptions = {}) {
       i.attachments.push(...added);
       return send(200, added.map((a) => ({ id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size, content: `${base}/attachment/${a.id}` })));
     }
+    if (req.method === "GET" && u.pathname === "/rest/api/3/search/jql") { // only what the app asks: labels = "..."
+      const label = /labels = "([^"]+)"/.exec(u.searchParams.get("jql") ?? "")?.[1]; if (!label) return err(400, ["The JQL is not supported by the mock."]);
+      return send(200, { issues: issues.filter((x) => x.fields.labels?.includes(label)).map((x) => ({ id: x.id, key: x.key, fields: { summary: x.fields.summary } })), isLast: true });
+    }
     const get = /^\/rest\/api\/3\/issue\/([A-Z]+-\d+|\d+)$/.exec(u.pathname);
     if (req.method === "GET" && get) {
       const i = issues.find((x) => x.key === get[1] || x.id === get[1]);

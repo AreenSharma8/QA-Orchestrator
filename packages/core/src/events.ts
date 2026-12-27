@@ -9,10 +9,12 @@ export interface Defect { id: string; kind: "http_5xx" | "http_4xx" | "request_f
   verification?: "confirmed" | "suspected" | "not_reproduced" | "unverified"; verificationNote?: string;
   /** The regression test file written for a confirmed bug (relative to the run folder). */
   regression?: string;
+  /** Why this is known not to be a defect (kept in the registry as a false positive, not counted). */
+  falsePositive?: string;
   /** Where an explore-engine finding came from (playbook, check, element, axe impact): the defect registry's stable identity. */
   origin?: { playbook?: string; check?: string; element?: string; rule?: string; impact?: string } }
 /** WICE progress for the dashboard: discovery, testing and verification counted separately. */
-export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
+export interface WiceProgress { pages: number; inspected: number; light: number; reused: number; /** checked in this run (not reused) */ inspectedNow?: number; /** distinct problems among the failed cases */ problems?: number; /** distinct test cases run (executed counts page checks) */ casesRun?: number; elements: number; components: number; cases: number; executed: number; passed: number; failed: number; skipped: number; deferred: number; a11y: number; confirmed?: number; suspected?: number; notReproduced?: number; unverified?: number; regression?: number; ms: number }
 /** The manager and its worker lanes (the live agent view). */
 export interface AgentsView { queued: number; started: number; done: number; failed: number; deferred: number; lanes: { lane: number; state: "idle" | "busy" | "closed"; task?: string; kind?: string; since?: number; done: number; failed: number }[] }
 export type LiveEvent =
@@ -23,6 +25,8 @@ export type LiveEvent =
   | { type: "defect"; defect: Defect }
   | { type: "state"; state: string }
   | { type: "phase"; phase: "plan" | "act" | "verify" | "report" }
+  | { type: "module"; module: string; label: string; index: number; total: number; status: "running" | "done"; /** the module's own numbers so far (label → value), sent as they change and when it ends */ stats?: Record<string, string | number> } // the testing module running now, in the fixed module order
+  | { type: "browser"; state: "closed" } // every module that uses the browser is done: the live browser is closed
   | { type: "chat"; id?: number; delta?: string; status?: string; done?: boolean } // chat: a new message, or a streamed AI reply (piece / status / done)
   | { type: "ai"; state: "start" | "end"; label: string; at: string; ms?: number; ok?: boolean } // a model call started / ended ("AI is thinking")
   | { type: "grid"; cell: GridCell } // one browser x screen size of the cross-browser grid changed state
@@ -38,7 +42,7 @@ export interface GridCell {
   browser: string; viewport: "desktop" | "tablet" | "phone"; width: number; height: number;
   status: "queued" | "starting" | "running" | "done" | "error" | "skipped";
   isolation?: "microvm" | "docker" | "local"; sandbox?: string; // the sandbox that ran it (removed afterwards)
-  pages?: number; issues?: number; titles?: string[];          // issues found in this cell (first few titles)
+  pages?: number; /** Pages finished so far. */ pagesDone?: number; issues?: number; titles?: string[];          // issues found in this cell (first few titles)
   thumb?: string;                 // small capture of the first page (data: URL)
   shot?: string;                  // full capture, served from the run folder
   ms?: number; error?: string; version?: string;

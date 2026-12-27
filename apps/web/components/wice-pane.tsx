@@ -1,4 +1,5 @@
 "use client";
+import { ModuleProgress } from "@/components/module-progress";
 import { useEffect, useMemo, useState } from "react";
 import { Background, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import type { AgentsView, TestSession, WiceProgress } from "@/lib/api";
@@ -10,14 +11,20 @@ import type { Live } from "./live";
  * and the live agent view (the manager and its worker lanes). Never shows 100% while work is left.
  */
 interface ReportPage { path: string; pageId?: string; kind: string; sentTo?: string; cards: number; forms: number; links: number; light?: boolean; reused?: boolean; a11y?: number }
-interface Ledger { pages: { discovered: number; inspected: number; light: number; reused: number; notReached: number; failedToOpen: number }; tests: { planned: number; executed: number; passed: number; failed: number; skipped: number; blocked: number; deferred: number; escalated: number; reusedPass: number };
+interface Ledger { pages: { discovered: number; inspected: number; inspectedNow?: number; light: number; reused: number; notReached: number; failedToOpen: number }; tests: { planned: number; executed: number; passed: number; failed: number; problems?: number; casesRun?: number; skipped: number; blocked: number; deferred: number; escalated: number; reusedPass: number };
   findings: { total: number; confirmed: number; suspected: number; not_reproduced: number; unverified: number }; regression: { written: number; discarded: number }; accessibility: { pagesChecked: number; violations: Record<string, number> }; elements: { discovered: number }; components: { shared: number } }
 interface ExploreReport { survey?: { pages: ReportPage[]; results: { name: string; result: string; details: string[] }[]; gaps?: string[] }; ledger?: Ledger; regression?: { id: string; file?: string; kept: boolean; note: string }[] }
 interface CaseRow { id: string; page: string; title: string; type: string; priority?: number; decision?: { outcome: string; reason: string } }
 
+/** Failed cases once per problem: "the same issue as TC-015" and "… also on /page" belong to the case they repeat. */
+function problemsOf(results: { name: string; result: string; details?: string[] }[]): number {
+  const keys = new Set<string>();
+  for (const r of results) if (r.result === "fail") { const same = (r.details ?? []).map((d) => /the same issue as (TC-\d+)/i.exec(d)?.[1]).find(Boolean); keys.add(same ?? /^(TC-\d+)/.exec(r.name)?.[1] ?? r.name); }
+  return keys.size;
+}
 const pct = (a: number, b: number) => (b ? `${Math.min(99, Math.floor((a / b) * 100))}%` : "–"); // never 100% from rounding
-const Stat = ({ label, value, tone }: { label: string; value: string | number; tone?: string }) => (
-  <div className="rounded-sm border border-line bg-surface px-2 py-1.5"><div className={`text-base font-semibold ${tone ?? "text-fg"}`}>{value}</div><div className="text-[10px] uppercase tracking-wide text-subtle">{label}</div></div>
+const Stat = ({ label, value, tone, sub }: { label: string; value: string | number; tone?: string; sub?: string }) => (
+  <div className="rounded-lg border border-line bg-surface px-2.5 py-2"><div className={`text-lg font-semibold tabular-nums ${tone ?? "text-fg"}`}>{value}</div><div className="text-[11.5px] text-muted">{label}</div>{sub && <div className="mt-0.5 text-[10.5px] leading-tight text-subtle">{sub}</div>}</div>
 );
 
 function useExploreFiles(session?: TestSession, finished?: boolean) {
@@ -38,33 +45,40 @@ export function CoveragePanel({ session, live, running }: { session?: TestSessio
   const w: WiceProgress | undefined = live.wice;
   const l = report?.ledger;
   // Live counters while running; the final ledger after.
-  const c = l ? { pages: l.pages.discovered, inspected: l.pages.inspected, light: l.pages.light, reused: l.pages.reused, cases: l.tests.planned, executed: l.tests.executed, passed: l.tests.passed, failed: l.tests.failed, deferred: l.tests.deferred, confirmed: l.findings.confirmed, suspected: l.findings.suspected, notReproduced: l.findings.not_reproduced, unverified: l.findings.unverified, regression: l.regression.written, a11y: Object.values(l.accessibility.violations).reduce((a, b) => a + b, 0) }
+  const c = l ? { pages: l.pages.discovered, inspectedNow: l.pages.inspectedNow, problems: l.tests.problems, casesRun: l.tests.casesRun, inspected: l.pages.inspected, light: l.pages.light, reused: l.pages.reused, cases: l.tests.planned, executed: l.tests.executed, passed: l.tests.passed, failed: l.tests.failed, deferred: l.tests.deferred, confirmed: l.findings.confirmed, suspected: l.findings.suspected, notReproduced: l.findings.not_reproduced, unverified: l.findings.unverified, regression: l.regression.written, a11y: Object.values(l.accessibility.violations).reduce((a, b) => a + b, 0) }
     : w ? { ...w } : undefined;
-  if (!c) return <div className="min-h-0 flex-2 overflow-y-auto bg-sunken p-3 text-xs text-subtle">The walk-through's coverage appears here: pages found and inspected, test cases run, findings verified. It starts when an Explore run reaches the walk-through.</div>;
+  // Runs recorded before these counts existed: worked out from the run's own results (the same rule as core/coverage.ts).
+  if (c && report?.survey) {
+    if (c.problems === undefined) c.problems = problemsOf(report.survey.results);
+    if (c.inspectedNow === undefined) c.inspectedNow = report.survey.pages.filter((p) => !p.light && !p.reused).length;
+    if (c.casesRun === undefined) c.casesRun = new Set(report.survey.results.filter((r) => r.result !== "skipped").map((r) => /^(TC-\d+)/.exec(r.name)?.[1] ?? r.name)).size;
+  }
+  if (!c) return <div className="min-h-0 flex-2 space-y-2 overflow-y-auto bg-sunken p-2 text-xs text-subtle"><ModuleProgress session={session} live={live} /><p className="px-1">The walk-through's coverage appears here: pages found and inspected, test cases run, findings verified. It starts when an Explore run reaches the walk-through.</p></div>;
   const results = new Map((report?.survey?.results ?? []).map((r) => [r.name.split(" ")[0], r]));
   const byPage = new Map<string, CaseRow[]>(); for (const x of cases) byPage.set(x.page, [...(byPage.get(x.page) ?? []), x]);
   return (
     <div className="min-h-0 flex-2 space-y-2 overflow-y-auto bg-sunken p-2 text-[11px]">
-      <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+      {(running || Object.keys(live.modules).length > 0) && <ModuleProgress session={session} live={live} />}
+      {running && c.reused ? <p className="px-1 text-subtle">Functional test cases: {c.reused} of {c.pages} pages are unchanged since the last run and keep their results, so only the {c.inspectedNow ?? 0} changed or new page(s) are re-tested; the modules below keep counting as the run goes on.</p> : null}
+      {/* Real counts only: pages checked in this run apart from unchanged pages reused from the last one, and failures
+          per distinct problem (one header problem on 40 pages is one problem), with the page-check count beneath. */}
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-6">
         <Stat label="pages found" value={c.pages} />
-        <Stat label="inspected" value={`${c.inspected}${c.light ? ` +${c.light} light` : ""}`} />
-        <Stat label="reused" value={c.reused} />
-        <Stat label="test cases" value={c.cases} />
-        <Stat label="executed" value={`${c.executed} (${pct(c.executed, c.cases)})`} />
+        <Stat label="checked this run" value={c.inspectedNow ?? c.inspected} sub={c.reused ? `${c.reused} unchanged, reused from the last run` : c.light ? `+${c.light} light checks` : undefined} />
+        <Stat label="test cases run" value={`${Math.min(c.casesRun ?? c.executed, c.cases)} of ${c.cases}`} sub={[c.executed !== (c.casesRun ?? c.executed) ? `${c.executed} page checks` : "", c.deferred ? `${c.deferred} deferred` : ""].filter(Boolean).join(" · ") || undefined} />
         <Stat label="passed" value={c.passed} tone="text-emerald-700" />
-        <Stat label="failed" value={c.failed} tone={c.failed ? "text-crimson" : undefined} />
-        <Stat label="deferred" value={c.deferred} />
+        <Stat label="problems found" value={c.problems ?? c.failed} tone={c.failed ? "text-crimson" : undefined} sub={c.failed && c.problems !== undefined && c.failed !== c.problems ? `${c.failed} failed page checks: the same problems on several pages` : undefined} />
+        <Stat label="accessibility rules broken" value={c.a11y} tone={c.a11y ? "text-amber-700" : undefined} />
       </div>
-      {(c.confirmed !== undefined || running) && (
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-          <Stat label="confirmed bugs" value={c.confirmed ?? "…"} tone={c.confirmed ? "text-crimson" : undefined} />
-          <Stat label="suspected" value={c.suspected ?? "…"} tone="text-amber-700" />
-          <Stat label="not reproduced" value={c.notReproduced ?? "…"} />
-          <Stat label="unverified" value={c.unverified ?? "…"} />
-          <Stat label="accessibility" value={c.a11y} />
-          <Stat label="regression tests" value={c.regression ?? "…"} />
+      {c.confirmed !== undefined ? (
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+          <Stat label="confirmed bugs" value={c.confirmed} tone={c.confirmed ? "text-crimson" : undefined} sub="re-checked in a fresh browser" />
+          <Stat label="suspected" value={c.suspected ?? 0} tone={c.suspected ? "text-amber-700" : undefined} />
+          <Stat label="not reproduced" value={c.notReproduced ?? 0} />
+          <Stat label="unverified" value={c.unverified ?? 0} />
+          <Stat label="regression tests written" value={c.regression ?? 0} />
         </div>
-      )}
+      ) : running && <p className="rounded-lg border border-dashed border-line bg-surface px-3 py-2 text-[11.5px] text-subtle">Confirmed, suspected and not-reproduced counts appear when the run re-checks its findings in a fresh browser, near the end of the walk-through.</p>}
       {running && <p className="text-subtle">Running: counters update live. Coverage is never shown as complete while pages or tests are left.</p>}
       {!running && session && (
         <div className="flex flex-wrap gap-3">

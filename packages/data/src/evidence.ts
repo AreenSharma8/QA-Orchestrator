@@ -26,7 +26,7 @@ export const evidenceStoreOn = () => !!(process.env.QA_S3_ENDPOINT || process.en
 let client: S3Client | undefined, bucketReady: Promise<void> | undefined;
 function s3(): S3Client {
   const c = cfg();
-  return (client ??= new S3Client({ region: c.region, endpoint: c.endpoint, forcePathStyle: !!c.endpoint,
+  return (client ??= new S3Client({ region: c.region, endpoint: c.endpoint, forcePathStyle: !!c.endpoint, requestHandler: { connectionTimeout: 10_000, requestTimeout: 120_000 },
     ...(c.accessKeyId && c.secretAccessKey ? { credentials: { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey } } : {}) }));
 }
 async function ensureBucket() {
