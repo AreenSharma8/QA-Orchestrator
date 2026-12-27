@@ -14,7 +14,7 @@ import { enumerate, locate, type Enumeration, type Interactable } from "./enumer
 import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, StateNode } from "./graph.ts";
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
-import { checkLoginGate, loadSiteProfile, runJourney, SITE_DIR, type JourneyResult, type SiteProfile } from "./journey.ts";
+import { checkLoginGate, loadSiteProfile, runJourney, siteDir, type JourneyResult, type SiteProfile } from "./journey.ts";
 import { caseRunner, checkSignUp, loadCases, startTrace, walkthrough, type PreviousPage, type WalkResult } from "./survey.ts";
 import { controlKey, normalizeRoute, SiteCoverageGraph } from "@qa/core/coverage-graph.ts";
 import { runAxe } from "./a11y.ts";
@@ -661,9 +661,9 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     const tw = Date.now(), deadline = t0 + budget.maxMs * (site?.journey.length ? 0.55 : 0.85);
     say(`walk-through: ${lanes} lane(s); pages from the site profile, the sitemap and the links found, each inspected once; tests start as each page is read`);
     // A reviewed list of cases for this site (playbooks/sites/<host>.cases.json) is run as a supplied test plan.
-    const reviewed = loadCases(host, SITE_DIR);
+    const reviewed = loadCases(host, siteDir(host));
     // A plan file kept with the site profile (playbooks/sites/<host>.plan.csv|json|yaml|md|txt) is followed by every run.
-    const planFile = ["csv", "json", "yaml", "yml", "md", "txt"].map((e) => path.join(SITE_DIR, `${host.replace(/^www\./, "")}.plan.${e}`)).find((f2) => fs.existsSync(f2));
+    const planFile = ["csv", "json", "yaml", "yml", "md", "txt"].map((e) => path.join(siteDir(host), `${host.replace(/^www\./, "")}.plan.${e}`)).find((f2) => fs.existsSync(f2));
     const sitePlan = planFile ? parsePlan(planFile) : [];
     if (planFile) say(`test plan: ${sitePlan.length} item(s) from ${path.basename(planFile)}`);
     const plan = [...(o.plan ?? []), ...sitePlan, ...(reviewed ?? []).map((c) => ({ title: c.title, page: c.page, steps: c.steps, expected: c.expected, type: c.type, target: c.target, priority: c.priority }))];

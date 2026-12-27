@@ -110,6 +110,8 @@ export function moduleReadiness(id: ModuleId, profileName: ScanProfileName, env:
       return p.maxSteps === 0 ? { runs: "limited", reason: `in a ${p.label}, pages, links and forms are checked but controls are not clicked one by one`, fix: { profile: "standard" } } : { runs: "yes" };
     case "performance":
       return p.lighthousePages === 0 ? { runs: "limited", reason: `in a ${p.label}, every page is timed but no Lighthouse audit runs`, fix: { profile: "standard" } } : { runs: "yes" };
+    case "security":
+      return p.name === "quick" ? { runs: "limited", reason: `in a ${p.label}, the OWASP ZAP scan only gets the time the rest of the run takes; if it does not finish, the report says so`, fix: { profile: "standard" } } : { runs: "yes" };
     case "load":
       return env.loadApproved ? { runs: "yes" } : { runs: "no", reason: "load testing needs the owner's written approval with agreed limits; without it the run reports it as blocked" };
     case "data":

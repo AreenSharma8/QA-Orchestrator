@@ -6,7 +6,7 @@ import { writeSteady } from "@qa/core/files.ts";
 import { Worker, DelayedError } from "bullmq";
 import { QUEUE, redisConn, setLocalRunner, closeQueue, RUN_LIMIT_MS, runsDir, workspaceProfile, RetryLater, deliver, memoryQueued, runQueue, type RunJob } from "@qa/data/runs.ts";
 import { activeRunOf, getRun, heartbeat, noteRun, runningOnProject, saveDefects, saveSteps, transition, type RunRow } from "@qa/data/runstore.ts";
-import { backoffMs, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
+import { backoffMs, crashToRetry, isActive, isRetryable, type ErrorKind } from "@qa/core/runstate.ts";
 import type { Defect } from "@qa/core/events.ts";
 import { isAllowed } from "@qa/data/allowlist.ts";
 import { eventId, runEmitter, storeLiveEvent, pruneLiveEvents } from "@qa/data/live.ts";
@@ -16,6 +16,7 @@ import { forgetSecrets, registerSecrets } from "@qa/core/redaction.ts";
 const DATA_SECRET = "data.connection";
 /** The parts of a connection URL that must never be shown: the password, and the user name with it. */
 const secretsOfUrl = (u: string) => { try { const x = new URL(u); return [x.password && decodeURIComponent(x.password), x.password && x.username ? `${x.username}:${x.password}` : undefined]; } catch { return []; } };
+import { sweepRecordings } from "@qa/data/retention.ts";
 import { aiCacheOn, dbDecisionCache, pruneDecisions } from "@qa/data/decisions.ts";
 import { dbWorkflowCache, pruneWorkflows } from "@qa/data/workflows.ts";
 export { RUN_LIMIT_MS, runsDir, enqueueRun, workspaceProfile } from "@qa/data/runs.ts";
@@ -23,6 +24,7 @@ import { db, audit } from "@qa/data/db.ts";
 import { liveBus } from "@qa/data/bus.ts";
 import { revealForRun } from "@qa/data/vault.ts";
 import { liveRun, PROFILES, type Profile, type RunSummary } from "@qa/runner/live-run.ts";
+import { approvalPrompt } from "@qa/runner/visual-baseline.ts";
 import type { Intake } from "@qa/core/session.ts";
 import type { TestDatum } from "@qa/runner/agent.ts";
 import { readOnlyPlan } from "@qa/core/monitor.ts";
@@ -132,6 +134,8 @@ export function startJanitor() {
     if (n) console.log(`[janitor] removed ${r.containers.length} container(s), ${r.networks.length} network(s), ${r.volumes.length} volume(s) left by stopped runs`);
     const events = await pruneLiveEvents(), ev = await sweepEvidence(), decisions = await pruneDecisions() + await pruneWorkflows();
     if (events || ev.objects || decisions) console.log(`[janitor] retention: ${events} stored live event(s), ${ev.objects} evidence object(s), ${decisions} cached AI decision(s) removed`);
+    const days = Number(process.env.QA_RETAIN_TRACE_DAYS || NaN); // recordings of old runs: only when the owner set how long to keep them
+    if (days >= 0) for (const r of await sweepRecordings(days)) console.log(`[janitor] recordings of ${r.sid} (${r.site}) removed: ${r.files.join(", ")}, ${Math.round(r.bytes / 1048576)} MB`);
   };
   void sweep().catch((e) => console.error("[janitor]", e));
   janitorTimer = setInterval(() => void sweep().catch((e) => console.error("[janitor]", e)), Number(process.env.QA_JANITOR_MIN ?? 10) * 60_000);
@@ -209,7 +213,7 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   const dataUrl = dataRow && checksFor(selectedModules(plan)).data ? (await revealForRun(row.workspace_id, [dataRow.id]))[DATA_SECRET] : undefined;
   const plain = await revealForRun(row.workspace_id, items.map((i) => i.id));
   const data: TestDatum[] = items.filter((i) => plain[i.name] !== undefined).map((i) => ({ name: i.name, kind: i.kind, value: plain[i.name] }));
-  if (credentials && plan.credentials) { // "kana.username" -> "kana.name"
+  if (credentials && plan.credentials) { // "shop.username" -> "shop.name"
     const userItem = items.find((i) => i.id === plan.credentials!.usernameId), prefix = userItem?.name.replace(/\.[^.]+$/, "");
     const nm = prefix ? data.find((d) => d.name === `${prefix}.name`) : undefined;
     if (nm) credentials.name = nm.value;
@@ -251,7 +255,10 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
       crossBrowser: gridOn ? { reserveMs: gridReserve, run: (x) => crossBrowserGrid(row, outDir, live, x) } : undefined,
       ask: async (text) => { await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text, help: true })]); bus.publish(sid, { type: "chat" }); },
     });
-  } catch (e) { // the browser could not even start, or the run itself crashed
+    const crash = crashToRetry(summary, run);
+    if (crash) throw crash; // the browser died during the run: run it again instead of ending it as failed
+    if (summary.outcome === "failed" && isRetryable(new Error(summary.error ?? ""))) (summary as RunSummary & { errorKind?: ErrorKind }).errorKind = "retryable"; // the last attempt
+  } catch (e) { // the browser could not even start, or it died during the run
     const msg = (e as Error).message?.split("\n")[0] ?? String(e);
     if (isRetryable(e) && run.attempt < run.max_attempts) {
       const delay = backoffMs(run.attempt);
@@ -296,9 +303,10 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
   await say(sid, summary.outcome === "defect_detected" ? (summary.registry ? finishedText(summary.pages.length, summary.requests, summary.registry) : `Run finished with ${summary.defects} finding${summary.defects === 1 ? "" : "s"} across ${summary.pages.length} page(s) and ${summary.requests} requests.`)
     : summary.outcome === "completed" ? `Run finished with no defects across ${summary.pages.length} page(s) and ${summary.requests} requests.`
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
+  const toApprove = summary.outcome === "completed" || summary.outcome === "defect_detected" ? approvalPrompt(outDir) : undefined;
+  if (toApprove) await say(sid, toApprove);
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
-  if (summary.defects || summary.registry?.active) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   // Evidence to object storage (when configured): text files redacted, size limits, retention.
   await uploadRunEvidence({ ...run, workspace_id: row.workspace_id }, outDir).catch((e) => console.error("[evidence]", sid, (e as Error).message));
   forgetSecrets(run.id);

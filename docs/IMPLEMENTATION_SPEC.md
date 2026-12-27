@@ -289,7 +289,7 @@ Builds on `explore/journey.ts`, which already covers browse, cart, checkout, tes
 
 - **The engine.** It is the existing agent loop (`runGoal`): PERCEIVE (`observe`, numbered `[data-qa-i]` elements), DECIDE (one model action), ACT (`decide()` guardrails, resilient click and fill), within a step budget. It is the same code for every site; the AI only chooses actions.
 - **New quests.** `planQuests` (`TestQuest`: goal, check or task, startPath, requiresAuth, maxSteps 3–12, successCriteria) plans from the discovered routes and the start page, after the explorer and walk-through, in the background. Code drops undiscovered start routes, paying, ordering, deleting or cancelling, and duplicates.
-- **RESET per quest.** `runQuest` in `live-run.ts` opens the quest's start route; a quest that needs sign-in on a signed-out run is BLOCKED.
+- **RESET per quest.** `runQuest` in `live-ai.ts` opens the quest's start route; a quest that needs sign-in on a signed-out run is BLOCKED.
 - **VERIFY.** 5xx, failed requests and page errors during the quest are attached as bugs (the global listeners already filed them as defects). A failed check becomes an `expectation_failed` defect for review.
 - **Loop-breaker.** A state hash (URL plus element list) per step; after two unchanged steps the prompt says STATE_UNCHANGED, and the same action on the same element is refused.
 - **Set-of-Mark.** `markedShot` overlays numbered boxes on the viewport screenshot and removes them afterwards.

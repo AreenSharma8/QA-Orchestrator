@@ -74,7 +74,7 @@ start URL ─► sign-in (sign-up / login / saved session)
 |---|---|---|
 | `QA_WORKERS` / `--workers` | 4 | lanes (browser contexts) in the manager |
 | `QA_SURVEY_MAX_PAGES` / `--max-pages` | 40 | pages the walk-through inspects |
-| `--plan <file>` or `playbooks/sites/<host>.plan.*` | none | test plan to follow first |
+| `--plan <file>`, `playbooks/sites/<host>.plan.*` or `targets-private/sites/<host>.plan.*` | none | test plan to follow first |
 | `QA_BROWSER_USE` | on when installed | `0` turns the Browser Use lane off |
 | `QA_BROWSER_USE_PYTHON` | `ai/.venv` | the lane's Python |
 | `QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_REASONING_EFFORT` | from `.env` | the model, for classification and the lane |

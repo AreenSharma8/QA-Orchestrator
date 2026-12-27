@@ -69,7 +69,7 @@ const texts = (s: any) => s.run.steps.map((x: { text: string }) => x.text) as st
 const idx = (t: string[], re: RegExp) => t.findIndex((x) => re.test(x));
 
 test("not registered: log in -> sign up with name, email, password -> log in -> home page", { skip, timeout: 240_000 }, async () => {
-  const s = await run({ mode: "new", label: "kana", ...ACCOUNT }, "yes");
+  const s = await run({ mode: "new", label: "lotus", ...ACCOUNT }, "yes");
   const t = texts(s);
   const order = [/^Step 1 · Log in/, /^Login did not succeed: "User doesn't exists"/, /^Step 2 · The account is not registered/, /^Sign-up form found/, /^Filled name, email and password/, /^Account created/,
     /signed the new account in directly.*clearing the session/, /^Step 3 · Log in with the new account/, /^Logged in with the new account/, /^Step 4 · Home page after login/, /^Opened the home page/];
@@ -88,7 +88,7 @@ test("not registered: log in -> sign up with name, email, password -> log in -> 
 test("already registered: logs in directly, no second sign-up", { skip, timeout: 240_000 }, async () => {
   const vault = (await call("GET", "/vault")).json as any[];
   const before = shop.calls.filter((c) => c === "POST /api/user/register").length;
-  const s = await run({ mode: "vault", usernameId: vault.find((v) => v.name === "kana.username").id, passwordId: vault.find((v) => v.name === "kana.password").id }, "yes");
+  const s = await run({ mode: "vault", usernameId: vault.find((v) => v.name === "lotus.username").id, passwordId: vault.find((v) => v.name === "lotus.password").id }, "yes");
   const t = texts(s);
   assert.ok(idx(t, /^Logged in \(now at \/\)/) > idx(t, /^Step 1 · Log in/), t.join("\n"));
   assert.equal(idx(t, /^Step 2 · The account is not registered/), -1, "no sign-up step");

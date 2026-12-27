@@ -166,7 +166,7 @@ How it is kept safe and fast:
 | System | Files | Role |
 |---|---|---|
 | Intake | `app/intake.ts` | Probes the URL (SSRF-safe), asks questions, builds the plan, handles chat commands (`start`, `rerun`, hints, form values) |
-| Run worker | `app/jobs.ts`, `app/live-run.ts` | Executes a run: browser, fixed checks, AI goals, UI review, security, timing, report data |
+| Run worker | `apps/worker/src/jobs.ts`, `packages/runner/src/live-run.ts` | Executes a run. `live-run.ts` holds the order of the stages; each big stage has its own file beside it: `live-explore.ts`, `live-ai.ts`, `live-functional.ts`, `live-performance.ts`, `live-api.ts`, `live-security.ts`, `live-evidence.ts`. What they share is typed in `live-context.ts` |
 | AI agent | `app/agent.ts` | Observe → ask model → validate → act loop with guardrails |
 | Chat assistant | `app/assist.ts` | Streamed AI answers, image uploads, cancel/supersede |
 | Evidence | `app/evidence.ts`, `annotate.ts`, `panels.ts`, `scrub.ts` | Plain-language defect titles, screenshots, console/network panels, secret removal |

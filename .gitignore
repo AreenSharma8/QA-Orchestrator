@@ -57,3 +57,6 @@ backups/
 # production settings (secrets)
 .env.production
 .deploy/
+
+# test setups of real sites, kept on this computer only
+targets-private/

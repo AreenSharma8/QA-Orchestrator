@@ -1,9 +1,42 @@
 import fs from "node:fs";
-import { appendSteady, writeSteady } from "@qa/core/files.ts";
-import os from "node:os";
+import { appendSteady,writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
-import { httpFindingFor, recordLaneHttp } from "./lane-http.ts";
-import { chromium, type BrowserContext, type ElementHandle, type Locator, type Page, type Request, type Response } from "playwright";
+import { httpFindingFor } from "./lane-http.ts";
+import { chromium,type BrowserContext,type ElementHandle,type Locator,type Page,type Request,type Response } from "playwright";
+import { annotatedScreenshot,findErrorUi } from "./annotate.ts";
+import { gotoResilient } from "./resilient.ts";
+import { measureAgain,measurePage,roundTrips,trackRequests } from "./latency.ts";
+import { apiChecks } from "./live-api.ts";
+import { exploreSite } from "./live-explore.ts";
+import { aiPhase } from "./live-ai.ts";
+import { functionalModule } from "./live-functional.ts";
+import { performanceModule } from "./live-performance.ts";
+import { securityModule } from "./live-security.ts";
+import { saveEvidence } from "./live-evidence.ts";
+import { BODY_LIMIT,isMainFrame } from "./live-shared.ts";
+import { type InputPageResult } from "./input-checks.ts";
+import { type AccessResult } from "./access-checks.ts";
+import { resilienceCheck } from "./resilience.ts";
+import { runLoad } from "./load.ts";
+import { dataIntegrity } from "./db/postgres.ts";
+import { readTelemetry } from "./telemetry.ts";
+import { SiteCoverageGraph } from "@qa/core/coverage-graph.ts";
+import { backendHosts } from "@qa/core/triage.ts";
+import { formatMetric,judgeSlowPage,latencyRules,rate,type InteractionEvent,type PageTiming } from "@qa/core/latency-rules.ts";
+import { reviewPage,type UiPage } from "./uireview.ts";
+import { zapBaseline,type SecResult,type ZapResult } from "./websec.ts";
+import { scanProfile, phaseLimits } from "@qa/core/scan-profile.ts";
+import { checksFor,moduleById,selectedModules,MODULES,type ModuleId } from "@qa/core/modules.ts";
+import { checkRepo,type RepoResult } from "./repo-check.ts";
+import { checkApiShapes } from "./api-shapes.ts";
+import { ledgerFile,loadLedger,markChecked,pickPages,rotationNote,saveLedger,type Rotation } from "@qa/core/page-rotation.ts";
+import { seoAudit,seoFindings } from "./seo.ts";
+import type { ConsoleMsg } from "@qa/core/evidence.ts";
+import { agentModel,AgentUnavailable,hintOf,observe,planChecks,planQuests,smallShot,summarize,warmUp,type AgentContext,type AgentReport,type Hint } from "./agent.ts";
+import { isPrivateHost } from "@qa/core/scope.ts";
+import { isIrreversible,NAME_SHIM } from "./discovery/discover.ts";
+import type { Defect,NetEntry } from "@qa/data/bus.ts";
+import { scrubHeaders,scrubText } from "@qa/core/scrub.ts";
 
 /** QA_WEB_WATCH=1: runs in a visible, maximized Chrome window, slowed down, typing each field key by key so a person can follow along. */
 const WATCH = process.env.QA_WEB_WATCH === "1";
@@ -12,152 +45,33 @@ export async function typeInto(loc: Locator, value: string) {
   await loc.click({ timeout: 5000 }).catch(() => {}); await loc.fill("");
   await loc.pressSequentially(value, { delay: 90 });
 }
-import { annotatedScreenshot, findErrorUi } from "./annotate.ts";
-import { gotoResilient } from "./resilient.ts";
-import { measureAgain, measurePage, roundTrips, trackRequests } from "./latency.ts";
-import { discoverSpec, evaluate as evaluateContract, probeAuth, type ContractResult } from "./api/contract.ts";
-import { checkLinks, collectOffsite, type LinkReport } from "./external-links.ts";
-import { checkInputs, type InputPageResult } from "./input-checks.ts";
-import { checkFiles, type FilePageResult } from "./file-checks.ts";
-import { removeUploads, roundTrip, uploadAllowed, type RoundTripResult } from "./file-roundtrip.ts";
-import { activeFormChecks } from "./active-forms.ts";
-import { serverInputChecks, type ServerInputResult } from "./server-input.ts";
-import { signInFor } from "./access-checks.ts";
-import { crossAccountWrite, type CrossWriteResult } from "./cross-account-writes.ts";
-import { checkEmailFlow, inboxReachable, triggerEmailForm, type EmailProblem } from "./email-checks.ts";
-import { parseRequirements, trace as traceRequirements } from "@qa/core/traceability.ts";
-import { buildExploration } from "@qa/core/exploration.ts";
-import { FILE_EXT } from "@qa/core/triage.ts";
-import { sawBlankPage } from "./blank-view.ts";
-import { environmentChecks, type EnvProblem } from "./environment-checks.ts";
-import { concurrentEdit, type ConcurrentResult } from "./concurrent.ts";
-import { apiUrlsFor, checkApiBetweenAccounts, checkBetweenAccounts, checkLogout, checkRegularAccount, checkSignedOut, linksOf, type AccessResult } from "./access-checks.ts";
-import { inputReflection } from "./input-security.ts";
-import { resilienceCheck } from "./resilience.ts";
-import { runLoad } from "./load.ts";
-import { dataIntegrity } from "./db/postgres.ts";
-import { readTelemetry } from "./telemetry.ts";
-import { SiteCoverageGraph, normalizeRoute } from "@qa/core/coverage-graph.ts";
-import { backendHosts } from "@qa/core/triage.ts";
-import { casesRun, uniqueFailures } from "@qa/core/coverage.ts";
-import { formatMetric, interactionSummary, judgeSlowPage, latencyRules, rate, type InteractionEvent, type PageTiming } from "@qa/core/latency-rules.ts";
-import { renderPanels } from "./panels.ts";
-import { aiSuggestions, reviewPage, type UiPage } from "./uireview.ts";
-import { securityCheck, zapBaseline, type SecResult, type ZapResult } from "./websec.ts";
-import { aiPhaseBudget, exploreBudgetMin, lighthouseRuns, scanProfile } from "@qa/core/scan-profile.ts";
-import { checksFor, moduleById, selectedModules, MODULES, type ModuleId } from "@qa/core/modules.ts";
-import { lighthouseAudit, perfFindings } from "./explore/perf.ts";
-import { checkRepo, repoSecurityFindings, type RepoResult } from "./repo-check.ts";
-import { checkApiShapes } from "./api-shapes.ts";
-import { ledgerFile, loadLedger, markChecked, pickPages, rotationNote, saveLedger, type Rotation } from "@qa/core/page-rotation.ts";
-import { seoAudit, seoFindings } from "./seo.ts";
-import type { ConsoleMsg } from "@qa/core/evidence.ts";
-import { agentModel, AgentUnavailable, hintOf, observe, type FormField, planChecks, planQuests, type TestQuest, runGoal, runGoalWithWorkflows, smallShot, summarize, warmUp, type AgentContext, type AgentGoal, type AgentReport, type DecisionCache, type Hint, type TestDatum } from "./agent.ts";
-import { isPrivateHost } from "@qa/core/scope.ts";
-import { isIrreversible, NAME_SHIM } from "./discovery/discover.ts";
-import type { Defect, LiveEvent, NetEntry } from "@qa/data/bus.ts";
-import { scrubHar, scrubHeaders, scrubText } from "@qa/core/scrub.ts";
-import type { Plan } from "@qa/core/session.ts";
-import type { Profile } from "@qa/core/profiles.ts";
+export { looksLikeSteps } from "./live-shared.ts";
 export { PROFILES, type Profile } from "@qa/core/profiles.ts";
 /** Reports each interaction's Event Timing entries (duration ≥ 16 ms, the observer's floor) to the run's binding. */
 export const INP_SHIM = `(() => { try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { if (!e.interactionId || !window.__qaInteraction) continue;
   let t = ""; try { const el = e.target; t = (el && ((el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"))) || el.textContent || el.tagName) || "").replace(/\\s+/g, " ").trim().slice(0, 60); } catch {}
   window.__qaInteraction({ p: location.pathname, id: e.interactionId, d: Math.round(e.duration), t }); } }).observe({ type: "event", buffered: true, durationThreshold: 16 }); } catch {} })();`;
 
+import type { RunInput,RunSummary,RunTiming } from "./live-types.ts";
+import { helpWaitSeconds,inputWaitSeconds } from "./live-types.ts";
+export { helpWaitSeconds, inputWaitSeconds, type RunInput, type RunSummary, type RunTiming } from "./live-types.ts";
+class Cancelled extends Error {}
+/** The run's time limit: the run stops and reports what it found (not a failure). */
+class TimeUp extends Error {}
+/** Site answers that mean "this email has no account" (sign-up allowed) vs "wrong password" (never sign up). */
+const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|not exist|not found|no (such )?(user|account)|user.{0,20}exist|account.{0,20}exist|unknown (user|email)/i;
+const WRONG_PASSWORD = /(wrong|incorrect|invalid) (password|credentials)|password (is )?(wrong|incorrect)/i;
+const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
+/** Time spent waiting for the tester and their instructions can lengthen a run, up to this cap from its start. */
+const RUN_MAX_MS = Number(process.env.QA_WEB_RUN_MAX_S ?? 2700) * 1000;
+const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
+
+
 /**
  * Deterministic live run for a confirmed intake plan (Week 2). Streams CDP screencast frames, every network
  * request (with payloads, scrubbed) and defects as they happen; records a full HAR. Never clicks anything that
  * looks irreversible, never leaves the target site for top-level navigation, and never places an order.
  */
-export interface RunInput {
-  target: string; plan: Plan; outDir: string; profile: Profile;
-  credentials?: { username: string; password: string; name?: string };
-  /** A second test account (between-accounts check): account A's pages must not show account B's username. */
-  secondCredentials?: { username: string; password: string };
-  /** A read-only connection to a test or replica database (Settings → Database), for the data-integrity checks. */ dataUrl?: string;
-  data?: TestDatum[];
-  isCancelled: () => Promise<boolean>; emit: (e: LiveEvent) => void; deadline: number;
-  /** Hints the tester typed into the session chat while the run is going (oldest first), with any screenshots they attached. */
-  hints?: () => Promise<(string | Hint)[]>;
-  /** The Cross-browser module (the worker's sandboxed grid), run in its place in the module order; it returns its issues. */
-  crossBrowser?: { reserveMs: number; run: (x: { pages: string[]; network: { method?: string; url: string; status?: number; failure?: string }[]; step: (text: string, status?: "info" | "pass" | "fail" | "warn") => void; deadline: number }) => Promise<Defect[]> };
-  /** When the session was queued (for the queue wait in the timing). */
-  queuedAt?: string;
-  /** Posts a request for form values to the session chat (id, text, fields). */
-  askInputs?: (req: { id: string; text: string; fields: FormField[] }) => Promise<void>;
-  /** The tester's answer to a request: values by field key, null when they skipped, undefined while unanswered. */
-  inputAnswer?: (id: string) => Promise<Record<string, string> | null | undefined>;
-  /** Posts the AI agent's question to the session chat. */
-  ask?: (text: string) => Promise<void>;
-  /** The workspace the run belongs to (its knowledge: labels and runs are kept per workspace). */
-  workspaceId?: string;
-  /** Remembered agent decisions for this workspace and site (Phase 5). */
-  decisions?: DecisionCache;
-  /** The workflow cache for this workspace and site: finished AI tasks replayed without the model, healed when stale. */
-  workflows?: import("@qa/core/workflows.ts").WorkflowCache;
-}
-/**
- * How long a stuck AI agent waits for a tester hint: QA_AGENT_HELP_WAIT_S, else 60 s when someone is watching
- * (visible browser, or the tester already sent a hint in this run) and 0 (no waiting) otherwise.
- */
-/** How long the run waits for form values in the chat: QA_INPUT_WAIT_S, else 180 s when someone is watching, else 0 (no asking). */
-export function inputWaitSeconds(watching: boolean): number {
-  const v = process.env.QA_INPUT_WAIT_S;
-  if (v !== undefined && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Math.min(900, Number(v)));
-  return watching ? 180 : 0;
-}
-export function helpWaitSeconds(watching: boolean): number {
-  const v = process.env.QA_AGENT_HELP_WAIT_S;
-  if (v !== undefined && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Math.min(600, Number(v)));
-  return watching ? 60 : 0;
-}
-export interface RunSummary {
-  outcome: "completed" | "defect_detected" | "cancelled" | "failed"; startedAt: string; finishedAt: string; durationMs: number;
-  pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string;
-  steps: { text: string; status: string; at: string }[]; login?: "passed" | "failed" | "skipped"; profile: string; agent?: AgentReport;
-  browser?: string; appBuild?: string; trace?: string; traceNote?: string; console?: string;
-  /** The machine the browser ran on and the window size, as the bug reports state them. */ os?: string; viewport?: string;
-  /** The site's own backend on other addresses (counted as first-party by the API checks and the registry). */ backendHosts?: string[];
-  uiPages?: number; security?: { findings: number; high: number; medium: number; zapRan: boolean; note: string };
-  timing?: RunTiming;
-  /** Tester messages that came in too late to be carried out (a rerun from the chat includes them). */
-  unfollowed?: string[];
-  /** The defect registry after this run (unique defects, by status and severity; one source for every screen and report). */
-  registry?: import("@qa/data/registry.ts").RegistryCounts;
-  /** The scan profile the run used (quick, standard, full): runs are compared only within the same profile. */
-  scanProfile?: string;
-}
-/** How long each part of the run took, and the model calls (count, total, average, slowest, with an image or not). */
-export interface RunTiming {
-  queuedMs?: number; warmUpMs?: number;
-  stages: { name: string; startedAt: string; ms: number; parallel?: boolean }[];
-  ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } };
-}
-class Cancelled extends Error {}
-/** The run's time limit: the run stops and reports what it found (not a failure). */
-class TimeUp extends Error {}
-const BODY_LIMIT = 64 * 1024;
-/** Site answers that mean "this email has no account" (sign-up allowed) vs "wrong password" (never sign up). */
-const NOT_REGISTERED = /not (be(en)? )?regist|doesn'?t exists?|does not exist|not exist|not found|no (such )?(user|account)|user.{0,20}exist|account.{0,20}exist|unknown (user|email)/i;
-const WRONG_PASSWORD = /(wrong|incorrect|invalid) (password|credentials)|password (is )?(wrong|incorrect)/i;
-const AGENT_BUDGET_MS = Number(process.env.QA_AGENT_BUDGET_S ?? 480) * 1000; // all AI steps of one run
-const TESTER_BUDGET_MS = Number(process.env.QA_TESTER_BUDGET_S ?? 300) * 1000; // each batch of tester instructions gets at least this much AI time
-/** Time spent waiting for the tester and their instructions can lengthen a run, up to this cap from its start. */
-const RUN_MAX_MS = Number(process.env.QA_WEB_RUN_MAX_S ?? 2700) * 1000;
-/** An "anything to check?" answer written as steps to carry out ("click…", "go to… then…", several lines) runs as a task, not a pass/fail check. */
-export const looksLikeSteps = (t: string) => /\n\s*\S/.test(t.trim()) || /→|->|\bthen\b/i.test(t) || /^\s*[-*\d.)\s]*(click|go|open|select|choose|add|proceed|fill|enter|type|navigate|move|scroll|log ?in|sign ?(in|up)|search|check ?out|buy|pick)\b/i.test(t);
-const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
-
-/**
- * Whether a request belongs to the given page's main frame. Request.frame() throws for a navigation issued before its
- * frame exists (a link opening a new window or tab): that request is not the main frame's, so the answer is false.
- */
-function isMainFrame(r: Request, p: Page | undefined): boolean {
-  if (!p) return false;
-  try { return r.frame() === p.mainFrame(); } catch { return false; }
-}
-
 export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const t0 = Date.now(), startedAt = new Date().toISOString();
   /** Moves the run's time limit later (time spent waiting for the tester, their instructions), never past RUN_MAX_MS. */
@@ -289,6 +203,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   }
 
 
+  const { testRepoRoutes, runPullRequest, runContract } = apiChecks({ inp, target, site, net, pages, backend, step, defect });
+
   // SEO & quality (testing module), callable from the normal path and from the time-limit path.
   let seoDone = false;
   const runSeo = async (until: number) => {
@@ -313,7 +229,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       locale: "en-US", timezoneId: "UTC", recordHar: { path: harTmp, content: "embed", mode: "full" },
     });
     browserVersion = `${channel === "msedge" && !channelNote ? "Microsoft Edge" : channel === "chrome" && !channelNote ? "Google Chrome" : "Chromium"} ${browser.version()} (${WATCH ? "visible window" : "headless"})${channelNote}`;
-    await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
+    if (phaseLimits(scanProfile(inp.plan.scanProfile).name).trace) await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
     await context.addInitScript(NAME_SHIM);
     // INP: every page reports its interactions (Event Timing: clicks and key presses the run makes) to the run.
     // Only numbers and a short, scrubbed control name cross over; the page's content is untrusted.
@@ -650,7 +566,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         return h;
       } : undefined,
       askHelp: inp.hints && inp.ask ? async (question) => {
-        const before = (await inp.hints!()).length, wait = helpWaitSeconds(WATCH || before > 0);
+        const before = (await inp.hints!()).length, mayAsk = before > 0 || phaseLimits(scanProfile(inp.plan.scanProfile).name).askForHints, wait = mayAsk ? helpWaitSeconds(WATCH || before > 0) : 0; // Quick: only when the tester has already written something
         if (!wait) return undefined;
         const q = scrubText(question, secrets)!;
         await inp.ask!(`${q} Type a hint in the chat below (for example "click Login Here first"). I'll wait ${wait} s, then carry on without one.`).catch(() => {});
@@ -711,141 +627,9 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     phase("act");
 
     // ---------------- explore every control (the AI QA explore engine), on this same page ----------------
-    if (inp.plan.flows.includes("explore")) {
-      stage("Explore every control");
-      const { exploreGraph } = await import("./explore/crawl.ts");
-      const { TestData } = await import("./explore/data.ts");
-      const R = await import("./explore/report.ts");
-      const dir = path.join(inp.outDir, "explore");
-      let stopped = false;
-      const poll = setInterval(() => { void inp.isCancelled().then((c) => { if (c) stopped = true; }, () => {}); }, 2000);
-      try {
-        step(`Explore · signing in ${inp.credentials ? "with the test account" : "with a new test account it creates"}, then acting on every control once, with checks after each action`);
-        // The knowledge store (Postgres, as the app's database): what earlier runs learnt about this site, reused here,
-        // and this run's verified results saved afterwards.
-        const L = await import("./explore/learn.ts");
-        const K = process.env.DATABASE_URL ? await import("@qa/data/knowledge.ts").then((m) => m.openKnowledge({ postgres: true })).catch(() => undefined) : undefined;
-        const knowledge = K ? await L.classifierFor(K, inp.workspaceId ?? "", L.siteOf(inp.target)).catch(() => undefined) : undefined;
-        if (knowledge) step(`Explore · knowledge: ${knowledge.known} label(s) known for ${L.siteOf(inp.target)} (${knowledge.human} set by people, ${knowledge.verified} verified)`);
-        const startedAt = new Date();
-        // WICE: pages recorded by earlier runs (reused while unchanged), and fresh contexts for the worker lanes and for
-        // verification, with this run's own scope blocking (private hosts, leaving the site).
-        const domain = L.siteOf(inp.target);
-        // Full retest (release sign-off): no page is reused, so every page is inspected fresh this run.
-        const previousPages = K && !inp.plan.fullRetest ? (await K.pages(inp.workspaceId ?? "", domain).catch(() => [])).map((x) => ({ path: x.path, pageId: x.pageId, fingerprint: x.fingerprint, inventory: x.inventory as import("./explore/survey.ts").PageInventory, results: x.results as Record<string, string> | undefined, since: x.updatedAt, runId: x.runId })) : [];
-        if (inp.plan.fullRetest) step("Full retest · every page is re-inspected this run (unchanged pages are not reused)", "info");
-        if (previousPages.length) step(`Explore · ${previousPages.length} page(s) known from earlier runs: unchanged ones are reused, not inspected again`);
-        const openContext = async (oc: { storageState?: unknown }) => {
-          const c = await browser.newContext({ viewport: { width: inp.profile.width, height: inp.profile.height }, isMobile: inp.profile.mobile, hasTouch: inp.profile.mobile, locale: "en-US", timezoneId: "UTC", ...(oc.storageState ? { storageState: oc.storageState as never } : {}) });
-          await c.addInitScript(NAME_SHIM);
-          let lp: Page | undefined;
-          await c.route("**/*", (route) => {
-            try { // never throws: an error here would end the worker process
-              const r = route.request(); let host = "";
-              try { host = new URL(r.url()).hostname; } catch { return route.continue().catch(() => {}); }
-              if (/^(data|blob):/.test(r.url())) return route.continue().catch(() => {});
-              if (isPrivateHost(host) && !allowPrivate) return route.abort("blockedbyclient").catch(() => {});
-              if (r.isNavigationRequest() && isMainFrame(r, lp) && !onSite(r.url())) return route.abort("blockedbyclient").catch(() => {});
-              return route.continue().catch(() => {});
-            } catch { return route.continue().catch(() => {}); }
-          });
-          lp = await c.newPage();
-          // The walk-through lanes report HTTP errors too (4xx/5xx and dropped requests), not only the main window.
-          // Successful API calls are kept (light, no bodies) as evidence of coverage: a fixed endpoint is resolved
-          // only when a run called it again and it answered fine.
-          recordLaneHttp(lp, {
-            nextId: () => ++reqId, onSite, bodyLimit: BODY_LIMIT, scrub: (t) => scrubText(t, secrets)!, scrubHeaders: (h) => scrubHeaders(h, secrets) ?? {},
-            onEntry: (e) => { net.push(e as NetEntry); inp.emit({ type: "net", entry: e as NetEntry }); appendSteady(path.join(inp.outDir, "network.jsonl"), JSON.stringify(e) + "\n"); },
-            onDefect: (d) => defect(d, false),
-          });
-          return { page: lp, close: () => c.close() };
-        };
-        let lastWice = 0;
-        let wiceLater: ReturnType<typeof setTimeout> | undefined;
-        const wice = (pg: import("./explore/graph.ts").ExploreGraph) => {
-          // At most one update a second, and the last one is always sent (a trailing update after a quiet second).
-          if (Date.now() - lastWice < 1000) { clearTimeout(wiceLater); wiceLater = setTimeout(() => wice(pg), 1100); return; }
-          clearTimeout(wiceLater); lastWice = Date.now();
-          const acted = pg.states.reduce((n, st) => n + st.elements.filter((e) => e.status === "acted" || e.status === "covered").length, 0);
-          moduleStat("functional", { "pages": pg.survey?.siteMap?.pages.length ?? 0, "checked this run": pg.survey?.siteMap?.pages.filter((x) => !x.light && !x.reused).length ?? 0, "controls explored": acted, "explorer steps": pg.steps });
-          const m = pg.survey?.siteMap, res = pg.survey?.results ?? [], cs = pg.survey?.cases ?? [];
-          inp.emit({ type: "wice", progress: { pages: m?.pages.length ?? 0, inspected: m?.pages.filter((p) => !p.light).length ?? 0, light: m?.pages.filter((p) => p.light).length ?? 0, reused: m?.pages.filter((p) => p.reused).length ?? 0,
-            // Checked in this run (reused = unchanged since the last run, not opened again), and failures per distinct problem.
-            inspectedNow: m?.pages.filter((p) => !p.light && !p.reused).length ?? 0, problems: uniqueFailures(res).problems, casesRun: casesRun(res).cases,
-            elements: pg.states.reduce((n, s) => n + s.elements.length, 0), components: m?.components?.length ?? 0, cases: cs.length, executed: res.filter((r) => r.result !== "skipped").length,
-            passed: res.filter((r) => r.result === "pass").length, failed: res.filter((r) => r.result === "fail").length, skipped: res.filter((r) => r.result === "skipped").length,
-            deferred: cs.filter((c) => c.decision?.outcome === "DEFER").length, a11y: cs.filter((c) => c.type === "a11y").length, ms: pg.ms } });
-        };
-        // The scan profile fixes the amount of work (env settings still override, for experiments).
-        const prof = scanProfile(inp.plan.scanProfile);
-        step(`Scan profile: ${prof.label} — ${prof.summary}`);
-        step(`Testing modules: ${[...modulesSel].map((m) => moduleById(m)?.label ?? m).join(", ")}`);
-        // Time kept for the modules that run after the walk-through (SEO, the security check), as for Lighthouse.
-        const endReserve = (chk.seo ? 90_000 : 0) + (inp.plan.flows.includes("security") ? 120_000 : 0);
-        // Full retest keeps enough time for Lighthouse on more pages (up to 20); otherwise the profile's few key pages.
-        const lhPages = !chk.lighthouse || process.env.QA_LIGHTHOUSE === "0" ? 0 : Math.max(0, Math.min(inp.plan.fullRetest ? 20 : 10, Number(process.env.QA_LIGHTHOUSE_PAGES ?? (inp.plan.fullRetest ? 20 : prof.lighthousePages)))), lhReserve = lhPages * (15_000 + 20_000 * Math.max(1, Math.min(5, Number(process.env.QA_LIGHTHOUSE_RUNS ?? 3))));
-        const g = await exploreGraph(page, inp.target, {
-          coverage, auditNewStates: chk.a11y, openContext, workers: Number(process.env.QA_WORKERS ?? prof.workers), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? prof.maxPages), regressionDir: path.join(dir, "regression"),
-          maxSteps: chk.functional ? prof.maxSteps : 0, maxDepth: prof.maxDepth, checks: { a11y: chk.a11y, functional: chk.functional },
-          // Without functional testing: pages are checked as a visitor (no account, no journey, no orders).
-          ...(chk.functional ? {} : { site: false as const }),
-          onAgents: (a) => inp.emit({ type: "agents", agents: a }),
-          // Lighthouse (QA_LIGHTHOUSE=0 turns it off) audits QA_LIGHTHOUSE_PAGES key pages before logging out: the
-          // explore phase stops that much earlier (about 40 s a page) so the audits fit in the run's time.
-          isStopped: () => stopped || Date.now() > inp.deadline - 60_000 - lhReserve - endReserve,
-          // The explorer's own budget (core/scan-profile.ts), within what the run has left.
-          maxMinutes: Math.max(2, Math.min(exploreBudgetMin(scanProfile(inp.plan.scanProfile).name, process.env, previousPages.length), Math.floor((inp.deadline - lhReserve - endReserve - Date.now()) / 60_000) - 2)),
-          ...(lhPages ? { lighthouse: { pages: lhPages, deadline: inp.deadline - 30_000, defer: true } } : {}), // audited in the Performance phase
-          log: (l) => step(`Explore · ${l}`, /check\(s\) failed/.test(l) ? "fail" : "info"),
-          classifier: knowledge?.classifier, survey: true,
-          signIn: !chk.functional ? undefined : inp.credentials ? { mode: "account", email: inp.credentials.username, password: inp.credentials.password, name: inp.credentials.name, signup: inp.plan.signupFirst ? "first" : inp.plan.allowSignup ? "if_missing" : undefined } : { mode: "signup" },
-          data: new TestData(), evidenceDir: path.join(dir, "evidence"),
-          onProgress: (pg) => { wice(pg); try { fs.mkdirSync(dir, { recursive: true }); writeSteady(path.join(dir, "report.partial.md"), R.reportMarkdown(R.buildReport(pg))); } catch { /* best effort */ } }, orders: inp.plan.testPayments ? "auto" : inp.plan.allowPlaceOrder ? "cod" : "off",
-        });
-        fs.mkdirSync(dir, { recursive: true });
-        const report = R.buildReport(g);
-        writeSteady(path.join(dir, "report.json"), JSON.stringify(report, null, 2));
-        writeSteady(path.join(dir, "report.md"), R.reportMarkdown(report));
-        writeSteady(path.join(dir, "decisions.jsonl"), R.decisions(g));
-        writeSteady(path.join(dir, "graph.json"), JSON.stringify(g, null, 2));
-        if (g.perf) writeSteady(path.join(dir, "lighthouse.json"), JSON.stringify(g.perf, null, 2));
-        perfPlan = g.perfPlan;
-        // Every page of the site map, and the ones that changed (or are new) since the last run: Lighthouse and the
-        // cross-browser grid check those first (core/page-rotation.ts).
-        for (const pg of g.survey?.siteMap?.pages ?? []) if ((pg.status ?? 200) < 400) { sitePages.add(pg.path); if (!pg.reused) changedPages.add(pg.path); }
-        const { writeSurveyFiles } = await import("./explore/survey.ts");
-        if (writeSurveyFiles(dir, g.survey).length) step(`Explore · walk-through: ${g.survey!.siteMap?.pages.length ?? 0} page(s) in the site map; ${g.survey!.results.filter((r) => r.result === "pass").length} of ${g.survey!.cases.length} test case(s) passed`, g.survey!.results.some((r) => r.result === "fail") ? "warn" : "pass");
-        if (report.ledger) { const l = report.ledger; inp.emit({ type: "wice", progress: { pages: l.pages.discovered, inspected: l.pages.inspected, light: l.pages.light, reused: l.pages.reused, inspectedNow: l.pages.inspectedNow, problems: l.tests.problems, casesRun: l.tests.casesRun, elements: l.elements.discovered, components: l.components.shared, cases: l.tests.planned, executed: l.tests.executed, passed: l.tests.passed, failed: l.tests.failed, skipped: l.tests.skipped, deferred: l.tests.deferred, a11y: l.accessibility.violations.critical + l.accessibility.violations.serious + l.accessibility.violations.moderate + l.accessibility.violations.minor, confirmed: l.findings.confirmed, suspected: l.findings.suspected, notReproduced: l.findings.not_reproduced, unverified: l.findings.unverified, regression: l.regression.written, ms: g.ms } }); }
-        if (K) {
-          try {
-            const r = await L.recordRun(K, g, { workspaceId: inp.workspaceId ?? "", startedAt }); step(`Explore · knowledge: run saved to the database (${r.verified} verified label(s) learnt)`);
-            if (g.survey?.pagesToSave?.length) { await K.savePages(inp.workspaceId ?? "", domain, g.survey.pagesToSave.map((x) => ({ ...x, runId: r.runId }))); step(`Explore · knowledge: ${g.survey.pagesToSave.length} page(s) remembered for the next run (an unchanged page is reused, not inspected again)`); }
-          } catch (e) { step(`Explore · knowledge: could not save the run (${(e as Error).message.slice(0, 120)})`, "warn"); } finally { await K.close().catch(() => {}); }
-        }
-        fs.rmSync(path.join(dir, "report.partial.md"), { force: true }); // the full report replaces it
-        for (const f of g.findings ?? []) {
-          const shot = f.screenshot ? path.relative(inp.outDir, f.screenshot).split(path.sep).join("/") : undefined;
-          const title = f.playbook === "site" && f.check === "login_gate" ? `Opens without signing in: ${f.elementName}`
-            : f.playbook === "journey" ? `Journey · ${(f.description ?? f.check).slice(0, 70)}: ${(f.actual ?? "").slice(0, 70)}`
-            : f.playbook === "test_case" ? `Test case ${(f.description ?? f.check).slice(0, 80)}: ${(f.actual ?? "").slice(0, 70)}`
-            : f.playbook === "survey" ? `Sign-up · ${(f.description ?? f.check).slice(0, 60)}: ${(f.actual ?? "").slice(0, 80)}`
-            : f.playbook === "perf" ? `Page speed · ${f.elementName}: ${(f.actual ?? "").slice(0, 110)}`
-            : `Explore: ${f.playbook}/${f.check} failed on "${(f.elementName ?? "").slice(0, 60)}"`;
-          const v = f.verification, reg = f.regression?.file ? path.relative(inp.outDir, f.regression.file).split(path.sep).join("/") : undefined;
-          const vtext = v ? `\nVerification: ${{ confirmed: "Confirmed", suspected: "Suspected", not_reproduced: "Not reproduced", unverified: "Unverified" }[v.label]} — ${v.note}${reg ? `\nRegression test: ${reg}` : ""}` : "";
-          const impact = f.playbook === "a11y" ? /\((critical|serious|moderate|minor)\)/.exec(f.actual ?? "")?.[1] : undefined;
-          const extra = { ...(v ? { verification: v.label, verificationNote: v.note } : {}), ...(reg ? { regression: reg } : {}),
-            origin: { playbook: f.playbook, check: f.check, ...(f.elementName ? { element: f.elementName } : {}), ...(impact ? { impact } : {}) } };
-          await defect(f.kind === "fail"
-            ? { kind: "check_failed", title, detail: `${f.description ?? ""}\nExpected: ${f.expected}\nGot: ${f.actual}${vtext}`.trim(), url: f.url, ...(shot ? { screenshot: shot, highlighted: true } : {}), ...extra }
-            : { kind: "check_failed", title: `Explore: missing ${f.description ?? f.check}`, detail: `The ${f.playbook} playbook expects this. ${f.actual}.${vtext}${shot ? "\nScreenshot: the start page the run searched from (nothing to ring: the content is not there)." : ""}`, url: f.url, ...(shot ? { screenshot: shot } : {}), ...extra }, false);
-        }
-        const c = report.summary;
-        exploreSignedIn = !!g.signIn?.ok;
-        step(`Explore · done: ${c.elements.pass} element(s) passed, ${c.elements.fail} failed, ${c.elements.skipped} skipped; ${c.failedChecks} failed check(s), ${c.absent} missing; coverage ${c.coverage.percent}%${g.signIn ? `; ${g.signIn.note}` : ""}`, c.failedChecks ? "fail" : "pass");
-      } catch (e) { step(`Explore stopped: ${(e as Error).message.split("\n")[0].slice(0, 200)}`, "warn"); }
-      finally { clearInterval(poll); }
-    }
+    await exploreSite({ inp, stage, step, browser, allowPrivate, onSite, get reqId() { return reqId; }, set reqId(v) { reqId = v; }, secrets, net, defect, moduleStat,
+      modulesSel, chk, get page() { return page; }, coverage, get perfPlan() { return perfPlan; }, set perfPlan(v) { perfPlan = v; }, sitePages,
+      changedPages, get exploreSignedIn() { return exploreSignedIn; }, set exploreSignedIn(v) { exploreSignedIn = v; } });
 
     // ---- Quests: the AI plans isolated objectives for THIS site from what discovery found (runs in the background) ----
     let questPlanning: Promise<void> | undefined;
@@ -1012,194 +796,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       await planning;
     }
     stage("AI tasks and checks");
-    // The AI phase's budget (core/scan-profile.ts aiPhaseBudget) starts now and covers everything the AI does here:
-    // the fallback login and journey tasks, the planned checks and the quests. Your own chat messages are exempt.
-    const aiBudget = aiPhaseBudget(scanProfile(inp.plan.scanProfile).name), aiEnd = Date.now() + aiBudget.phaseMs;
-    const aiLeft = () => aiEnd - Date.now();
-    const agentOk = () => !!model && !(agent!.note ?? "").startsWith("AI agent unavailable");
-    let stop = false;
-    const runOne = async (g: AgentGoal) => {
-      if (stop || !agentOk()) return undefined;
-      await checkpoint();
-      const mine = g.origin === "user" || g.id.startsWith("G-tester"); // the tester's own messages are not cut short
-      if (!mine) {
-        if (aiLeft() < 10_000) { step(`AI ${g.kind === "task" ? "task" : "check"} not run: the AI phase's ${Math.round(aiBudget.phaseMs / 60_000)} min budget is used (QA_AI_PHASE_S): ${g.text.slice(0, 80)}`, "info"); return undefined; }
-        actx.deadline = Math.min(actx.deadline > Date.now() ? actx.deadline : inp.deadline, aiEnd); // never past the phase's end
-      }
-      step(g.id.startsWith("G-tester") ? `AI is now following your message${g.text.includes(" Then: ") ? "s" : ""}` : `AI ${g.kind === "task" ? "task" : "check"}: ${g.text}`);
-      try { const r = await runGoalWithWorkflows(actx, g); agent!.goals.push(r); moduleStat("functional", { "AI tasks and checks done": agent!.goals.length }); return r; }
-      catch (e) { if (e instanceof AgentUnavailable) { agent!.note = `AI agent unavailable: ${e.message}`; step(agent!.note, "warn"); stop = true; return undefined; } throw e; }
-    };
-    /** A task's result is decided by a fixed check, not by the model: "done" must be confirmed, and a task that ran out of steps still counts if the check passes. */
-    const confirmTask = async (r: Awaited<ReturnType<typeof runOne>>, check: () => Promise<boolean>, what: string) => {
-      if (!r) return false;
-      const ok = await check().catch(() => false);
-      if (r.outcome !== "done") {
-        if (ok) { r.reason = `${what} confirmed by a fixed check (the agent did not say done: ${r.reason})`; r.outcome = "done"; step(`AI task reached its goal, confirmed by a fixed check: ${what}`, "pass"); return true; }
-        step(`AI task not completed (${r.outcome}): ${r.reason}`, "warn"); return false;
-      }
-      if (!ok) { r.outcome = "gave_up"; r.reason = `the agent said done, but ${what} could not be confirmed`; }
-      step(ok ? `AI task done and confirmed: ${what}` : `AI task claimed done, not confirmed: ${what}`, ok ? "pass" : "warn");
-      return ok;
-    };
-    /**
-     * The tester's chat messages are instructions: everything not yet carried out becomes one task (in the order sent)
-     * and runs now. A newer message ends it and the newer batch runs instead. Returns true when any ran.
-     */
-    let tookOver = false;
-    /** What the AI is told about orders: only Cash on Delivery, and only when the run allows it. */
-    const orderRule = inp.plan.allowPlaceOrder ? "If the steps ask to place the order, choose Cash on Delivery first, then click Place Order; never pay by card or UPI." : "Never place an order or pay.";
-    const followTester = async (): Promise<boolean> => {
-      if (!actx.hints || stop || !agentOk()) return false;
-      let ran = false;
-      for (let round = 0; round < 12; round++) {
-        const all = (await actx.hints()).map(hintOf);
-        if (all.length <= followed) break;
-        const fresh = all.slice(followed), earlier = all.slice(Math.max(0, followed - 3), followed);
-        followed = all.length; ran = tookOver = true;
-        extendRun(Date.now() + TESTER_BUDGET_MS + 240_000); // room for the instructions, then security and the report
-        actx.deadline = Math.max(actx.deadline, Math.min(inp.deadline - 180_000, Date.now() + TESTER_BUDGET_MS));
-        phase("act");
-        const text = `Do what the tester asks${fresh.length > 1 ? ", in this order" : ""}: ${fresh.map((h) => h.text.trim()).join(" Then: ")}${earlier.length ? ` (Earlier messages, for context only: ${earlier.map((h) => h.text.trim()).join(" / ")})` : ""}. ${orderRule} Finish with done when it is done.`;
-        const r = await runOne({ id: `G-tester-${followed}`, kind: "task", origin: "user", text, instruction: fresh.length === 1 ? fresh[0].text.trim() : undefined });
-        if (!r) break;
-        if (r.outcome === "replaced") { step("Newer messages came in; the AI follows those instead", "info"); continue; }
-        step(r.outcome === "done" ? `Your instructions are done${r.reason ? `: ${r.reason}` : ""}` : `The AI could not finish your instructions (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
-      }
-      return ran;
-    };
-    let aiLogin = false;
-    if (agentOk()) {
-      agent.used = true;
-      await followTester(); // messages sent while the fixed steps ran
-      if (loginGap && inp.credentials) {
-        await open(inp.target, "Back to the start page for the AI login");
-        const before = page!.url();
-        const r = await runOne({ id: "G-login", kind: "task", origin: "fallback", text: "Log in with the test account: open the login form if needed, fill it with {{username}} and {{password}} and submit it." });
-        aiLogin = await confirmTask(r, async () => { await page!.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {}); return !(await page!.locator("input[type=password]").isVisible().catch(() => false)) && page!.url() !== before; }, "signed in (password field gone)");
-        if (aiLogin) login = "passed";
-        else if (!(await page!.locator("input[type=password]").count().catch(() => 0))) await loginFormMissing(true);
-      } else if (loginGap) {
-        await open(inp.target, "Back to the start page to find the login form");
-        const r = await runOne({ id: "G-login-form", kind: "task", origin: "fallback", text: "Find and open the page with the login form (email or username and password). Do not fill it or submit it." });
-        const found = await confirmTask(r, async () => page!.locator("input[type=password]").first().isVisible(), "login form shown (password field visible)");
-        if (found) step(`Login form found by the AI agent at ${new URL(page!.url()).pathname}`, "pass"); else await loginFormMissing(true);
-      }
-      // Order under the time budget: the user's own expectation first, then the journey fallback, then the AI-planned checks.
-      const verify = async (g: AgentGoal) => {
-        if (stop) return;
-        await followTester();
-        if (tookOver && g.origin === "plan") return; // the tester is directing the AI: its own checks are skipped
-        phase("verify");
-        await open(inp.target, `Back to the start page for the check "${g.text.slice(0, 60)}"`);
-        let r = await runOne(g); if (!r) return;
-        if (r.outcome === "fail" && sawBlankPage(r.reason)) { // the page had not appeared yet: looked at again, and never judged from an empty view
-          await open(inp.target, "The AI saw an empty page: opening it again"); await page!.waitForTimeout(2000);
-          r = await runOne(g); if (!r) return;
-          if (r.outcome === "fail" && sawBlankPage(r.reason)) { step(`AI check not judged: "${g.text}" (the page view stayed empty)`, "warn"); return; }
-        }
-        if (r.outcome === "replaced") { step(`AI check stopped: you sent new instructions`, "info"); await followTester(); return; }
-        step(`AI check ${r.outcome}: "${g.text}" — ${r.reason}`, r.outcome === "pass" ? "pass" : r.outcome === "fail" ? "fail" : "warn");
-        if (r.outcome === "fail") {
-          const h = r.evidenceIndex ? await page!.locator(`[data-qa-i="${r.evidenceIndex}"]`).first().elementHandle().catch(() => null) : null;
-          await defect({ kind: "expectation_failed", source: "ai", title: `${g.origin === "user" ? "Expectation" : "AI check"} not met: ${g.text.slice(0, 100)}`, detail: `${r.reason} (verdict by ${model}; review before filing)` }, true, h);
-        }
-      };
-      /**
-       * One quest in the fixed loop: RESET (its start route, a clean error log), the agent's PERCEIVE / DECIDE / ACT /
-       * VERIFY steps within the quest's own budget, then server or script errors it caused are attached as bugs (they
-       * were logged as defects the moment they happened, without asking the AI), and the page it ended on gets an
-       * axe-core pass when nothing has audited it yet.
-       */
-      const auditedRoutes = new Set<string>();
-      try { const m = JSON.parse(fs.readFileSync(path.join(inp.outDir, "explore", "site-map.json"), "utf8")) as { pages?: { path: string; a11y?: { error?: string } }[] }; for (const p of m.pages ?? []) if (p.a11y && !p.a11y.error) auditedRoutes.add(p.path); } catch { /* none */ }
-      const runQuest = async (q: NonNullable<AgentReport["quests"]>[number], phaseLeftMs = Infinity) => {
-        if (stop) return;
-        if (q.requiresAuth && login !== "passed" && !exploreSignedIn) { q.outcome = "blocked"; q.reason = "it needs a signed-in account and this run is not signed in"; step(`Quest ${q.id} blocked: ${q.reason}`, "info"); return; }
-        phase("verify");
-        await open(new URL(q.startPath, inp.target).toString(), `Quest ${q.id}: start at ${q.startPath}`);
-        const d0 = defects.length;
-        // Each quest has its own time slice (QA_QUEST_BUDGET_S, default 120 s) within the run's limit: the agent's
-        // shared budget was set at the start of the run and may be spent by the time quests run.
-        actx.deadline = Math.min(inp.deadline, Date.now() + Math.min(Number(process.env.QA_QUEST_BUDGET_S ?? 120) * 1000, phaseLeftMs));
-        const r = await runOne({ id: q.id, kind: q.kind === "check" ? "verify" : "task", origin: "quest", text: q.goal, maxSteps: q.maxSteps, successCriteria: q.successCriteria });
-        if (!r) { q.outcome = "not run"; q.reason = "the AI agent is unavailable"; return; }
-        if (r.outcome === "replaced") { q.outcome = "replaced"; q.reason = "you sent new instructions"; await followTester(); return; }
-        q.outcome = r.outcome; q.reason = r.reason; q.endPath = new URL(page!.url()).pathname;
-        q.bugs = defects.slice(d0).filter((d) => ["http_5xx", "page_error", "request_failed"].includes(d.kind)).map((d) => d.title).slice(0, 10);
-        if (r.outcome === "fail") {
-          const h = r.evidenceIndex ? await page!.locator(`[data-qa-i="${r.evidenceIndex}"]`).first().elementHandle().catch(() => null) : null;
-          await defect({ kind: "expectation_failed", source: "ai", title: `AI quest not met: ${q.goal.slice(0, 100)}`, detail: `${r.reason}\nSuccess criteria: ${q.successCriteria}\n(verdict by ${model}; review before filing)` }, true, h);
-        }
-        step(`Quest ${q.id} ${r.outcome.replace("_", " ")}: "${q.goal}" — ${r.reason}${q.bugs.length ? `; ${q.bugs.length} bug(s) logged automatically while it ran` : ""}`, r.outcome === "pass" || r.outcome === "done" ? "pass" : r.outcome === "fail" ? "fail" : "warn");
-        // Deterministic audit of where the quest ended, once per route.
-        if (chk.a11y && q.endPath && !auditedRoutes.has(q.endPath)) {
-          auditedRoutes.add(q.endPath); q.audited = true;
-          const { runAxe } = await import("./explore/a11y.ts");
-          const ax = await runAxe(page!).catch(() => undefined);
-          for (const v of ax?.violations ?? []) await defect({ kind: "check_failed", title: `Accessibility: ${v.rule} on ${q.endPath}`, detail: `${v.nodes.length} element(s) break ${v.rule} (${v.impact}): ${v.help}\nFound on the page quest ${q.id} reached.`, origin: { playbook: "a11y", check: v.rule, impact: v.impact } }, false);
-        }
-      };
-      if (inp.plan.expected && looksLikeSteps(inp.plan.expected)) {
-        // Written as steps to carry out: a task (text-only steps, no verdict) rather than a pass/fail check.
-        phase("act");
-        await open(inp.target, "Back to the start page for your steps");
-        const r = await runOne({ id: "G-user-steps", kind: "task", origin: "user", text: `Follow the tester's steps: ${inp.plan.expected.replace(/\s*\n\s*/g, " / ")}. ${orderRule} Finish with done when the steps are done.` });
-        if (r?.outcome === "replaced") await followTester();
-        else if (r) step(r.outcome === "done" ? `Your steps are done: ${r.reason}` : `The AI could not finish your steps (${r.outcome.replace("_", " ")}): ${r.reason}`, r.outcome === "done" ? "pass" : "warn");
-      } else if (inp.plan.expected) await verify({ id: "G-user", kind: "verify", origin: "user", text: inp.plan.expected });
-      if (!stop && inp.plan.flows.includes("journey") && (journeyGap || aiLogin) && (login === "passed" || !inp.credentials)) {
-        phase("act");
-        await open(inp.target, "Back to the start page");
-        const r = await runOne({ id: "G-journey", kind: "task", origin: "fallback", text: "Open any product, choose a size if one is required, add it to the cart, then open the cart page. Do not check out." });
-        if (r?.outcome === "replaced") await followTester();
-        else await confirmTask(r, async () => /cart|basket|bag/i.test(page!.url()) || await page!.getByText(/total|subtotal/i).first().isVisible(), "cart page with a total");
-      }
-      // The AI phase has its own budget (core/scan-profile.ts aiPhaseBudget): checks and quests that do not fit are
-      // listed as not run for lack of time; the run goes on to security, SEO and the report instead of waiting.
-      for (const [i, t] of agent.plannedChecks.entries()) {
-        await followTester();
-        if (tookOver) { step(`Skipped the AI's own ${agent.plannedChecks.length - i} remaining check(s): you are directing the AI`, "info"); break; }
-        if (aiLeft() < 15_000) { step(`AI checks · ${agent.plannedChecks.length - i} not run: the AI phase's ${Math.round(aiBudget.phaseMs / 60_000)} min budget is used (QA_AI_PHASE_S)`, "info"); break; }
-        actx.deadline = Math.min(inp.deadline, Date.now() + Math.min(aiBudget.checkMs, aiLeft()));
-        await verify({ id: `G-plan-${i + 1}`, kind: "verify", origin: "plan", text: t });
-      }
-      if (questPlanning) await questPlanning;
-      for (const [i, q] of (agent.quests ?? []).entries()) {
-        await followTester();
-        if (tookOver) { step(`Skipped the AI's ${(agent.quests ?? []).length - i} remaining quest(s): you are directing the AI`, "info"); break; }
-        if (aiLeft() < 20_000) {
-          for (const rest of (agent.quests ?? []).slice(i)) { rest.outcome = "not run"; rest.reason = "the AI phase's time budget was used"; }
-          step(`Quests · ${(agent.quests ?? []).length - i} not run: the AI phase's time budget is used`, "info"); break;
-        }
-        await runQuest(q, aiLeft());
-      }
-      await followTester();
-    } else {
-      if (loginGap || journeyGap || inp.plan.expected) step(`AI goals skipped: ${agent.note ?? "agent unavailable"}`, "info");
-      if (loginGap && !defects.some((d) => d.title === "Login form not found")) await loginFormMissing(false);
-    }
-
-    // ---- UI review: the vision model's ideas for the pages reviewed above, in the background (it works from saved
-    // screenshots and never uses the browser); the Visual & responsive phase waits for them ----
-    if (uiPages.length && agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) {
-      const until = Math.min(inp.deadline - 60_000, Date.now() + 300_000), ti = Date.now(), ag = agent;
-      if (Date.now() < until) {
-        step(`UI review · asking ${agentModel()} for improvement ideas on ${uiPages.length} page(s)} in the background (the Visual & responsive module uses them)`);
-        ideas = (async () => {
-          let n = 0;
-          for (const p of uiPages) { if (Date.now() > until) break; const before = p.suggestions.length; await aiSuggestions(p, inp.outDir, secrets, until, { log: (ag.aiCalls ??= []), onAi: (e) => inp.emit({ type: "ai", ...e }) }); n += p.suggestions.length - before; }
-          step(`UI review · ${n} AI suggestion(s) added (marked "AI suggestion, review" in the report)`, "info");
-        })().catch(() => {}).finally(() => sideStage("UI review ideas (AI)", ti));
-      }
-    }
-
-    await followTester(); // messages sent while the AI checks finished
-    if (inp.hints) {
-      const all = (await actx.hints!().catch(() => [])).map(hintOf);
-      unfollowed = all.slice(followed).map((h) => h.text);
-      if (unfollowed.length) step(`Not carried out: ${unfollowed.length} message(s) came in when the AI could no longer act (${unfollowed.map((x) => `"${x.slice(0, 60)}"`).join(", ")}). Type "rerun" in the chat to start a new run that does them.`, "warn");
-    }
+    await aiPhase({ inp, model, agent, checkpoint, step, actx, moduleStat, get followed() { return followed; }, set followed(v) { followed = v; }, extendRun, phase,
+      get loginGap() { return loginGap; }, open, get page() { return page; }, get login() { return login; }, set login(v) { login = v; }, loginFormMissing,
+      defect, get exploreSignedIn() { return exploreSignedIn; }, defects, chk, get journeyGap() { return journeyGap; },
+      get questPlanning() { return questPlanning; }, uiPages, get ideas() { return ideas; }, set ideas(v) { ideas = v; }, secrets, sideStage,
+      get unfollowed() { return unfollowed; }, set unfollowed(v) { unfollowed = v; } });
 
     // ---- the functional pass is done: the other modules run next, in their order (finish → runModules) ----
     stage("AI summary of the functional pass");
@@ -1225,51 +826,6 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     return await finish(cancelled ? "cancelled" : "failed", cancelled ? undefined : (e as Error).message.split("\n")[0]);
   }
 
-  /** API & backend: the pull request given in the setup (its changed files → the pages and API endpoints they can affect). */
-  /** API & backend: each parameter-free route the code defines, requested once on the site with a plain GET (no body,
-   * no credentials); other methods and routes with parameters are listed, not called. A 5xx is a server-error defect. */
-  async function testRepoRoutes(repo: RepoResult) {
-    const safe = (repo.routes ?? []).filter((r) => r.method === "GET" && !r.params).slice(0, 40);
-    const tried: { method: string; path: string; status: number; ms: number; type?: string }[] = [];
-    for (const r of safe) {
-      const u = new URL(r.path, target.origin).toString(), t = Date.now();
-      const res = await fetch(u, { redirect: "manual", headers: { "user-agent": "AgenticQA-RouteCheck/1.0", accept: "application/json, */*" }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-      tried.push({ method: "GET", path: r.path, status: res?.status ?? 0, ms: Date.now() - t, type: res?.headers.get("content-type") ?? undefined });
-      if (res && res.status >= 500) await defect({ kind: "check_failed", title: `API route from the code answers ${res.status}: GET ${r.path}`, url: u,
-        detail: `Defined in ${r.file} (${repo.url}, ${repo.branch}).\nExpected: an answer below 500\nGot: HTTP ${res.status} ${u}\nGET ${r.path} → ${res.status}`, verification: "confirmed", verificationNote: "a direct request, no browser",
-        origin: { playbook: "api", check: "no_http_error", element: `GET ${r.path}` } }, false);
-    }
-    const j = JSON.parse(fs.readFileSync(path.join(inp.outDir, "repo.json"), "utf8")) as RepoResult & { tried?: typeof tried };
-    j.tried = tried; writeSteady(path.join(inp.outDir, "repo.json"), JSON.stringify(j, null, 2));
-    const bad = tried.filter((x) => x.status >= 500), missing = tried.filter((x) => x.status === 404);
-    step(`Code · ${tried.length} of ${repo.routes!.length} route(s) from the code requested (GET, no parameters; the others are listed in the report, not called): ${bad.length} server error(s)${missing.length ? `, ${missing.length} not found on the site (another base path, or not deployed)` : ""}`, bad.length ? "fail" : "pass");
-  }
-  async function runPullRequest() {
-    if (!inp.plan.pullRequest) return;
-    // Only the site's own API (its host and its backend hosts): third-party calls (analytics, fonts) are not the PR's code.
-    const own = new Set([target.hostname, ...backend()]);
-    const ownHost = (u: string) => { try { return own.has(new URL(u).hostname); } catch { return false; } };
-    const { checkPullRequest } = await import("./pull-request.ts");
-    await checkPullRequest(inp.plan.pullRequest, { outDir: inp.outDir, pages: [...pages], calls: net.filter((n) => (n.type === "xhr" || n.type === "fetch") && ownHost(n.url)).map((n) => ({ method: n.method, url: n.url, status: n.status, ms: n.ms })), step: (t, st) => step(t, st ?? "info"), token: process.env.QA_GITHUB_TOKEN });
-  }
-  async function runContract(fromRepo?: string) {
-    // The description is looked for on the site and, when none is there, on its backend's address(es); an OpenAPI file
-    // in the site's repository is used when the site publishes none.
-    const given = inp.plan.apiSpec ?? fromRepo;
-    let found = await discoverSpec(target.origin, { given });
-    for (const h of given ? [] : backend()) { if (found.spec) break; const b = await discoverSpec(`https://${h}`); if (b.spec) found = b; }
-    if (!found.spec) {
-      writeSteady(path.join(inp.outDir, "contract.json"), JSON.stringify({ source: found.source, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo, ran: false, note: found.note } satisfies Partial<ContractResult> & { given: boolean; fromRepo: boolean }, null, 2));
-      step(`API contract · not tested: ${found.note}`, inp.plan.apiSpec ? "warn" : "info");
-      return;
-    }
-    const calls = net.filter((n) => n.type === "xhr" || n.type === "fetch").map((n) => ({ method: n.method, url: n.url, status: n.status, contentType: n.responseHeaders?.["content-type"] ?? n.mime, body: n.responseBody }));
-    const r = evaluateContract(found.spec, found.source, calls, site, backend());
-    await probeAuth(r, calls, site, { spec: found.spec, max: 20, also: backend() });
-    writeSteady(path.join(inp.outDir, "contract.json"), JSON.stringify({ ...r, given: !!inp.plan.apiSpec, fromRepo: !inp.plan.apiSpec && !!fromRepo }, null, 2));
-    const failed = r.results.filter((x) => x.assertions.some((a) => a.status === "FAILED"));
-    step(`API contract · ${found.spec.title}${found.spec.version ? ` ${found.spec.version}` : ""} (${found.source}): ${r.note}; ${failed.length} operation(s) break the contract${r.undocumented.length ? `; ${r.undocumented.length} called endpoint(s) are not documented` : ""}`, failed.length ? "warn" : "pass");
-  }
   async function finish(outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
     // The workflow cache's work in this run (also kept in summary.json → agent.workflows).
     const wf = agent?.workflows;
@@ -1280,211 +836,10 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const ok = outcome === "completed" || outcome === "defect_detected";
     if (ok) {
       await runModule("functional", async () => {
-      // Off-site links (external-links.ts): the explorer never follows a link to another site; each unique one is requested
-      // once here (no clicking, no cookies), so a broken GitHub, docs or "Open in …" link is reported instead of skipped.
-      const found = collectOffsite(inp.outDir, new URL(inp.target).hostname);
-      const budget = Math.max(15_000, Math.min(150_000, inp.deadline - Date.now()));
-      const lr: LinkReport | undefined = found.length
-        ? await Promise.race([checkLinks(found, { limit: Number(process.env.QA_LINK_LIMIT ?? 300) }), new Promise<undefined>((r) => setTimeout(() => r(undefined), budget))]).catch(() => undefined)
-        : { ran: true, checked: 0, found: 0, limit: 0, results: [], note: "no off-site links on the inspected pages" };
-      if (lr) {
-        writeSteady(path.join(inp.outDir, "links.json"), JSON.stringify(lr, null, 2));
-        const broken = lr.results.filter((r) => r.result === "broken");
-        step(`Off-site links · ${lr.note}`, broken.length ? "warn" : "info");
-        for (const b of broken) {
-          const where = b.pages[0] ?? "/", t = new URL(b.url);
-          await defect({ kind: "check_failed", title: `Broken link to ${t.hostname}${t.pathname === "/" ? "" : t.pathname} on ${where}`, url: new URL(where, inp.target).toString(),
-            detail: `Link text: ${b.text || "(none)"}\nTarget: ${b.url}\nExpected: the linked page opens (an answer below 400)\nGot: ${b.note}${b.pages.length > 1 ? `\nAlso on: ${b.pages.slice(1, 10).join(", ")}` : ""}`,
-            verification: "confirmed", verificationNote: "requested twice, same result", origin: { playbook: "link", check: "offsite_broken", element: b.url } }, false);
-        }
-      } else step("Off-site links · not finished within its time limit; listed as not checked", "info");
-      // Input and form validation (input-checks.ts): the values a person should be refused, tried in each visible field
-      // of the pages the run reached, in a fresh signed-in browser. Values are set and read, never submitted.
-      if (context) {
-        const ictx = await browser.newContext({ viewport: { width: inp.profile.width, height: inp.profile.height }, storageState: await context.storageState().catch(() => undefined) }).catch(() => undefined);
-        // Pages the run reached, plus the same-site links on the home page (a form the explorer did not reach, e.g. a contact page).
-        const homeLinks = await linksOf(browser, [inp.target], { deadline: Math.min(inp.deadline - 15_000, Date.now() + 30_000) }).catch(() => [] as string[]);
-        const formUrls = [...new Set([inp.target, ...[...pages].filter(onSite), ...homeLinks.filter(onSite)])].filter((p) => !/\/(logout|signout|sign-out)\b/i.test(p)).slice(0, 12);
-        const deadline = Math.min(inp.deadline - 15_000, Date.now() + 150_000);
-        const results: InputPageResult[] = [], fileResults: FilePageResult[] = [], roundTrips: RoundTripResult[] = [], uploadedNames: string[] = [];
-        const uploadGate = uploadAllowed(inp.plan.uploadApproval, inp.target);
-        if (ictx) {
-          const ipage = await ictx.newPage().catch(() => undefined);
-          try {
-            for (const u of formUrls) {
-              if (!ipage || Date.now() > deadline) break;
-              if (!(await ipage.goto(u, { waitUntil: "domcontentloaded", timeout: 15_000 }).then(() => true, () => false))) continue;
-              await ipage.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
-              results.push(await checkInputs(ipage, { url: new URL(u).pathname + new URL(u).search, maxFields: 25, deadline }));
-              fileResults.push(await checkFiles(ipage, { url: new URL(u).pathname + new URL(u).search }));
-              // Upload round trip: only with the owner's approval for this site (file-roundtrip.ts); a separate page.
-              if (uploadGate.ok && fileResults[fileResults.length - 1]!.fields) {
-                const rp = await ictx.newPage().catch(() => undefined);
-                if (rp) {
-                  const tag = `qaup-${Date.now().toString(36)}`;
-                  const rt = await roundTrip(rp, { url: u, origin: new URL(inp.target).origin, tag }).catch(() => undefined);
-                  await rp.close().catch(() => {});
-                  if (rt) { roundTrips.push(rt); uploadedNames.push(...rt.files.filter((f) => f.stored).map((f) => f.name)); }
-                }
-              }
-            }
-          } finally { await ictx.close().catch(() => {}); }
-        }
-        // Remove the files the upload checks stored, through the site's own delete control.
-        let uploadRemoved: Awaited<ReturnType<typeof removeUploads>> = [];
-        if (uploadedNames.length) { const rc = await browser.newContext(); uploadRemoved = await removeUploads(rc, formUrls, [...new Set(uploadedNames)]).catch(() => []); await rc.close().catch(() => {}); }
-        writeSteady(path.join(inp.outDir, "inputs.json"), JSON.stringify(results, null, 2));
-        writeSteady(path.join(inp.outDir, "files.json"), JSON.stringify(fileResults, null, 2));
-        writeSteady(path.join(inp.outDir, "upload-roundtrip.json"), JSON.stringify({ gate: uploadGate, results: roundTrips, removed: uploadRemoved }, null, 2));
-        const uploadLeft = uploadRemoved.filter((r) => !r.removed);
-        step(`Upload round trip · ${uploadGate.ok ? `${roundTrips.length} form(s) exercised (integrity, wrong type, size); ${roundTrips.reduce((n, r) => n + r.problems.length, 0)} problem(s); files removed: ${uploadRemoved.filter((r) => r.removed && !r.note.startsWith("not shown")).length}${uploadLeft.length ? `, ${uploadLeft.length} to remove by hand` : ""}` : uploadGate.why}`, roundTrips.some((r) => r.problems.length) ? "warn" : uploadGate.ok ? "pass" : "info");
-        for (const rt of roundTrips) for (const p of rt.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(rt.page, inp.target).toString(), verification: "confirmed", verificationNote: "a test file was sent with the owner's upload approval, then the answer and the download were read", origin: { playbook: "upload", check: p.kind, element: rt.page } }, false);
-        const fileProblems = fileResults.flatMap((r) => r.problems), uploads = fileResults.reduce((n, r) => n + r.fields, 0);
-        step(`Upload fields · ${uploads} upload field(s) on ${fileResults.length} page(s); nothing was chosen or sent: ${uploads === 0 ? "no upload field found" : fileProblems.length ? `${fileProblems.length} accept any kind of file` : "every field has a restriction or none is needed"}`, fileProblems.length ? "warn" : "pass");
-        for (const p of fileProblems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "read from the page's upload fields (nothing chosen or sent)", origin: { playbook: "upload", check: "accept", element: p.field } }, false);
-        const probes = results.reduce((n, r) => n + r.probes, 0), problems = results.flatMap((r) => r.problems);
-        step(`Input & form validation · ${results.reduce((n, r) => n + r.fields, 0)} field(s) on ${results.length} page(s), ${probes} value(s) tried in the browser; nothing submitted: ${problems.length ? `${problems.length} value(s) accepted that the form should refuse` : "every value was refused or not applicable"}`, problems.length ? "warn" : "pass");
-        for (const p of problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "checked in the browser: the field's validity was read after setting the value (nothing submitted)", origin: { playbook: "input", check: p.kind, element: p.field } }, false);
-      }
-      // Access control, signed out (access-checks.ts): account-type pages requested with no session. Only GET requests.
-      if (browser) {
-        const sitePaths = (() => { try { return ((JSON.parse(fs.readFileSync(path.join(inp.outDir, "explore", "site-map.json"), "utf8")) as { pages?: { path: string }[] }).pages ?? []).map((p) => new URL(p.path, inp.target).toString()); } catch { return []; } })();
-        // Links a visitor can see on the pages (nav, footer), not only the pages the explorer reached.
-        const linkUrls = await linksOf(browser, [inp.target, ...[...pages].filter(onSite).slice(0, 14)], { deadline: Math.min(inp.deadline - 15_000, Date.now() + 60_000) }).catch(() => [] as string[]);
-        const accessUrls = [...sitePaths, ...[...pages], ...linkUrls];
-        const acc: AccessResult = await checkSignedOut(browser, inp.target, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-          .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-        writeSteady(path.join(inp.outDir, "access.json"), JSON.stringify(acc, null, 2));
-        step(`Access control · ${acc.note}`, acc.problems.length ? "warn" : "pass");
-        for (const p of acc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "requested with no session; the response was read, nothing was submitted", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
-        // Between accounts (needs the plan's second account): account A's session must not show account B's details.
-        if (inp.credentials && inp.secondCredentials) {
-          const between: AccessResult = await checkBetweenAccounts(browser, inp.target, accessUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password }, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          writeSteady(path.join(inp.outDir, "access-between.json"), JSON.stringify(between, null, 2));
-          step(`Between accounts · ${between.note}`, between.problems.length ? "warn" : between.ran ? "pass" : "info");
-          for (const p of between.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed in as account A; the page was read and account B's username was found in it (nothing submitted)", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
-          // API between accounts (access-checks.ts): the API GETs A's pages made, asked again as B and as a stranger.
-          const apiUrls = apiUrlsFor(net.map((n) => ({ url: n.url, method: n.method })), inp.target, backend());
-          const apiAcc: AccessResult = await checkApiBetweenAccounts(browser, inp.target, apiUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password }, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          writeSteady(path.join(inp.outDir, "access-api.json"), JSON.stringify(apiAcc, null, 2));
-          step(`API between accounts · ${apiAcc.note}`, apiAcc.problems.length ? "warn" : apiAcc.ran ? "pass" : "info");
-          for (const p of apiAcc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "an API URL account A used was requested again as account B and with no session; only GET, nothing written", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
-        } else if (inp.credentials) step("Between accounts · not run: no second test account in the plan", "info");
-        // Cross-account writes (cross-account-writes.ts): account A changes a free-text field on B's page, B checks it, A puts it back.
-        // Only with the owner's approval for this site, and only when both accounts are in the plan.
-        if (inp.credentials && inp.secondCredentials && inp.plan.crossAccountWrites) {
-          const cw = await crossAccountWrite(browser, inp.target, accessUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password },
-            { origin: inp.plan.crossAccountWrites.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.crossAccountWrites.authorizationId, expiresAt: inp.plan.crossAccountWrites.expiresAt },
-            { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, problems: [] }) as CrossWriteResult);
-          writeSteady(path.join(inp.outDir, "access-writes.json"), JSON.stringify(cw, null, 2));
-          step(`Cross-account writes · ${cw.note}`, cw.problems.length ? "warn" : cw.ran ? "pass" : "info");
-          for (const p of cw.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(cw.page ?? "/", inp.target).toString(), verification: "confirmed", verificationNote: "account A saved a test value; account B's own page showed it; the original value was restored by A", origin: { playbook: "access", check: "cross_account_write", element: cw.page ?? "" } }, false);
-        }
-        // Multi-user conflicts (gap 10, concurrent.ts): two sessions of the account edit one of its own records at once.
-        // Writes to the account's own free-text field (restored after), so it needs the form-submission authorization.
-        if (inp.credentials && inp.plan.activeForms) {
-          const cc = await concurrentEdit(browser, inp.target, accessUrls, { email: inp.credentials.username, password: inp.credentials.password },
-            { origin: inp.plan.activeForms.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms.authorizationId, expiresAt: inp.plan.activeForms.expiresAt },
-            { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, problems: [] }) as ConcurrentResult);
-          writeSteady(path.join(inp.outDir, "concurrent.json"), JSON.stringify(cc, null, 2));
-          step(`Multi-user conflicts · ${cc.note}`, cc.problems.length ? "warn" : cc.ran ? "pass" : "info");
-          for (const p of cc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "two signed-in sessions edited the same record; the final stored value was read; the original was restored", origin: { playbook: "concurrency", check: p.kind, element: p.field } }, false);
-        }
-        // Administrator pages as a regular account (checkRegularAccount): only when the owner said the account is a regular user.
-        if (inp.credentials && inp.plan.firstAccountRegular) {
-          const ra: AccessResult = await checkRegularAccount(browser, inp.target, { email: inp.credentials.username, password: inp.credentials.password }, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 60_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          writeSteady(path.join(inp.outDir, "access-regular.json"), JSON.stringify(ra, null, 2));
-          step(`Administrator pages · ${ra.note}`, ra.problems.length ? "warn" : ra.ran ? "pass" : "info");
-          for (const p of ra.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed in as the regular account; the administrator page was requested and its content read", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
-        }
-        // Log-out (checkLogout): after the site's own log-out, the old session must stop opening account pages.
-        if (inp.credentials) {
-          const lo: AccessResult = await checkLogout(browser, inp.target, { email: inp.credentials.username, password: inp.credentials.password }, accessUrls, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 60_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
-          writeSteady(path.join(inp.outDir, "access-logout.json"), JSON.stringify(lo, null, 2));
-          step(`Log-out · ${lo.note}`, lo.problems.length ? "warn" : lo.ran ? "pass" : "info");
-          for (const p of lo.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "signed out through the site's log-out link, then the old session was asked for the account pages", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
-        }
-      }
-      // Other environments (gap 9, environment-checks.ts): back/forward history and a second language and time zone. Read-only.
-      if (browser) {
-        const envPaths = [...new Set([inp.target, ...[...pages].filter(onSite)])].filter((u) => { try { return !FILE_EXT.test(new URL(u).pathname); } catch { return false; } }).slice(0, 6);
-        const env = await environmentChecks(browser, context ?? undefined, inp.target, envPaths, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })
-          .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, backForward: 0, localePages: 0, problems: [] as EnvProblem[] }));
-        writeSteady(path.join(inp.outDir, "environments.json"), JSON.stringify(env, null, 2));
-        step(`Other environments · ${env.note}`, env.problems.length ? "warn" : env.ran ? "pass" : "info");
-        for (const p of env.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "tried again in fresh tabs: it happened every time", origin: { playbook: "environment", check: p.kind, element: p.page } }, false);
-      }
-      // E-mail flows (gap 4, email-checks.ts): the site must send mail to the owner's test inbox. Needs the form authorization
-      // (sign-up and reset are submitted) and the inbox in the plan. Only the test address is used; nothing reaches a person.
-      if (browser && inp.plan.emailInbox && inp.plan.activeForms) {
-        const inbox = inp.plan.emailInbox, results: { ran: boolean; note: string; problems: EmailProblem[] }[] = [];
-        const ectx = await browser.newContext().catch(() => undefined);
-        try {
-          if (!(await inboxReachable(inbox))) step(`E-mail flows · not run: the test inbox at ${inbox.apiUrl} did not answer`, "info");
-          else if (ectx) {
-            const ep = await ectx.newPage();
-            const siteHost = new URL(inp.target).hostname.replace(/^www\./, "");
-            // Sign-up confirmation: create an account with the test address; then read the inbox.
-            const since1 = new Date().toISOString();
-            const did1 = await triggerEmailForm(ep, inp.target, ["/signup", "/register", "/sign-up", "/account/register", "/users/new", "/join"], { email: inbox.toAddress, password: `Qa!${Date.now().toString(36)}`, name: "QA Test", needPassword: true }).catch(() => undefined);
-            if (did1) results.push({ ...(await checkEmailFlow(inbox, { siteHost, sinceIso: since1, flow: "sign-up confirmation", timeoutMs: 45_000 })) });
-            else step("E-mail flows · no sign-up form found to trigger a confirmation e-mail", "info");
-            // Password reset: ask for a reset of the same address; then read the inbox.
-            const since2 = new Date().toISOString();
-            const did2 = await triggerEmailForm(ep, inp.target, ["/forgot", "/forgot-password", "/password/reset", "/reset", "/account/recover", "/users/password/new"], { email: inbox.toAddress, needPassword: false }).catch(() => undefined);
-            if (did2) results.push({ ...(await checkEmailFlow(inbox, { siteHost, sinceIso: since2, flow: "password reset", timeoutMs: 45_000 })) });
-            else step("E-mail flows · no password-reset form found to trigger a reset e-mail", "info");
-          }
-        } finally { await ectx?.close().catch(() => {}); }
-        writeSteady(path.join(inp.outDir, "email.json"), JSON.stringify({ inbox: inbox.apiUrl, toAddress: inbox.toAddress, results }, null, 2));
-        const emProblems = results.flatMap((r) => r.problems);
-        step(`E-mail flows · ${results.length ? results.map((r) => r.note).join("; ") : "no sign-up or reset form was found to trigger an e-mail"}`, emProblems.length ? "warn" : results.length ? "pass" : "info");
-        for (const p of emProblems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: inp.target, verification: "confirmed", verificationNote: "a flow was triggered with the test address; the message was read from the test inbox", origin: { playbook: "email", check: p.kind, element: inbox.toAddress } }, false);
-      }
+      await functionalModule({ inp, step, defect, get context() { return context; }, browser, pages, onSite, net, backend });
       });
       await runModule("performance", async () => {
-        // Full retest: Lighthouse covers every site page this run (bounded to 20 so it fits the time); else the profile's key pages.
-        const lhCap = process.env.QA_LIGHTHOUSE_PAGES ? Math.max(0, Number(process.env.QA_LIGHTHOUSE_PAGES)) : inp.plan.fullRetest ? Math.min(sitePages.size, 20) : Math.max(0, scanProfile(inp.plan.scanProfile).lighthousePages);
-        if (perfPlan && sitePages.size && lhCap) {
-          const rot = pickPages([...sitePages].filter((x) => !/\/(login|signin|sign-in|logout)\b/i.test(x)), changedPages, loadLedger(ledgerPath), "lighthouse", lhCap);
-          rotations.push(rot); step(`Performance · ${rotationNote(rot, "Lighthouse")}`, "info");
-          perfPlan.urls = rot.pick.map((x) => new URL(x, inp.target).toString());
-        }
-        if (perfPlan?.urls.length) {
-          // Lighthouse on the key pages the explorer picked, with the signed-in state it saved (a site that ends the
-          // session when the explorer logs out shows those pages as to a visitor).
-          const tl = Date.now(), evid = path.join(inp.outDir, "explore", "evidence");
-          extendRun(Date.now() + perfPlan.urls.length * 70_000);
-          let audited = 0; moduleStat("performance", { "Lighthouse pages": `0 of ${perfPlan.urls.length}` });
-          const perf = await lighthouseAudit(perfPlan.urls, { outDir: evid, storageState: perfPlan.storageState as never, deadline: inp.deadline - 30_000, say: (m) => { step(`Performance · ${m}`); if (/^Lighthouse · \//.test(m)) moduleStat("performance", { "Lighthouse pages": `${++audited} of ${perfPlan!.urls.length}` }); }, runs: lighthouseRuns(scanProfile(inp.plan.scanProfile).name) });
-          fs.mkdirSync(path.join(inp.outDir, "explore"), { recursive: true });
-          writeSteady(path.join(inp.outDir, "explore", "lighthouse.json"), JSON.stringify(perf, null, 2));
-          for (const pg of perf) if (!pg.error) coverage.auditRoute(normalizeRoute(pg.url), "lighthouse", "page");
-          saveLedger(ledgerPath, markChecked(loadLedger(ledgerPath), perf.filter((x) => !x.error).map((x) => x.path), "lighthouse"));
-          const slow = perfFindings(perf);
-          for (const { page: pg, problems } of slow) {
-            const note = `${pg.runs && pg.runs > 1 ? `median of ${pg.runs} Lighthouse runs (performance scores ${pg.spread} points apart)` : "measured once"}${pg.benchmarkIndex ? `, host CPU benchmark ${pg.benchmarkIndex}` : ""}: lab measurements vary with the network, the server and the machine's load`;
-            const shot = pg.screenshot ? path.relative(inp.outDir, pg.screenshot).split(path.sep).join("/") : undefined;
-            await defect({ kind: "check_failed", title: `Page speed · ${pg.path}: ${problems.join("; ").slice(0, 110)}`, url: pg.url, ...(shot ? { screenshot: shot } : {}),
-              detail: `Lighthouse (desktop) on ${pg.path}: ${problems.join("; ")}\nExpected: performance, SEO and best practices at least 50; LCP under 4 s, CLS under 0.25, TBT under 600 ms\nGot: ${problems.join("; ")}\nVerification: Suspected — ${note}`,
-              verification: "suspected", verificationNote: note, origin: { playbook: "perf", check: "lighthouse", element: pg.path } }, false);
-          }
-          step(`Performance · Lighthouse: ${perf.filter((x) => !x.error).length} of ${perfPlan.urls.length} page(s) audited in ${Math.round((Date.now() - tl) / 1000)} s; ${slow.length} below the "poor" thresholds`, slow.length ? "warn" : "pass");
-        } else step("Performance · Lighthouse: no key pages to audit in this run (the page timings of every inspected page are in the report)", "info");
-      // INP (core/latency-rules.ts): the run's own interactions, per page. A poor value is a lab measurement: to verify.
-      const pagesInp = interactionSummary(interactions);
-      writeSteady(path.join(inp.outDir, "interaction.json"), JSON.stringify({ measured: interactions.length > 0, pages: pagesInp,
-        note: interactions.length ? `${pagesInp.reduce((n, p) => n + p.interactions, 0)} interaction(s) on ${pagesInp.length} page(s)` : "no interactions in this run (a Quick scan does not click controls): INP not measured" }, null, 2));
-      const poor = pagesInp.filter((p) => p.rating === "poor");
-      step(interactions.length ? `INP · ${pagesInp.length} page(s) measured from the run's clicks; slowest ${pagesInp[0] ? `${pagesInp[0].inpMs} ms on ${pagesInp[0].path}` : "-"}${poor.length ? `; ${poor.length} poor` : ""}` : "INP · not measured: the run made no clicks", poor.length ? "warn" : "info");
-      for (const p of poor) await defect({ kind: "check_failed", title: `Slow response to a click: ${p.path}`, url: new URL(p.path, inp.target).toString(), origin: { playbook: "latency", check: "interaction", element: p.path },
-        detail: `Interaction to Next Paint ${p.inpMs} ms on ${p.path} (poor above ${latencyRules().inpMs.poor} ms; good up to ${latencyRules().inpMs.good} ms), from ${p.interactions} interaction(s). Slowest: "${p.slowest.target || "a control"}" took ${p.slowest.ms} ms until the next paint.\nExpected: the page responds within ${latencyRules().inpMs.good} ms\nGot: ${p.inpMs} ms` }, false);
+      await performanceModule({ inp, sitePages, get perfPlan() { return perfPlan; }, changedPages, ledgerPath, rotations, step, extendRun, moduleStat, coverage, defect, interactions });
       });
       await runModule("api", async () => {
         if (inp.plan.apiSpec) step("API & backend · your API description is tested as an additional input, after the other modules", "info");
@@ -1501,74 +856,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
         await runPullRequest();
       });
       await runModule("security", async () => {
-      step(`Security check · header, cookie and traffic checks${zapEarly ? ", and the OWASP ZAP scan that started with the run" : ""}`);
-      const tokenKeys = await (page?.evaluate(() => { try { return Object.keys(localStorage).filter((k) => /token|jwt|auth|session|access/i.test(k)); } catch { return []; } }) ?? Promise.resolve([] as string[])).catch(() => [] as string[]);
-      const loginPost = [...net].reverse().find((n) => n.method === "POST" && /login|signin|auth/i.test(n.url));
-      let zapRes = zapEarly ? await zapEarly : undefined;
-      if (zapRes && !zapRes.ran && /in time/.test(zapRes.note)) {
-        // On a busy machine (browser + AI model + ZAP) the scan can starve; the browser and the model are idle now.
-        if (ideas) await ideas;
-        extendRun(Date.now() + 420_000);
-        step("OWASP ZAP did not finish while the browser and the AI were busy; scanning again now that they are idle (up to 6 minutes)", "info");
-        const tz = Date.now();
-        zapRes = await zapBaseline(inp.target, inp.outDir, Math.max(120_000, Math.min(360_000, inp.deadline - Date.now() - 60_000)), zapStop.signal).catch((e: Error) => ({ ran: false, note: `OWASP ZAP did not run: ${e.message}`, findings: [] }));
-        sideStage("OWASP ZAP scan, second try", tz);
-      }
-      sec = await securityCheck(inp.target, inp.outDir, net, { tokenKeys, loginPostUrl: loginPost?.url }, { zap: zapRes ? Promise.resolve(zapRes) : undefined });
-      // Input reflection: active testing, only with a written authorization for this site (else it says why and does nothing).
-      {
-        const hrefs = [...pages, ...net.filter((n) => n.type === "document").map((n) => n.url)];
-        // The links a visitor sees on the home page (nav, footer), not only the pages the explorer reached.
-        if (browser) hrefs.push(...(await linksOf(browser, [inp.target], { deadline: Math.min(inp.deadline - 15_000, Date.now() + 30_000) }).catch(() => [] as string[])));
-        try { const m = JSON.parse(fs.readFileSync(path.join(inp.outDir, "explore", "site-map.json"), "utf8")) as { pages?: { links?: { href: string }[] }[] }; for (const p of m.pages ?? []) for (const l of p.links ?? []) hrefs.push(l.href); } catch { /* no walk-through */ }
-        const ir = await inputReflection(inp.target, hrefs, inp.plan.securityScope).catch((e: Error) => ({ ran: false, note: `not run: ${e.message}`, probed: [], findings: [] }));
-        sec.findings.push(...ir.findings.map((f, i) => ({ ...f, id: `S${sec!.findings.length + i + 1}` })));
-        // Each reflected input, SQL error and open redirect is also a defect in the registry (not only in security.json).
-        for (const f of ir.findings) await defect({ kind: "check_failed", title: `${f.title} · ${f.where[0] ?? ""}`, detail: `${f.description}\nFix: ${f.solution}`, url: new URL(f.where[0] ?? "/", inp.target).toString(), verification: "confirmed", verificationNote: `a harmless marker or a quote was sent in a link parameter (CWE-${f.cwe}); the answer was read`, origin: { playbook: "security", check: `input_cwe_${f.cwe}`, element: f.where[0] ?? "" } }, false);
-        sec.checked.push(`Input reflection (active): ${ir.note}`);
-        (sec as typeof sec & { input?: typeof ir }).input = { ...ir, findings: [] };
-        writeSteady(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
-        step(`Input check · ${ir.note}`, ir.findings.length ? "fail" : "info");
-        // Active forms (active-forms.ts): the site's forms submitted with test values, only with the owner's form authorization.
-        {
-          const af = await activeFormChecks(browser, inp.target, [...new Set([inp.target, ...hrefs.filter(onSite)])].slice(0, 40),
-            inp.plan.activeForms ? { origin: inp.plan.activeForms.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms.authorizationId, expiresAt: inp.plan.activeForms.expiresAt } : undefined,
-            { maxForms: 12, deadline: Math.min(inp.deadline - 15_000, Date.now() + 180_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, forms: 0, skipped: 0, submissions: 0, findings: [] }));
-          // Signed in as account A too: forms behind the sign-in are only reachable this way.
-          const signedState = inp.plan.activeForms && inp.credentials
-            ? await signInFor(browser, inp.target, { email: inp.credentials.username, password: inp.credentials.password }).catch(() => undefined) : undefined;
-          const afSigned = signedState ? await activeFormChecks(browser, inp.target, [...new Set([inp.target, ...hrefs.filter(onSite)])].slice(0, 40),
-            { origin: inp.plan.activeForms!.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms!.authorizationId, expiresAt: inp.plan.activeForms!.expiresAt },
-            { maxForms: 12, deadline: Math.min(inp.deadline - 15_000, Date.now() + 180_000), storageState: signedState.storageState, signedIn: true })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, forms: 0, skipped: 0, submissions: 0, findings: [] }))
-            : undefined;
-          // Server-side input (gap 3, server-input.ts): the form's values POSTed without the browser's checks; same authorization.
-          const si = await serverInputChecks(browser, inp.target, [...new Set([inp.target, ...hrefs.filter(onSite)])].slice(0, 40),
-            inp.plan.activeForms ? { origin: inp.plan.activeForms.origin, allowedHosts: [], mode: "active", authorizationId: inp.plan.activeForms.authorizationId, expiresAt: inp.plan.activeForms.expiresAt } : undefined,
-            { maxForms: 12, deadline: Math.min(inp.deadline - 15_000, Date.now() + 150_000) })
-            .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, forms: 0, skipped: 0, submissions: 0, problems: [], records: [], removed: [] }) as ServerInputResult);
-          writeSteady(path.join(inp.outDir, "server-input.json"), JSON.stringify(si, null, 2));
-          step(`Server-side input · ${si.note}`, si.problems.length ? "warn" : si.ran ? "pass" : "info");
-          for (const p of si.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.page, inp.target).toString(), verification: "confirmed", verificationNote: "values posted straight to the form's address (no browser checks); the server's answer was read", origin: { playbook: "input", check: `server_${p.kind}`, element: p.field ?? p.page } }, false);
-          const seen = new Set<string>();
-          const all = [...af.findings, ...(afSigned?.findings ?? [])].filter((f) => (seen.has(f.title) ? false : (seen.add(f.title), true)));
-          writeSteady(path.join(inp.outDir, "active-forms.json"), JSON.stringify({ ...af, signedIn: afSigned ?? "not run (no sign-in)", findings: all }, null, 2));
-          step(`Active forms · ${af.note}${afSigned ? `; signed in: ${afSigned.note}` : ""}`, all.length ? "fail" : "info");
-          for (const f of all) await defect({ kind: "check_failed", title: f.title, detail: f.detail, url: new URL(f.page, inp.target).toString(), verification: "confirmed", verificationNote: `a form was submitted with test values (CWE-${f.cwe}); the answer was read`, origin: { playbook: "security", check: `cwe_${f.cwe}`, element: f.page } }, false);
-        }
-        // The code checks (dependencies with known vulnerabilities, secrets in the code) from the site's repository.
-        const repo = repoEarly ? await repoEarly : undefined;
-        const fromCode = repo ? repoSecurityFindings(repo) : [];
-        if (fromCode.length) {
-          sec.findings.push(...fromCode.map((f, i) => ({ ...f, id: `S${sec!.findings.length + i + 1}` })));
-          sec.checked.push(`Code: ${repo!.note}`);
-          writeSteady(path.join(inp.outDir, "security.json"), JSON.stringify(sec, null, 2));
-          step(`Code · ${fromCode.length} security finding(s) from the repository: ${fromCode.slice(0, 3).map((f) => f.title).join("; ")}${fromCode.length > 3 ? "; …" : ""}`, fromCode.some((f) => f.risk === "High") ? "fail" : "warn");
-        }
-      }
-      const hi = sec.findings.filter((f) => f.risk === "High").length, med = sec.findings.filter((f) => f.risk === "Medium").length;
-      step(`Security check done: ${sec.findings.length} finding(s) (${hi} high, ${med} medium). ${sec.zap.note}`, hi ? "fail" : med ? "warn" : "pass");
+      await securityModule({ step, get zapEarly() { return zapEarly; }, get page() { return page; }, net, get ideas() { return ideas; }, extendRun, inp, zapStop, sideStage,
+        get sec() { return sec; }, set sec(v) { sec = v; }, pages, browser, defect, onSite, repoEarly });
       });
       await runModule("visual", async () => {
         if (ideas) await ideas; // the AI's ideas, written in the background from the screenshots
@@ -1598,7 +887,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(`Infrastructure · ${tr.note}`, tr.findings.length ? "warn" : tr.ran ? "pass" : "info");
       });
       await runModule("seo", async () => {
-        if (context && !seoDone) { extendRun(Date.now() + 150_000); await runSeo(Math.min(inp.deadline - 10_000, Date.now() + 180_000)); }
+        if (context && !seoDone) { extendRun(Date.now() + 150_000); await runSeo(Math.min(inp.deadline - 10_000, Date.now() + phaseLimits(scanProfile(inp.plan.scanProfile).name).seoMs)); }
       });
       await runModule("crossBrowser", async () => {
         if (!inp.crossBrowser) { step("Cross-browser · the grid is turned off in Settings or not part of this scan profile", "info"); return; }
@@ -1633,88 +922,10 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(`Load · ${lr.note}`, lr.ran ? "info" : "warn");
       });
     }
-    if (rotations.length) writeSteady(path.join(inp.outDir, "rotation.json"), JSON.stringify({ pages: sitePages.size, changed: changedPages.size, rotations }, null, 2));
-    stage("Save evidence");
-    inp.emit({ type: "phase", phase: "report" });
-    writeSteady(path.join(inp.outDir, "coverage-graph.json"), JSON.stringify(coverage.toJSON(), null, 2));
-    zapStop.abort(); // a scan still going when the run stops (cancelled or failed) is removed
-    // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
-    let trace: string | undefined, traceNote: string | undefined;
-    if (context) {
-      if (typedSecret) { await context.tracing.stop().catch(() => {}); traceNote = "not kept: this run typed test-account values, which a Playwright trace stores in plain text (use the HAR, screenshots and step log)"; }
-      else if (await context.tracing.stop({ path: path.join(inp.outDir, "trace.zip") }).then(() => true, () => false)) trace = "trace.zip";
-    }
-    // Every module that uses the browser is done: the live browser closes now, and nothing browses the site after this
-    // (the Console / Network images below are drawn in a separate, invisible browser).
-    await context?.close().catch(() => {});
-    await browser.close().catch(() => {});
-    inp.emit({ type: "browser", state: "closed" });
-    // Console log file and DevTools-style Console / Network images for each defect.
-    writeSteady(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));
-    writeSteady(path.join(inp.outDir, "ui.json"), JSON.stringify(uiPages, null, 2));
-    writeSteady(path.join(inp.outDir, "console.log"), consoleMsgs.map((m) => `${m.at} [${m.type}] ${m.text}${m.source ? `  (${m.source})` : ""}`).join("\n") + "\n");
-    const drawer = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) }).catch(() => chromium.launch({ headless: true })).catch(() => undefined);
-    if (drawer) {
-      // Four at a time (each panel is its own page in the invisible browser).
-      const todo = defects.slice(0, 15);
-      for (let i = 0; i < todo.length; i += 4) await Promise.all(todo.slice(i, i + 4).map(async (d) => Object.assign(d, await renderPanels(drawer, inp.outDir, d, consoleMsgs, net).catch(() => ({})))));
-      await drawer.close().catch(() => {});
-    }
-    let har: string | undefined;
-    if (fs.existsSync(harTmp)) {
-      const raw = JSON.parse(fs.readFileSync(harTmp, "utf8"));
-      writeSteady(path.join(inp.outDir, "network.har"), JSON.stringify(scrubHar(raw, secrets)));
-      fs.rmSync(harTmp); har = "network.har";
-    }
-    writeSteady(path.join(inp.outDir, "network.json"), JSON.stringify(net));
-    // Requirements traceability (gap 6): map each requirement to the run's tests, defects and pages, and flag any with no test.
-    if (inp.plan.requirements && inp.plan.requirements.trim()) {
-      const rj = <T,>(f: string, d: T): T => { try { return JSON.parse(fs.readFileSync(path.join(inp.outDir, f), "utf8")) as T; } catch { return d; } };
-      const cases = rj<{ id: string; title: string }[]>("explore/test-cases.json", []);
-      const surveyRes = rj<{ survey?: { results?: { name: string; result: string }[] } }>("explore/report.json", {}).survey?.results ?? [];
-      const siteMap = rj<{ pages?: { path: string }[] }>("explore/site-map.json", {}).pages?.map((p) => p.path) ?? [];
-      const tests = [
-        ...cases.map((c) => { const r = surveyRes.find((x) => x.name === c.title || x.name.includes(c.id)); return { id: c.id, name: c.title, passed: r ? r.result === "pass" : true }; }),
-        ...surveyRes.filter((r) => !cases.some((c) => c.title === r.name)).map((r) => ({ name: r.name, passed: r.result === "pass" })),
-      ];
-      const reqs = parseRequirements(inp.plan.requirements);
-      const tr = traceRequirements(reqs, { tests, defects: defects.map((d) => ({ title: d.title })), pages: [...new Set([...siteMap, ...[...pages].filter(onSite).map((u) => { try { return new URL(u).pathname; } catch { return u; } })])] });
-      writeSteady(path.join(inp.outDir, "traceability.json"), JSON.stringify(tr, null, 2));
-      step(`Requirements traceability · ${tr.total} requirement(s): ${tr.covered} covered, ${tr.failing} covered but failing, ${tr.notCovered} with no test${tr.percentCovered !== undefined ? ` (${tr.percentCovered}% have a test)` : ""}`, tr.notCovered || tr.failing ? "warn" : "pass");
-      for (const r of tr.rows.filter((x) => x.status === "not_covered")) await defect({ kind: "check_failed", title: `No test covers requirement ${r.id}`, detail: `Requirement ${r.id}: ${r.text}\nNo test case or check in this run exercises it.${r.pages.length ? `\nRelated pages seen: ${r.pages.join(", ")}` : ""}\nExpected: a test that confirms this requirement\nGot: no test touches it`, url: inp.target, verification: "confirmed", verificationNote: "matched the run's test cases, defects and pages against the requirement by shared wording; none related", origin: { playbook: "traceability", check: "uncovered", element: r.id } }, false);
-    }
-    writeSteady(path.join(inp.outDir, "defects.json"), JSON.stringify(defects, null, 2));
-    for (const f of ["network.jsonl", "defects.jsonl"]) fs.rmSync(path.join(inp.outDir, f), { force: true });
-    // Exploratory testing notes (gap 11): charters per area and a timeline a reviewer can follow, from the run's own record.
-    try {
-      const expl = buildExploration({
-        target: inp.target, pages: [...pages].filter(onSite).map((u) => { try { return new URL(u).pathname; } catch { return u; } }),
-        modules: moduleOrder.filter((m) => m !== "extra").map((m) => ({ id: m, label: moduleLabel(m), ran: modulesDone.has(m) })),
-        steps: steps.map((s) => ({ text: s.text, status: s.status as "info" | "pass" | "fail" | "warn", at: s.at })),
-        defects: defects.map((d) => ({ title: d.title, page: (() => { try { return new URL(d.url).pathname; } catch { return undefined; } })() })),
-      });
-      writeSteady(path.join(inp.outDir, "exploration.json"), JSON.stringify(expl, null, 2));
-      step(`Exploratory notes · ${expl.summary}`, "info");
-    } catch { /* notes are best-effort; never fail the run over them */ }
-    const s: RunSummary = {
-      outcome, startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - t0, pages: [...pages].map((p) => scrubText(p, secrets)!),
-      requests: net.length, failedRequests: net.filter((n) => n.status >= 400 || n.status === 0).length, defects: defects.length,
-      har, final: fs.existsSync(path.join(inp.outDir, "final.png")) ? "final.png" : undefined, error, steps, login, profile: inp.profile.name, agent, scanProfile: scanProfile(inp.plan.scanProfile).name,
-      browser: browserVersion || undefined, appBuild: appBuild || undefined, trace, traceNote, console: "console.log",
-      backendHosts: backend(),
-      os: `${os.type() === "Windows_NT" ? "Windows" : os.type()} ${os.release()} (${os.arch()})`, viewport: `${inp.profile.width} × ${inp.profile.height}${inp.profile.mobile ? " (mobile emulation)" : ""}`,
-      uiPages: uiPages.length || undefined, unfollowed: unfollowed.length ? unfollowed : undefined,
-      security: sec ? { findings: sec.findings.length, high: sec.findings.filter((f) => f.risk === "High").length, medium: sec.findings.filter((f) => f.risk === "Medium").length, zapRan: sec.zap.ran, note: sec.zap.note } : undefined,
-    };
-    stage();
-    const calls = agent?.aiCalls ?? [], total = calls.reduce((a, c) => a + c.ms, 0), slow = [...calls].sort((a, b) => b.ms - a.ms)[0];
-    s.timing = {
-      queuedMs: inp.queuedAt ? Math.max(0, Date.parse(startedAt) - Date.parse(inp.queuedAt)) : undefined, warmUpMs,
-      stages: [...stages].sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
-      ai: { calls: calls.length, totalMs: total, avgMs: calls.length ? Math.round(total / calls.length) : 0, withImage: calls.filter((c) => c.images > 0).length, textOnly: calls.filter((c) => !c.images).length,
-        interrupted: calls.filter((c) => c.interrupted).length, slowest: slow ? { kind: slow.kind, ms: slow.ms } : undefined },
-    };
-    writeSteady(path.join(inp.outDir, "summary.json"), JSON.stringify(s, null, 2));
-    return s;
+    return saveEvidence({ rotations, inp, sitePages, changedPages, stage, coverage, zapStop, get context() { return context; }, get typedSecret() { return typedSecret; },
+      browser, consoleMsgs, uiPages, channel, defects, net, harTmp, secrets, pages, onSite, step, defect, moduleOrder, moduleLabel, modulesDone, steps,
+      startedAt, t0, get login() { return login; }, get agent() { return agent; }, get browserVersion() { return browserVersion; },
+      get appBuild() { return appBuild; }, backend, get unfollowed() { return unfollowed; }, get sec() { return sec; }, get warmUpMs() { return warmUpMs; },
+      stages }, outcome, error);
   }
 }

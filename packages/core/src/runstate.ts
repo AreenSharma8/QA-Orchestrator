@@ -60,7 +60,17 @@ export function isRetryable(e: unknown): boolean {
   const err = e as { code?: string; message?: string; name?: string } | undefined;
   const code = err?.code ?? "", msg = `${err?.name ?? ""} ${err?.message ?? String(e ?? "")}`;
   if (["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "EPIPE", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "57P01", "57P03", "53300"].includes(code)) return true;
-  return /browserType\.launch|Failed to launch|Target (page, context or browser )?(has been )?closed|Browser has been closed|browser has disconnected|Navigation failed because browser has disconnected|spawn .* (EAGAIN|ENOMEM)|out of memory|ENOMEM|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|Connection terminated unexpectedly|the database system is (starting up|shutting down)|Docker daemon|Cannot connect to the Docker|TimeoutError: browser/i.test(msg);
+  return /browserType\.launch|Failed to launch|Target (page, context or browser )?(has been )?closed|Browser has been closed|(Page|Target|Browser) crashed|browser has disconnected|Navigation failed because browser has disconnected|spawn .* (EAGAIN|ENOMEM)|out of memory|ENOMEM|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|Connection terminated unexpectedly|the database system is (starting up|shutting down)|Docker daemon|Cannot connect to the Docker|TimeoutError: browser/i.test(msg);
+}
+
+/**
+ * The error to run again for, when a run that ended by itself failed because its browser died: the live run catches the
+ * crash and returns a failed summary, so nothing is thrown. Undefined when it did not fail that way or no attempt is left.
+ */
+export function crashToRetry(s: { outcome: string; error?: string }, run: { attempt: number; max_attempts: number }): Error | undefined {
+  if (s.outcome !== "failed" || !s.error || run.attempt >= run.max_attempts) return undefined;
+  const e = new Error(s.error);
+  return isRetryable(e) ? e : undefined;
 }
 
 /** The host a run is counted against for per-project concurrency (and, in Phase 2c, the scope allowlist). */

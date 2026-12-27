@@ -235,7 +235,7 @@ test("forms: no asking on a login or sign-up form (the test account fills it)", 
 test("icon-only, script-clickable elements are listed by their icon name, and hover opens mouse-over menus", async () => {
   await page.route("https://shop.test/**", (r) => r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/orders") ? "<title>Orders</title><h1>My orders</h1><a href='/'>Home</a>" : `<title>Home</title>
     <style>.group .menu{display:none}.group:hover .menu{display:block}</style>
-    <header><a href="/">Kana by Kavya</a><div class="group" style="display:inline-block;position:relative">
+    <header><a href="/">Lotus Store</a><div class="group" style="display:inline-block;position:relative">
       <img src="/assets/profile_icon-3fa9c1d2.png" alt="" style="cursor:pointer;width:20px;height:20px;display:inline-block">
       <div class="menu"><p style="cursor:pointer;width:80px" id="o">Orders</p></div></div></header>
     <script>document.getElementById("o").addEventListener("click", () => { location.href = "/orders"; });</script>` }));

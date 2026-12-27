@@ -203,7 +203,7 @@ npm run demo -- --start --allow-private --authorized-by "my local demo"
 
 ## Site profiles (the journey)
 
-A site profile is a YAML file in `playbooks/sites/<host>.yaml`, used automatically for runs on that host. It says which pages must need sign-in, and the walk to take. Example (see `playbooks/sites/foreverfrontend-sigma.vercel.app.yaml`):
+A site profile is a YAML file in `playbooks/sites/<host>.yaml`, used automatically for runs on that host. Keep the profiles of real sites in `targets-private/sites/` instead: Git ignores that folder, and it wins over `playbooks/sites/`. It says which pages must need sign-in, and the walk to take. Example (see `playbooks/sites/shop.example.com.yaml`):
 
 ```yaml
 site: shop.example.com
@@ -263,9 +263,9 @@ Chosen when you start a run (the intake asks), else `QA_SCAN_PROFILE`, else *sta
 
 | Profile | Pages | Controls explored | Lighthouse | Cross-browser grid | Use for |
 |---|---|---|---|---|---|
-| quick | up to 160 | none (every page inspected once) | no | no | fast regression checks of large sites |
-| standard | up to 40 | up to 200 | 3 key pages | yes | everyday runs |
-| full | up to 200 | up to 600, depth 8 | 5 pages | yes | release checks (needs a long run limit) |
+| quick | every page the time allows | none | no | no | a fast check, about 10 minutes; what did not fit is reported as not run |
+| standard | every page | up to 200 | 10 pages a run | 5 pages a run | everyday runs |
+| full | every page | up to 600, depth 8 | 25 pages a run | 30 pages a run | release checks (needs a long run limit) |
 
 ## Tests
 
@@ -346,6 +346,8 @@ Limits of this setup: one server; the cross-browser grid and the Docker-based sc
 | `QA_WORKERS`, `QA_SURVEY_MAX_PAGES` | Parallel lanes in the walk-through (default 4); pages it inspects (default 40) |
 | `QA_BROWSER_USE`, `QA_BROWSER_USE_PYTHON` | `0` turns the Browser Use lane off; its Python (default `ai/.venv`) |
 | `QA_KNOWLEDGE_DB` | Knowledge file for command-line runs without `DATABASE_URL` (SQLite) |
+| `QA_SMTP_URL`, `QA_MAIL_FROM` | Mail server and sender for password reset links and alert e-mails (off when not set; `npm run reset:link -- <email>` prints a link instead) |
+| `QA_RETAIN_TRACE_DAYS` | Remove the trace and HAR of older runs after this many days (off when not set; docs/RETENTION_POLICY.md) |
 | `QA_SIGNUP=off` | Turn self-service sign-up off (invites only) |
 | `QA_GRID=0` | Turn the cross-browser grid off for every workspace |
 | `QA_GRID_RESERVE_S` | Run time kept for the cross-browser grid after the test (default 300 s, at most a quarter of the run); the test stops that much earlier |

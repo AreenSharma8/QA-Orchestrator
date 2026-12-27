@@ -5,6 +5,7 @@ import { AppShell, PasswordGate, StateBadge, useMe } from "@/components/shell";
 import { AuthPage } from "@/components/auth";
 import { ChatPane } from "@/components/chat";
 import { NetworkPane, ViewportPane } from "@/components/panes";
+import { ApprovePrompt, useVisual } from "@/components/grid-view";
 import { JiraPane } from "@/components/jira-pane";
 import { useLive } from "@/components/live";
 import { NewTest } from "@/components/new-test";
@@ -48,6 +49,8 @@ function Workspace({ me }: { me: ReturnType<typeof useMe>["me"] }) {
     if (id && me) api<TestSession>(`/sessions/${id}`).then((s) => { setSession(s); setSessionError(undefined); if (FINAL.includes(s.state)) setRight("report"); }).catch((e) => setSessionError(errorInfo(e)));
   }, [me]);
   useEffect(() => { openFromUrl(); }, [openFromUrl]);
+  const visual = useVisual(session?.run && session.state !== "running" ? session.id : null);
+  const [review, setReview] = useState(0);
   const sidRef = useRef<string | undefined>(undefined); sidRef.current = session?.id;
   const refresh = useCallback(() => { const id = sidRef.current; if (id) api<TestSession>(`/sessions/${id}`).then((s) => { if (sidRef.current === s.id) setSession(s); }).catch(() => {}); }, []);
   const live = useLive(session, refresh); // state changes from the stream re-fetch the session (messages, run summary)
@@ -95,7 +98,8 @@ function Workspace({ me }: { me: ReturnType<typeof useMe>["me"] }) {
               {RIGHT.map(([t, label, icon]) => <button key={t} role="tab" aria-selected={right === t} onClick={() => setRight(t)} className="capsule"><Icon name={icon} />{label}</button>)}
             </div>
           </div>
-          <div className={`${right === "browser" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}><Boundary what="the live browser"><ViewportPane session={session} live={live} /></Boundary></div>
+          {session.run && session.state !== "running" && <ApprovePrompt sid={session.id} v={visual} onReview={() => { setRight("browser"); setTab("browser"); setReview((n) => n + 1); }} />}
+          <div className={`${right === "browser" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}><Boundary what="the live browser"><ViewportPane session={session} live={live} visual={visual} review={review} /></Boundary></div>
           <div className={`${right === "network" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}><Boundary what="the network inspector"><NetworkPane session={session} live={live} /></Boundary></div>
           <div className={`${right === "report" ? "flex" : "hidden"} min-h-0 flex-1 flex-col`}><Boundary what="the report"><JiraPane session={session} live={live} /></Boundary></div>
         </div>)}

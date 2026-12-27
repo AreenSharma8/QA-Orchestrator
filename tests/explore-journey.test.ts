@@ -8,7 +8,7 @@ import { startExploreSite } from "./fixtures/explore-site.ts";
 import { Classifier } from "@qa/runner/explore/classify.ts";
 import { exploreGraph } from "@qa/runner/explore/crawl.ts";
 import { TestData } from "@qa/runner/explore/data.ts";
-import { loadSiteProfile, runJourney } from "@qa/runner/explore/journey.ts";
+import { loadSiteProfile, siteDir, runJourney } from "@qa/runner/explore/journey.ts";
 import { buildReport, reportMarkdown } from "@qa/runner/explore/report.ts";
 import type { ExploreGraph } from "@qa/runner/explore/graph.ts";
 
@@ -51,7 +51,10 @@ test("site profile: read from playbooks/sites/<host>.yaml; mistakes are named", 
   assert.equal(loadSiteProfile("nowhere.test", sites), undefined);
   fs.writeFileSync(path.join(sites, "bad.test.yaml"), "journey:\n  - teleport: {}\n");
   assert.throws(() => loadSiteProfile("bad.test", sites), /bad\.test\.yaml journey\[0\]: a step is one of visit, open_items/);
-  assert.ok(loadSiteProfile("foreverfrontend-sigma.vercel.app"), "the beta site's profile ships with the code");
+  assert.ok(loadSiteProfile("shop.example.com"), "the example profile ships with the code");
+  const priv = path.join(tmp, "private-sites"); fs.mkdirSync(priv, { recursive: true }); fs.writeFileSync(path.join(priv, "real.test.yaml"), "journey: []\n");
+  assert.equal(siteDir("www.real.test", priv), priv, "a real site's files are read from the private folder");
+  assert.notEqual(siteDir("other.test", priv), priv);
 });
 
 test("login gate: checked while signed out; a page that opens without signing in is a defect with its screenshot", () => {
@@ -91,8 +94,8 @@ test("journey: add to cart picks a size; the bag holds the item; the footer's br
   const foot = step(/^Footer links$/)[0];
   assert.equal(foot.result, "fail");
   assert.match(foot.details.join(" | "), /Shipping Information → \/gate\/k\/missing \("Page not found"\) — NOT FOUND/);
-  assert.match(foot.details.join(" | "), /phone \+916357281811: well formed/);
-  assert.match(foot.details.join(" | "), /email kanabykavya@gmail\.com: well formed; opening it hands over to the computer's mail app/);
+  assert.match(foot.details.join(" | "), /phone \+919876543210: well formed/);
+  assert.match(foot.details.join(" | "), /email hello@lotus\.example: well formed; opening it hands over to the computer's mail app/);
   assert.ok(g.findings!.some((x) => x.check === "footer" && x.screenshot), "the broken link has a screenshot");
 });
 

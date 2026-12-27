@@ -39,7 +39,7 @@ test("production list: every run refuses those hosts (exact, www, *. wildcard); 
   assert.match(productionReason("https://www.shop.example.com/cart", env)!, /shop\.example\.com is a production site/);
   assert.equal(productionReason("https://staging.shop.example.com", env), undefined, "a staging subdomain is fine");
   assert.ok(productionReason("https://pay.bank.test", env) && productionReason("bank.test", env));
-  assert.equal(productionReason("https://foreverfrontend-sigma.vercel.app", {}), undefined, "nothing is refused by default");
+  assert.equal(productionReason("https://lotusfrontend-demo.example.com", {}), undefined, "nothing is refused by default");
   process.env.QA_PRODUCTION_HOSTS = "shop.example.com";
   try { assert.throws(() => assertInScope("https://shop.example.com/", { allowedHosts: ["shop.example.com"], allowPrivate: false, authorizedBy: "t" }), /production site/); }
   finally { delete process.env.QA_PRODUCTION_HOSTS; }

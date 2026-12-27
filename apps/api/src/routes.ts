@@ -11,11 +11,14 @@ import * as M from "@qa/data/schedules.ts";
 import * as G from "@qa/data/grid-settings.ts";
 import { gridTier } from "@qa/runner/grid-run.ts";
 import { approveRun } from "@qa/runner/visual-baseline.ts";
+import { mailOn, sendMail } from "@qa/data/mail.ts";
+import { overLimit } from "@qa/data/ratelimit.ts";
+import { resetPassword, sendReset } from "./reset.ts";
 import { defectEvidence } from "@qa/data/defect-evidence.ts";
 import * as J from "@qa/reports/jira.ts";
 import * as P from "@qa/reports/pdf.ts";
 import { audit, db } from "@qa/data/db.ts";
-import { passwordProblem } from "@qa/core/security.ts";
+import { passwordProblem, sha256 } from "@qa/core/security.ts";
 import { once as onceOnly } from "@qa/data/idempotency.ts";
 import { pageSize } from "@qa/data/page.ts";
 import fs from "node:fs";
@@ -89,7 +92,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   // ---------- auth ----------
   r.get("/auth/status", async (req) => {
     const u = await A.loadUser(req);
-    return { setupNeeded: (await A.userCount()) === 0, sso: ssoEnabled() ? { label: ssoLabel() } : null, signedIn: !!u, signup: A.signupOpen() };
+    return { setupNeeded: (await A.userCount()) === 0, sso: ssoEnabled() ? { label: ssoLabel() } : null, signedIn: !!u, signup: A.signupOpen(), reset: mailOn() };
   });
   r.post("/auth/bootstrap", limited("signup", 20, 60 * MIN, text("email", "name", "workspace", "password")), async (req, reply) => {
     const email = A.normEmail(req.body?.email), name = str(req.body?.name), ws = str(req.body?.workspace) || "My workspace", pw = String(req.body?.password ?? "");
@@ -125,6 +128,14 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     await audit(null, uid, "login", { method: "password" });
     return { ok: true };
   });
+  // Forgotten password: the answer is the same, and as quick, whether or not the account exists.
+  r.post("/auth/forgot", limited("forgot", 10, 60 * MIN, text("email")), async (req) => {
+    const email = A.normEmail(req.body?.email);
+    if (!A.validEmail(email)) throw bad("a valid email is required");
+    if ((await overLimit(`forgot-to:${sha256(email).slice(0, 24)}`, 3, 60 * MIN)) === undefined) void sendReset(email).catch((e: Error) => console.error("[mail] password reset not sent:", e.message));
+    return { ok: true };
+  });
+  r.post("/auth/reset", limited("reset", 20, 15 * MIN, text("token", "next")), async (req) => { await resetPassword(String(req.body?.token ?? ""), String(req.body?.next ?? "")); return { ok: true }; });
   r.post("/auth/logout", async (req, reply) => { await A.endSession(req, reply); return { ok: true }; });
   r.get("/auth/sso/start", async (_req, reply) => {
     if (!ssoEnabled()) return reply.code(404).send({ error: "SSO is not configured" });
@@ -455,9 +466,22 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
     const clean = (t: string) => (url ? t.split(url).join("[connection]") : t);
     return { ran: r0.ran, note: clean(r0.note), database: r0.database, schemas: r0.schemas, tables: r0.tables, findings: r0.findings.length };
   });
-  r.get("/settings/alerts", auth(), async (req) => M.getAlertSettings(req.user!.workspaceId));
-  r.post("/settings/alerts", { ...auth("admin"), ...body({ webhook: { type: ["string", "null"], maxLength: 2000 } }) }, async (req) => {
-    await M.setAlertSettings(req.user!, req.body?.webhook ? str(req.body.webhook, 2000) : null); return M.getAlertSettings(req.user!.workspaceId);
+  const alertView = async (ws: string) => ({ ...(await M.getAlertSettings(ws)), mail: mailOn() });
+  r.get("/settings/alerts", auth(), async (req) => alertView(req.user!.workspaceId));
+  r.post("/settings/alerts", { ...auth("admin"), ...body({ webhook: { type: ["string", "null"], maxLength: 2000 }, emails: { type: "array", maxItems: 10, items: { type: "string", maxLength: 254 } } }) }, async (req) => {
+    const b = (req.body ?? {}) as { webhook?: string | null; emails?: string[] };
+    const emails = b.emails && [...new Set(b.emails.map(A.normEmail).filter(Boolean))], wrong = emails?.find((e) => !A.validEmail(e));
+    if (wrong) throw bad(`not an e-mail address: ${wrong}`);
+    await M.setAlertSettings(req.user!, { ...("webhook" in b ? { webhook: b.webhook ? str(b.webhook, 2000) : null } : {}), ...(emails ? { emails } : {}) }); // what is not sent stays as it is
+    return alertView(req.user!.workspaceId);
+  });
+  r.post("/settings/alerts/test", limited("alert-test", 5, 10 * MIN, auth("admin")), async (req) => {
+    const { emails } = await M.getAlertSettings(req.user!.workspaceId);
+    if (!mailOn()) throw bad("E-mail is not set up on this server (QA_SMTP_URL).");
+    if (!emails?.length) throw bad("Save at least one address first.");
+    try { await sendMail({ to: emails, subject: "Agentic QA: test alert", text: "This is a test. Alerts from scheduled runs will arrive at this address.\n" }); }
+    catch (e) { console.error("[mail] test alert not sent:", (e as Error).message); return Promise.reject(Object.assign(new Error("The mail server did not accept the message. The reason is in the server log."), { status: 502 })); }
+    return { ok: true, sent: emails.length };
   });
 
   // ---------- knowledge (explore engine): what runs learnt per site, and people's corrections ----------

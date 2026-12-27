@@ -1,5 +1,5 @@
-# Kana by Kavya (beta). Used automatically for runs on this host.
-site: foreverfrontend-sigma.vercel.app
+# An example: a clothes shop behind a sign-in. Copy it to <your host>.yaml (or to targets-private/sites/, which Git ignores).
+site: shop.example.com
 
 # Without signing in, every one of these must send the visitor to the sign-in page.
 # One that opens its content instead is reported as a defect (with the screenshot).
@@ -38,7 +38,7 @@ journey:
   # Razorpay cards only, and only when the site's own scripts use a test key (rzp_test_): mobile number, Cards,
   # the Visa test card (shown as VISA), a future expiry, CVV 123, the sign-up's name and email, then the OTP
   # ("Skip OTP" when offered, else asked from the tester). The order must be recorded as paid.
-  - checkout: { payment: [razorpay], phone: "6358005351" }
+  - checkout: { payment: [razorpay], phone: "9876543210" }
   # The orders page: the order is listed; Track order; Need help leads to the contact page.
   - orders: {}
   # Every footer link: quick links, help links, the email link, Instagram and Facebook.

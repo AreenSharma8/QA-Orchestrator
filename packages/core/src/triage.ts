@@ -69,7 +69,7 @@ export function isFirstParty(host: string, ctx: TriageContext): boolean {
  * The site's own backend: the hosts its pages call with fetch/XHR that belong to the site even on another address.
  * - Named in the setup (API & backend step), or
  * - automatically, when not a known third party and sharing the site's name: the first label without its role word and
- *   deployment suffix ("foreverfrontend-sigma.vercel.app" and "foreverbackend-theta.vercel.app" are both "forever";
+ *   deployment suffix ("lotusfrontend-demo.example.com" and "lotusbackend-demo.example.com" are both "lotus";
  *   "shop.example.com" and "api.example.com" share example.com already).
  * A host only the stem links must be called by the site's pages (fetch/XHR), so a link to a namesake is never one.
  */
@@ -374,6 +374,8 @@ export interface RunCoverage {
   grid: Set<string>; perf: Set<string>; gateClosed: Set<string>;
   /** The explore engine ran (site-type and AI checks happen there). */
   explore: boolean;
+  /** The second language, time zone and back/forward pass opened these route templates (environments.json). */
+  environments?: Set<string>;
   /** Security check groups that ran: header, traffic, zap. */
   security?: Set<string>;
   /** Single security checks (check ids) that got no answer in this run although their group ran. */
@@ -417,6 +419,7 @@ export function coveredBy(r: RegistryRef, c: RunCoverage): boolean {
       if (r.check === "journey" || r.check === "unpaid_order") return c.passedJourney.has(r.element) || (r.check === "unpaid_order" && c.passedJourney.size > 0 && [...c.passedJourney].some((j) => /checkout/.test(j)));
       if (r.check === "signup") return c.passedJourney.has(`signup:${r.element}`);
       if (r.check === "offsite_link") return !!c.links?.has(r.element);
+      if (r.check.startsWith("environment/")) return any(c.environments ?? new Set());
       return c.passedCases.has(r.element) || (r.check.includes("/") && any(c.visited) && c.explore);
   }
   return false;

@@ -1,6 +1,6 @@
-# Retention policy (proposal)
+# Retention policy
 
-Not implemented yet. Applies once approved; until a defect registry exists, "unresolved" means the latest run of each site and every run with tickets exported to Jira (on 9 Dec 2026: `ts_UB0cHqVoi9Fo`, `ts_sAecNLvS-3EH`, `ts_gHla2TVrmIho`, `ts_TfYBhRqbNIwq`, `ts_HrDvxp00pbWy`).
+**Built:** the `trace.zip` and `network.har` rules (`packages/data/src/retention.ts`). The worker applies them when `QA_RETAIN_TRACE_DAYS` is set and removes nothing when it is not. `npm run clean:recordings` lists what would go; add `-- --apply` to remove it. Never removed: the newest finished run of each site, runs that show an open defect, runs with an exported ticket, and runs still going. The other rows describe what is kept, or can be deleted by hand.
 
 | What | Kept | Why |
 |---|---|---|
@@ -16,13 +16,13 @@ Not implemented yet. Applies once approved; until a defect registry exists, "unr
 | `apps/web/.next`, `test-results/`, `.qa/regression-check-*`, `runs-disc/`, `runs/` | Delete at will | Regenerable |
 | Old archives (`*.tar.gz`) | Delete after a look | Not referenced |
 
-## Settings to add (proposal)
+## Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `QA_WEB_RUNS_DIR` | `C:\QA-Data\runs-web` | Run output outside OneDrive |
-| `QA_WEB_UPLOADS_DIR` | `C:\QA-Data\uploads-web` | Chat uploads outside OneDrive |
-| `QA_RETAIN_TRACE_DAYS` | 14 | Age after which a superseded run's trace and HAR are removed |
-| `QA_TRACE` | `on-failure` | Record a full trace only when a run has confirmed defects (today: every run) |
+| `QA_WEB_RUNS_DIR` | `runs-web` (outside OneDrive is better, e.g. `C:\QA-Data\runs-web`) | Run output outside OneDrive |
+| `QA_WEB_UPLOADS_DIR` | `uploads-web` | Chat uploads outside OneDrive |
+| `QA_RETAIN_TRACE_DAYS` | not set (off) | Age after which a superseded run's trace and HAR are removed |
+| `QA_TRACE` (not built) | `on-failure` | Record a full trace only when a run has confirmed defects (today: every run) |
 
-A daily job in the worker would apply the trace/HAR rule, logging every file it removes, and never touch a protected run.
+The worker checks every `QA_JANITOR_MIN` minutes and logs every file it removes.

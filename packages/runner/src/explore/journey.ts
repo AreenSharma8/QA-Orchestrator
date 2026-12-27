@@ -57,8 +57,16 @@ export const RAZORPAY_TEST = {
 };
 
 export const SITE_DIR = fileURLToPath(new URL("../../../../playbooks/sites/", import.meta.url));
-/** The profile of this host, if there is one (playbooks/sites/<host>.yaml). Mistakes are errors naming the file. */
-export function loadSiteProfile(host: string, dir = SITE_DIR): SiteProfile | undefined {
+/** Profiles, cases and plans of real sites, kept on this computer only (git-ignored); they win over the shipped ones. */
+export const PRIVATE_SITE_DIR = fileURLToPath(new URL("../../../../targets-private/sites/", import.meta.url));
+/** The folder that holds this host's files (<host>.yaml, .cases.json, .plan.*): the private one when it has any. */
+export function siteDir(host: string, priv = PRIVATE_SITE_DIR): string {
+  const h = `${host.replace(/^www\./, "")}.`;
+  try { if (fs.readdirSync(priv).some((f) => f.startsWith(h) && /^(yaml|cases\.json|plan\.\w+)$/.test(f.slice(h.length)))) return priv; } catch { /* no private folder */ }
+  return SITE_DIR;
+}
+/** The profile of this host, if there is one (<host>.yaml in siteDir). Mistakes are errors naming the file. */
+export function loadSiteProfile(host: string, dir = siteDir(host)): SiteProfile | undefined {
   const file = path.join(dir, `${host.replace(/^www\./, "")}.yaml`);
   if (!fs.existsSync(file)) return undefined;
   const raw = parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>, where = path.basename(file);

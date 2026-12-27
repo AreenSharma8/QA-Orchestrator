@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentReport, Defect, NetEntry, RunTiming, TestSession } from "@/lib/api";
 import { clock, fmtMs } from "@/lib/format";
 import { shortUrl, statusClass, type Live } from "./live";
-import { GridPreview, GridView } from "./grid-view";
+import { GridPreview, GridView, type Visual } from "./grid-view";
 import { useResource } from "./states";
 import { PDF_DOT, usePdfReady } from "@/lib/pdf-ready";
 import { AgentsPanel, CoveragePanel } from "./wice-pane";
@@ -53,7 +53,7 @@ function ProbeCard({ session }: { session: TestSession }) {
   );
 }
 
-export function ViewportPane({ session, live }: { session?: TestSession; live: Live }) {
+export function ViewportPane({ session, live, visual, review = 0 }: { session?: TestSession; live: Live; visual?: Visual; /** Goes up each time the tester asks to review the screenshots. */ review?: number }) {
   const stage = stageOf(session, live.phase), run = session?.run;
   const [tab, setTab] = useState<"steps" | "agent" | "timing" | "coverage" | "agents">("steps");
   const [now, setNow] = useState(() => Date.now());
@@ -72,6 +72,12 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
   const gridSettings = useResource<GridSettings>(session ? null : "/settings/grid");
   const img = running && live.frame ? `data:image/jpeg;base64,${live.frame}` : run?.final ? `/api/sessions/${session!.id}/files/final.png` : live.frame ? `data:image/jpeg;base64,${live.frame}` : undefined;
   const showRun = !!session && (running || !!run);
+  useEffect(() => {
+    if (!review) return;
+    setView("grid"); setPicked(true);
+    const t = setTimeout(() => document.getElementById("visual-baselines")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+    return () => clearTimeout(t);
+  }, [review]);
   const { ready: pdfReady, markDownloaded: markPdf } = usePdfReady(session?.id, !!run && !running);
   return (
     <section className="flex min-h-0 flex-1 flex-col">
@@ -107,7 +113,7 @@ export function ViewportPane({ session, live }: { session?: TestSession; live: L
           <GridPreview g={gridSettings.data} />
         </div>
       ) : view === "grid" && cells.length ? (
-        <GridView cells={cells} sid={session.id} finished={!!run && !running} />
+        <GridView cells={cells} sid={session.id} visual={run && !running ? visual : undefined} />
       ) : !showRun ? (
         <div className="min-h-0 flex-1 overflow-y-auto bg-sunken p-6 text-fg-2"><ProbeCard session={session} /></div>
       ) : (<>

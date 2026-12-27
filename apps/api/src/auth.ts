@@ -150,6 +150,7 @@ export async function changePassword(userId: string, current: string | undefined
   if (r.rows[0]?.password_hash && !verifyPassword(current ?? "", r.rows[0].password_hash)) throw Object.assign(new Error("current password is wrong"), { status: 400 });
   if (!r.rows[0]?.password_hash && !sso) throw Object.assign(new Error("no password set"), { status: 400 });
   await db().query("UPDATE app_users SET password_hash=$2, must_change_password=false WHERE id=$1", [userId, hashPassword(next)]);
+  await db().query("DELETE FROM app_password_resets WHERE user_id=$1", [userId]); // an open reset link stops working
   await db().query("DELETE FROM app_auth_sessions WHERE user_id=$1", [userId]); // sign out everywhere
 }
 /** Admin invites a teammate. Either a temporary password (must be changed at first sign-in) or SSO-only. */
