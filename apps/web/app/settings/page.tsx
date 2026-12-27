@@ -206,10 +206,13 @@ interface Schedule { id: string; session_id: string; every_minutes: number; enab
 interface Alert { id: string; title: string; state: "open" | "resolved"; project: string; seen: number; opened_at: string }
 /** Monitoring (scheduled read-only runs and alerts on confirmed failures): see what runs on a schedule and where alerts go. */
 function Monitoring({ canEdit }: { canEdit: boolean }) {
-  const sch = useResource<Schedule[]>("/schedules"), al = useResource<Alert[]>("/alerts?state=open"), hook = useResource<{ webhook?: string }>("/settings/alerts");
+  const sch = useResource<Schedule[]>("/schedules"), al = useResource<Alert[]>("/alerts?state=open"), hook = useResource<{ webhook?: string; emails?: string[]; mail?: boolean }>("/settings/alerts");
+  const [mails, setMails] = useState<string>();
   const [url, setUrl] = useState<string>(); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   const act = (fn: () => Promise<unknown>) => async () => { setErr(""); setMsg(""); try { await fn(); sch.reload(); } catch (x) { setErr((x as Error).message); } };
   async function saveHook(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/alerts", { body: { webhook: (url ?? hook.data?.webhook ?? "").trim() || null } }); setMsg("Saved"); hook.reload(); } catch (x) { setErr((x as Error).message); } }
+  async function saveMails(e: React.FormEvent) { e.preventDefault(); setErr(""); setMsg(""); try { await api("/settings/alerts", { body: { emails: (mails ?? hook.data?.emails?.join(", ") ?? "").split(/[\s,;]+/).filter(Boolean) } }); setMsg("Saved"); setMails(undefined); hook.reload(); } catch (x) { setErr((x as Error).message); } }
+  async function testMail() { setErr(""); setMsg(""); try { const r = await api<{ sent: number }>("/settings/alerts/test", { method: "POST" }); setMsg(`Test sent to ${r.sent} address${r.sent === 1 ? "" : "es"}`); } catch (x) { setErr((x as Error).message); } }
   const host = (u?: string) => { try { return u ? new URL(u).host : "?"; } catch { return u; } };
   return (
     <Section id="monitoring" title="Monitoring" desc="Scheduled runs repeat a planned session as read-only checks (public pages only: no login, sign-up, cart or order). An alert opens only when the same problem shows up in 2 of the last 3 runs, and closes after 2 clean runs.">
@@ -238,12 +241,18 @@ function Monitoring({ canEdit }: { canEdit: boolean }) {
       </Load>
       <h3 className="mb-2 mt-6 text-sm">Where alerts go</h3>
       <Load r={hook} what="the alert settings" rows={1}>
-        {(h) => (
+        {(h) => (<div className="space-y-2">
+          <form onSubmit={saveMails} className="flex flex-col gap-2 sm:flex-row">
+            <input className="input" aria-label="Alert e-mail addresses" placeholder="qa@example.com, dev@example.com" value={mails ?? h.emails?.join(", ") ?? ""} disabled={!canEdit} onChange={(e) => setMails(e.target.value)} />
+            {canEdit && <button className="btn-primary shrink-0">Save</button>}
+            {canEdit && h.mail && !!h.emails?.length && <button type="button" className="btn-ghost shrink-0" onClick={testMail}>Send a test</button>}
+          </form>
+          {!h.mail && <p className="text-xs text-amber-800">E-mail is not set up on this server yet: add QA_SMTP_URL to its settings. Addresses saved here are used from then on.</p>}
           <form onSubmit={saveHook} className="flex flex-col gap-2 sm:flex-row">
             <input className="input" type="url" aria-label="Alert webhook URL" placeholder="https://hooks.example.com/qa-alerts (empty: alerts are only listed here)" value={url ?? h.webhook ?? ""} disabled={!canEdit} onChange={(e) => setUrl(e.target.value)} />
             {canEdit && <button className="btn-primary shrink-0">Save</button>}
           </form>
-        )}
+        </div>)}
       </Load>
       <Ok m={msg} /><Err m={err} />
     </Section>

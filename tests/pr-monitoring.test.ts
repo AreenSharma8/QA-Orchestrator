@@ -182,8 +182,8 @@ test("schedules: need a planned session on an allowed site; at least every 5 min
   assert.equal(schedule.every_minutes, 30);
   assert.deepEqual(readOnly, ['the "journey" checks', "placing an order"], "what the schedule will not do is shown");
   assert.equal((await mods.sch.updateSchedule(user, schedule.id, { enabled: false })).enabled, false);
-  await assert.rejects(mods.sch.setAlertSettings(member, hookUrl), /only an admin/);
-  await assert.rejects(mods.sch.setAlertSettings(user, "ftp://x"), /http or https/);
+  await assert.rejects(mods.sch.setAlertSettings(member, { webhook: hookUrl }), /only an admin/);
+  await assert.rejects(mods.sch.setAlertSettings(user, { webhook: "ftp://x" }), /http or https/);
   await mods.sch.deleteSchedule(user, schedule.id);
 });
 
@@ -210,7 +210,7 @@ test("tick: a due schedule starts one scheduled run, even with two ticks at once
 });
 
 test("alerts: confirmed in 2 of 3 scheduled runs, sent to the webhook once, resolved after 2 clean runs; single flakes stay quiet", { skip }, async () => {
-  await mods.sch.setAlertSettings(user, hookUrl);
+  await mods.sch.setAlertSettings(user, { webhook: hookUrl });
   const sid = await session();
   const { schedule } = await mods.sch.createSchedule(user, sid, 5);
   const next = async () => { await due(schedule.id); const t = await mods.sch.tick(); assert.equal(t.started.length, 1, JSON.stringify(t.skipped)); return t.started[0]; };

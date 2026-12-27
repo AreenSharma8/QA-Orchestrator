@@ -9,7 +9,7 @@ import { BrowserIcon, type BrowserName } from "@/components/browser-icons";
  * Sign-in and sign-up, one component everywhere: the home page (for visitors), /login and /signup. Capsule tabs
  * switch between the two forms; the very first visit to a new installation shows "create the owner account".
  */
-export interface AuthStatus { setupNeeded: boolean; sso: { label: string } | null; signedIn: boolean; signup?: boolean }
+export interface AuthStatus { setupNeeded: boolean; sso: { label: string } | null; signedIn: boolean; signup?: boolean; reset?: boolean }
 export type AuthMode = "login" | "signup";
 
 export function useAuthStatus() {
@@ -31,6 +31,11 @@ export function AuthCard({ initial = "login", status, error: initialError = "", 
   useEffect(() => setError(initialError), [initialError]);
   useEffect(() => { if (setup) setMode("signup"); }, [setup]);
   const signup = mode === "signup";
+  const [forgot, setForgot] = useState<"" | "ask" | "sent">("");
+  async function askReset(ev: React.FormEvent) {
+    ev.preventDefault(); setBusy(true); setError("");
+    try { await api("/auth/forgot", { body: { email: f.email } }); setForgot("sent"); } catch (x) { setError(x instanceof ApiError ? x.message : "Something went wrong. Try again."); } finally { setBusy(false); }
+  }
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const [filling, setFilling] = useState(false);
 
@@ -66,6 +71,21 @@ export function AuthCard({ initial = "login", status, error: initialError = "", 
     ? <Link href={m === "login" ? "/login" : "/signup"} role="tab" aria-selected={mode === m} className="capsule flex-1 justify-center">{label}</Link>
     : <button type="button" role="tab" aria-selected={mode === m} onClick={() => { setMode(m); setError(""); }} className="capsule flex-1 justify-center">{label}</button>;
 
+  if (forgot) return (
+    <form onSubmit={askReset} className="w-full max-w-sm space-y-4 text-left" aria-label="Reset your password">
+      <h2 className="text-2xl">Reset your password</h2>
+      {forgot === "sent" ? <p role="status" className="text-sm text-fg-2">If {f.email} has an account with a password, a link is on its way. It works once, for an hour. Check your spam folder too.</p>
+        : !status?.reset ? <p className="text-sm text-muted">This server cannot send e-mail yet. Ask the person who runs it for a reset link (<code className="font-mono text-xs">npm run reset:link</code>).</p>
+        : (<>
+          <p className="text-sm text-muted">Enter your email and we send you a link to choose a new password.</p>
+          <div><label className="label" htmlFor="email">Email</label><input id="email" type="email" className="input" value={f.email} onChange={set("email")} required autoComplete="email" placeholder="you@company.com" /></div>
+          {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+          <button className="btn-primary w-full py-2.5 text-[15px]" disabled={busy}>{busy ? "Please wait…" : "Send the link"}</button>
+        </>)}
+      <button type="button" className="btn-quiet text-[13px]" onClick={() => { setForgot(""); setError(""); }}>Back to sign in</button>
+    </form>
+  );
+
   return (
     <form onSubmit={submit} className="w-full max-w-sm space-y-4 text-left" aria-label={signup ? "Create an account" : "Sign in"}>
       {setup ? (
@@ -87,6 +107,7 @@ export function AuthCard({ initial = "login", status, error: initialError = "", 
       <div><label className="label" htmlFor="email">Email</label><input id="email" type="email" className="input" value={f.email} onChange={set("email")} required autoComplete="email" placeholder="you@company.com" /></div>
       <div><label className="label" htmlFor="pw">Password</label><input id="pw" type="password" className="input" value={f.password} onChange={set("password")} required minLength={signup ? 10 : 1} autoComplete={signup ? "new-password" : "current-password"} />
         {signup && <p className="mt-1.5 text-xs text-subtle">At least 10 characters with a letter and a digit.</p>}</div>
+      {!signup && !setup && <button type="button" className="btn-quiet text-[13px]" onClick={() => { setForgot("ask"); setError(""); }}>Forgot your password?</button>}
       {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
       <button className="btn-primary w-full py-2.5 text-[15px]" disabled={busy || !status}>{busy ? "Please wait…" : setup ? "Create owner account" : signup ? "Create account" : "Sign in"}</button>
       {status?.sso && !signup && (<>

@@ -4,6 +4,7 @@ import { db, audit } from "./db.ts";
 import { QUEUE, redisConn, enqueueRun } from "./runs.ts";
 import { getRun, RunActive, type RunRow } from "./runstore.ts";
 import { isAllowed } from "./allowlist.ts";
+import { mailOn, sendMail } from "./mail.ts";
 import { projectOf } from "@qa/core/runstate.ts";
 import { atLeast, type AuthUser } from "@qa/core/roles.ts";
 import { decideAlerts, defectKey, droppedByReadOnly, WINDOW, type RunProblems } from "@qa/core/monitor.ts";
@@ -97,27 +98,38 @@ export async function evaluateAlerts(runId: string): Promise<{ opened: Alert[]; 
   return { opened, resolved, flakes: d.flakes };
 }
 
-/** The workspace's alert delivery: a webhook URL set by an admin (JSON POST). Alerts are always kept in app_alerts too. */
-export async function getAlertSettings(ws: string): Promise<{ webhook?: string }> {
+/** The workspace's alert delivery, set by an admin: a webhook URL (JSON POST), e-mail addresses, or both. Alerts are always kept in app_alerts too. */
+export interface AlertSettings { webhook?: string; emails?: string[] }
+export async function getAlertSettings(ws: string): Promise<AlertSettings> {
   return (await db().query("SELECT value FROM app_settings WHERE workspace_id=$1 AND key='alerts'", [ws])).rows[0]?.value ?? {};
 }
-export async function setAlertSettings(u: AuthUser, webhook: string | null) {
+/** Changes what is given; a webhook of null or an empty list of addresses turns that way off. */
+export async function setAlertSettings(u: AuthUser, p: { webhook?: string | null; emails?: string[] }) {
+  const cur = await getAlertSettings(u.workspaceId), webhook = p.webhook === undefined ? cur.webhook : p.webhook, emails = p.emails ?? cur.emails;
   if (!atLeast(u.role, "admin")) throw err(403, "only an admin can change where alerts go");
   if (webhook) { let url: URL; try { url = new URL(webhook); } catch { throw err(400, "webhook: a full http(s) URL"); } if (!/^https?:$/.test(url.protocol)) throw err(400, "webhook: http or https only"); }
-  await db().query(`INSERT INTO app_settings(workspace_id, key, value) VALUES ($1,'alerts',$2) ON CONFLICT (workspace_id, key) DO UPDATE SET value=EXCLUDED.value`, [u.workspaceId, JSON.stringify(webhook ? { webhook } : {})]);
-  await audit(u.workspaceId, u.id, "alerts.settings", { webhook: webhook ? new URL(webhook).host : null });
+  await db().query(`INSERT INTO app_settings(workspace_id, key, value) VALUES ($1,'alerts',$2) ON CONFLICT (workspace_id, key) DO UPDATE SET value=EXCLUDED.value`, [u.workspaceId, JSON.stringify({ ...(webhook ? { webhook } : {}), ...(emails?.length ? { emails } : {}) })]);
+  await audit(u.workspaceId, u.id, "alerts.settings", { webhook: webhook ? new URL(webhook).host : null, emails: emails?.length ?? 0 });
 }
-async function notify(a: Alert, event: "alert.opened" | "alert.resolved"): Promise<Alert> {
-  const { webhook } = await getAlertSettings(a.workspace_id);
+export async function notify(a: Alert, event: "alert.opened" | "alert.resolved"): Promise<Alert> {
+  const { webhook, emails } = await getAlertSettings(a.workspace_id);
   console.log(`[alert] ${event} ${a.project}: ${a.title}`);
-  if (!webhook) return a;
-  let result: unknown;
-  try {
+  const sent: Record<string, unknown> = {};
+  if (emails?.length && mailOn()) {
+    const open = event === "alert.opened";
+    try {
+      await sendMail({ to: emails, subject: `${open ? "Problem" : "Resolved"} on ${a.project}: ${a.title}`,
+        text: `${open ? `The same problem was found in ${a.seen} of the last scheduled runs` : "The scheduled runs no longer find this problem"} on ${a.project}:\n\n${a.title}\n\nAlerts: ${(process.env.APP_ORIGIN ?? "http://localhost:3000").replace(/\/$/, "")}/settings#monitoring\n` });
+      sent[`${event}.email`] = "sent";
+    } catch (e) { sent[`${event}.email`] = `error: ${(e as Error).message}`.slice(0, 200); }
+  }
+  if (webhook) try {
     const r = await fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(5000),
       body: JSON.stringify({ event, alert: { id: a.id, project: a.project, title: a.title, state: a.state, seen: a.seen, runs: a.runs, openedAt: a.opened_at, resolvedAt: a.resolved_at } }) });
-    result = r.status;
-  } catch (e) { result = `error: ${(e as Error).message}`.slice(0, 200); }
-  return (await db().query("UPDATE app_alerts SET notified = notified || $2::jsonb WHERE id=$1 RETURNING *", [a.id, JSON.stringify({ [event]: result })])).rows[0];
+    sent[event] = r.status;
+  } catch (e) { sent[event] = `error: ${(e as Error).message}`.slice(0, 200); }
+  if (!Object.keys(sent).length) return a;
+  return (await db().query("UPDATE app_alerts SET notified = notified || $2::jsonb WHERE id=$1 RETURNING *", [a.id, JSON.stringify(sent)])).rows[0];
 }
 export async function listAlerts(ws: string, state?: "open" | "resolved"): Promise<(Alert & { target_url: string })[]> {
   return (await db().query(`SELECT a.*, s.target_url FROM app_alerts a JOIN app_schedules sc ON sc.id = a.schedule_id JOIN app_test_sessions s ON s.id = sc.session_id
