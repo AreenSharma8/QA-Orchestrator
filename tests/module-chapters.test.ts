@@ -14,7 +14,7 @@ test("module chapters: order, KPIs, charts, suggestions only with a real fix", a
     fs.writeFileSync(path.join(dir, "explore", "lighthouse.json"), JSON.stringify([{ path: "/", scores: { performance: 0.42 }, metrics: { lcpMs: 5200 }, failed: [{ title: "Reduce unused JavaScript" }] }]));
     fs.writeFileSync(path.join(dir, "reliability.json"), JSON.stringify([{ scenario: "api_errors", path: "/", assertions: [{ expected: "the page still shows content", actual: "blank", passed: false }] }]));
     const row = (id: string, label: string, selected = true) => ({ id, label, selected, ran: selected, verdict: "FAILED", runNow: 3, planned: 3, confirmed: 1, toVerify: 0, note: "" });
-    const doc = (moduleId: string, summary: string) => ({ project: "p", bugId: `BUG-${summary.length}`, summary, description: "d", steps: [], expected: "x", actual: "y", environment: [], additional: [], priority: "High", severity: "Major", component: "c", category: "c", status: "OPEN", assignee: "", moduleId, moduleLabel: moduleId, suggestion: false, figures: [], references: [] }) as never;
+    const doc = (moduleId: string, summary: string) => ({ project: "p", bugId: `BUG-${summary.length}`, summary, description: "d", steps: [], expected: "x", actual: "y", environment: [], additional: [], priority: "High", severity: "Major", component: "c", category: "c", status: "OPEN", assignee: "", moduleId, moduleLabel: moduleId, suggestion: false, counted: true, figures: [], references: [] }) as never;
     const html = moduleChaptersHtml({ dir, ui: [], modules: [row("functional", "Functional testing"), row("performance", "Performance testing"), row("load", "Load & stress testing", false), row("security", "Security testing"), row("accessibility", "Accessibility testing"), row("reliability", "Reliability & resilience")],
       docs: [doc("accessibility", "Accessibility: color-contrast (Elements must meet minimum color contrast ratio thresholds)"), doc("functional", "Request failed: GET /x")],
       security: { zapNote: "ZAP ran", checked: [], findings: [{ id: "S1", risk: "Medium", title: "CSP header not set", where: ["/"], description: "d", solution: "Set a Content-Security-Policy header.", source: "Header check" }] } });
@@ -28,6 +28,6 @@ test("module chapters: order, KPIs, charts, suggestions only with a real fix", a
     assert.match(chap("Accessibility testing"), /dequeuniversity\.com\/rules\/axe\/4\.10\/color-contrast/);
     assert.match(chap("Reliability &amp; resilience"), /How to improve[\s\S]*the page still shows content/);
     assert.doesNotMatch(chap("Functional testing"), /How to improve/, "no concrete fix in the data: no suggestions");
-    assert.match(chap("Functional testing"), /1 defect\(s\) from this module follow/);
+    assert.match(chap("Functional testing"), /1 confirmed defect\(s\) from this module follow/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

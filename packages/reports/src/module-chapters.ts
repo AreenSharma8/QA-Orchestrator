@@ -188,9 +188,9 @@ const MODULE_PARTS: Record<string, (c: Ctx) => Part> = {
     return { body, improve };
   },
   crossBrowser: ({ dir }) => {
-    const g = readJson<{ note?: string; pages?: string[]; pagesTotal?: number; cells?: { browser: string; viewport: string; status: string; issues?: number; version?: string }[] } | null>(path.join(dir, "grid.json"), null);
+    const g = readJson<{ note?: string; pages?: string[]; pagesChecked?: string[]; pagesTotal?: number; cells?: { browser: string; viewport: string; status: string; issues?: number; version?: string }[] } | null>(path.join(dir, "grid.json"), null);
     if (!g?.cells?.length) return { body: note("The cross-browser grid did not run (turned off in Settings, or not part of this scan profile)."), improve: [] };
-    const body = kpis([["browser x screen cells", g.cells.length], ["cells checked", g.cells.filter((c) => c.status === "done").length], ["pages per cell", g.pages?.length ?? 0, g.pagesTotal ? `of ${g.pagesTotal} visited` : undefined], ["issues", g.cells.reduce((n, c) => n + (c.issues ?? 0), 0)]])
+    const body = kpis([["browser x screen cells", g.cells.length], ["cells checked", g.cells.filter((c) => c.status === "done").length], ["pages finished in every browser", (g.pagesChecked ?? g.pages)?.length ?? 0, g.pagesTotal ? `of ${g.pagesTotal} visited` : undefined], ["issues", g.cells.reduce((n, c) => n + (c.issues ?? 0), 0)]])
       + hbars(g.cells.map((c) => ({ label: `${c.browser} · ${c.viewport}`, value: c.issues ?? 0, text: c.status === "done" ? `${c.issues ?? 0} issue(s)` : c.status, status: c.status !== "done" ? "none" as const : c.issues ? "warning" as const : "good" as const })), { title: "Issues per browser and screen size" })
       + rotationLine(dir, "grid", "The grid") + (g.note ? note(g.note) : "");
     return { body, improve: [] };
@@ -209,7 +209,7 @@ export function moduleChaptersHtml(o: { dir: string; modules: CoverageRow[]; doc
   const chapters = o.modules.filter((m) => m.selected).map((row) => {
     const docs = o.docs.filter((d) => d.moduleId === row.id);
     const part = (MODULE_PARTS[row.id] ?? (() => ({ body: "", improve: [] })))({ dir: o.dir, row, docs, security: o.security, ui: o.ui });
-    const bugs = docs.length ? `<p class="mnote"><b>${docs.length} defect(s) from this module follow, one per page, in the bug report format.</b></p></section>${renderBugDocs(docs, fig)}<section class="mchap mcont">` : `<p class="mnote">No defects from this module in this run.</p>`;
+    const bugs = docs.length ? `<p class="mnote"><b>${[docs.filter((d) => d.counted).length ? `${docs.filter((d) => d.counted).length} confirmed defect(s)` : "", docs.some((d) => !d.counted) ? `${docs.filter((d) => !d.counted).length} finding(s) not counted as defects (to verify, or information)` : ""].filter(Boolean).join(" and ")} from this module follow, one per page.</b></p></section>${renderBugDocs(docs, fig)}<section class="mchap mcont">` : `<p class="mnote">No defects from this module in this run.</p>`;
     fig += docs.reduce((k, d) => k + d.figures.length, 0);
     const improve = part.improve.length ? `<h3 class="msub">How to improve</h3><ul class="mimp">${part.improve.map((t) => `<li>${esc(t).replace(/(https:\/\/\S+)/g, '<a href="$1">$1</a>')}</li>`).join("")}</ul>` : "";
     return `<section class="mchap"><div class="mno">Chapter ${++n}</div><h1>${esc(row.label)}</h1>

@@ -58,7 +58,7 @@ test("lifecycle: resolved only when covered, reopened when back, intermittent by
   assert.equal(nextStatus("OPEN", { seen: false, covered: false }, h(true, false)).status, "OPEN", "not checked: unchanged");
   assert.equal(nextStatus("OPEN", { seen: false, covered: true }, h(true, false)).status, "RESOLVED");
   assert.equal(nextStatus("RESOLVED", { seen: true, confidence: "confirmed", covered: true }, h(true, false, true)).status, "REOPENED");
-  assert.equal(isIntermittent(h(true, false, true, false)), true); assert.equal(isIntermittent(h(true, true, false)), false);
+  assert.equal(isIntermittent(h(true, false, true, false)), true); assert.equal(isIntermittent(h(true, true, false)), false); assert.equal(isIntermittent(h(true, false, true, false, true, true, true)), false, "seen three runs in a row: no longer coming and going");
   assert.equal(nextStatus("REOPENED", { seen: true, confidence: "confirmed", covered: true }, h(true, false, true, false, true)).status, "INTERMITTENT");
   assert.equal(nextStatus(undefined, { seen: true, confidence: "observed", covered: true }, h(true)).status, "NEEDS_VERIFICATION", "a single unverified sighting");
   assert.equal(nextStatus("NEEDS_VERIFICATION", { seen: true, confidence: "observed", covered: true }, h(true, true)).status, "OPEN", "seen in two runs in a row");
@@ -287,4 +287,42 @@ test("identity upgrade keeps the BUG number; every status change is recorded onc
   const fresh = r3.rows.find((x) => x.bug !== "BUG-0007")!;
   assert.match(fresh.fingerprint, /^v2-/); assert.equal(fresh.bug, "BUG-0008");
   assert.deepEqual((await reg.defectEvents("ws_t", P, 8)).map((e: { kind: string }) => e.kind), ["created"]);
+});
+
+test("one number everywhere: the registry, the run summary and the PDF cover count the same confirmed defects, also after a person's triage", { skip }, async () => {
+  const { isCounted } = await import("@qa/core/triage.ts"), { buildBugDocs, bugRows } = await import("@qa/reports/bug-doc.ts"), { reportPdfHtml } = await import("@qa/reports/report-html.ts");
+  await run("s50", [contrast("D1", "/about"), { ...cart500, id: "D2" }], { a11y: ["/about"] });
+  const r = await run("s51", [contrast("D1", "/about"), { id: "D3", kind: "expectation_failed", title: "AI check not met: a badge", detail: "", url: `https://${HOST}/`, at: "" }], { a11y: ["/about"] }); // cart/add not checked: carried over
+  const dir = path.join(tmp, "s51"); await dbm.db().query("UPDATE app_test_sessions SET run='{\"defects\": 2}' WHERE id='s51'");
+  await dbm.db().query("INSERT INTO app_messages(session_id, role, body) VALUES ('s51','system',$1)", [JSON.stringify({ text: reg.finishedText(1, 2, r.counts), run: true })]);
+  fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify({ pages: ["x"], requests: 2 }));
+  const cover = () => { const s = JSON.parse(fs.readFileSync(path.join(dir, "registry.json"), "utf8")), rows = bugRows(buildBugDocs({ dir, project: HOST, defects: s.defects.filter((x: { seenThisRun: boolean }) => x.seenThisRun || isCounted(x as never)), summary: {}, consoleMsgs: [], image: () => undefined } as never));
+    const html = reportPdfHtml([], { title: "T", target: "t", runId: "s51" } as never, { bugs: { rows, html: "", css: "" } });
+    return { active: s.counts.active as number, kpi: Number(/<b>(\d+)<\/b><span>confirmed defects/.exec(html)![1]), listed: Number(/Confirmed defects \((\d+)\)/.exec(html)?.[1] ?? 0) }; };
+  const a = cover(); assert.ok(a.active >= 1); assert.deepEqual([a.kpi, a.listed], [a.active, a.active], "raw findings: 2, but only confirmed ones are counted");
+  assert.equal(a.active, r.counts.active);
+  const one = r.rows.find((x) => isCounted(x))!, row = (await reg.setManualStatus("ws_t", HOST, one.bug_no, "FALSE_POSITIVE", "checked by hand"))!;
+  assert.equal(await reg.syncSnapshot("s51", dir, [row]), true);
+  const b = cover(); assert.equal(b.active, a.active - 1); assert.deepEqual([b.kpi, b.listed], [b.active, b.active]);
+  assert.equal((await dbm.db().query("SELECT run->'registry'->>'active' AS n FROM app_test_sessions WHERE id='s51'")).rows[0].n, String(b.active), "the badge on the run's page");
+  assert.equal(reg.countsOf(await reg.projectRegistry("ws_t", HOST)).active, b.active, "the defects page");
+  const said = (await dbm.db().query("SELECT body->>'text' AS t FROM app_messages WHERE session_id='s51'")).rows[0].t as string;
+  assert.match(said, b.active ? new RegExp(`: ${b.active} confirmed defect`) : /no confirmed defects/, "the chat's closing message"); assert.doesNotMatch(said, /raw|finding/);
+});
+
+test("tickets: one draft per confirmed defect, also for one that is open since an earlier run; none for a finding that is not a defect", { skip }, async () => {
+  const { isCounted } = await import("@qa/core/triage.ts"), { createDrafts, listDrafts } = await import("@qa/reports/jira.ts");
+  const was = process.env.QA_WEB_RUNS_DIR; process.env.QA_WEB_RUNS_DIR = tmp;
+  try {
+    const defects: Defect[] = [contrast("D1", "/about"), { id: "D2", kind: "expectation_failed", title: "AI check not met: a badge", detail: "", url: `https://${HOST}/`, at: "" }];
+    await run("s52", [contrast("D1", "/about"), { id: "D2", kind: "page_error", title: "TypeError: pay is not a function", detail: "TypeError: pay is not a function at pay.js", url: `https://${HOST}/pay`, at: "2026-12-09T10:00:00Z", verification: "confirmed" }], { a11y: ["/about"] });
+    const r = await run("s53", defects, { a11y: ["/about"] }), sure = r.rows.filter(isCounted).map((x) => x.bug).sort();
+    await dbm.db().query("INSERT INTO app_drafts(id, workspace_id, session_id, defect_id, summary, description, priority) VALUES ('dr_mine','ws_t','s53','D1','my own words','text','High')").catch((e) => { throw e; });
+    await createDrafts("ws_t", "s53"); const list = await listDrafts("ws_t", "s53") as { bug: string; defect_id: string; summary: string; description: string; earlier: boolean; priority: string }[];
+    assert.equal(list.length, r.counts.active, "as many tickets as confirmed defects"); assert.deepEqual(list.map((x) => x.bug).sort(), sure);
+    if (sure.length) { const mine = list.find((x) => x.defect_id === "D1"); if (mine) assert.equal(mine.summary, "my own words", "an edited draft is kept"); }
+    const old = list.find((x) => x.earlier); assert.ok(old, "the error of the earlier run"); assert.match(old!.description, /pay is not a function/); assert.match(old!.defect_id, /^BUG-\d+/);
+    assert.ok(!list.some((x) => /badge/.test(x.summary)), "an AI judgment gets no ticket");
+    assert.equal((await createDrafts("ws_t", "s53")).length, list.length, "asking again adds nothing");
+  } finally { if (was === undefined) delete process.env.QA_WEB_RUNS_DIR; else process.env.QA_WEB_RUNS_DIR = was; }
 });

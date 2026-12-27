@@ -1,3 +1,4 @@
+import { isCounted, isToCheck } from "@qa/core/triage.ts";
 import { tidyAiReason } from "@qa/core/ai-text.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +25,7 @@ export interface BugDoc {
   component: string; category: string; status: string; assignee: string;
   /** The testing module whose check found it (modules.ts), for grouping. */ moduleId: string; moduleLabel: string;
   /** Content the site type usually has but this site lacks: a suggestion, listed apart from the bugs. */ suggestion: boolean;
+  /** One of the confirmed defects every screen counts (core/triage.ts isCounted). */ counted: boolean; /** Serious, seen once in this run (isToCheck). */ toCheck: boolean;
   figures: { src: string; caption: string }[]; references: string[];
 }
 const NA = "Not Available";
@@ -69,12 +71,13 @@ export interface BugDocInput {
   dir: string; project: string; defects: RegistryDefectSnap[];
   summary: { browser?: string; os?: string; viewport?: string; profile?: string; steps?: { text: string }[] };
   environmentName?: string; consoleMsgs?: ConsoleMsg[];
+  /** Details of defects that are open since an earlier run (their ids are BUG numbers). */ extra?: Defect[];
   /** Image to embed (a data: URL), or undefined when the file is not there. */
   image: (rel: string) => string | undefined;
 }
 /** One BugDoc per registry defect of the run, from the run's own files. */
 export function buildBugDocs(o: BugDocInput): BugDoc[] {
-  const raw = new Map(rawFindings(o.dir, o.project).map((d) => [d.id, d]));
+  const raw = new Map([...rawFindings(o.dir, o.project), ...(o.extra ?? [])].map((d) => [d.id, d]));
   const net = readJson<{ id: number; method: string; url: string; status: number; ms?: number; failure?: string; responseBody?: string }[]>(path.join(o.dir, "network.json"), []);
   const msgs = o.consoleMsgs ?? readJson<ConsoleMsg[]>(path.join(o.dir, "console.json"), []);
   const b = /^(.*?)\s+(\d+(?:\.\d+)+)/.exec(o.summary.browser ?? "");
@@ -136,7 +139,7 @@ export function buildBugDocs(o: BugDocInput): BugDoc[] {
       environment: [["Browser", b?.[1] ?? (o.summary.browser ? o.summary.browser.replace(/\s*\(.*$/, "") : NA)], ["Browser version", b?.[2] ?? NA], ["Operating system", o.summary.os ?? NA],
         ["Application URL", d?.url ?? NA], ["Testing environment", o.environmentName ?? NA], ["Screen resolution", vp ?? NA], ["Device", env || NA]],
       additional, priority, severity, component: `${mod}${r.route && r.route !== "*" ? ` · ${r.route}` : ""}`, category: `${CATEGORY[r.category] ?? r.category} · ${r.check_id}`,
-      status: r.status.replace(/_/g, " "), assignee: NA, figures, moduleId: modId, moduleLabel: mod, suggestion: r.category === "content",
+      status: `${r.status.replace(/_/g, " ")}${r.seenThisRun ? "" : " (found in an earlier run, not re-checked)"}`, assignee: NA, figures, moduleId: modId, moduleLabel: mod, suggestion: r.category === "content", counted: isCounted(r), toCheck: isToCheck(r),
       references: [...files.map((f) => f === "console.log" ? "Browser console log: console.log (run evidence)" : f === "network.har" ? "Network log: network.har (run evidence)" : "Execution trace: trace.zip (Playwright trace of the run)"),
         "Screen recording: Not Available (runs keep screenshots and a trace, not video)"],
     };
@@ -205,7 +208,7 @@ const P_ORDER = ["Critical", "High", "Medium", "Low"], S_ORDER = ["Blocker", "Cr
 /** Most urgent first: priority, then severity, then the BUG number. */
 export const sortBugDocs = (docs: BugDoc[]) => [...docs].sort((a, b) => P_ORDER.indexOf(a.priority) - P_ORDER.indexOf(b.priority) || S_ORDER.indexOf(a.severity) - S_ORDER.indexOf(b.severity) || a.bugId.localeCompare(b.bugId));
 /** The cover-page index rows of the run report. */
-export const bugRows = (docs: BugDoc[]) => docs.map((b) => ({ id: b.bugId, title: b.summary, module: b.moduleLabel, priority: b.priority, severity: b.severity, status: b.status }));
+export const bugRows = (docs: BugDoc[]) => docs.map((b) => ({ id: b.bugId, title: b.summary, module: b.moduleLabel, priority: b.priority, severity: b.severity, status: b.status, counted: b.counted }));
 /** Embeds a run file as a data: URL (PNG or JPEG), or undefined when it is not there. */
 export const imageFrom = (dir: string) => (rel: string) => {
   const f = path.isAbsolute(rel) ? rel : path.join(dir, rel);
@@ -215,10 +218,25 @@ export const imageFrom = (dir: string) => (rel: string) => {
 
 /** Defects decided not to be defects (by a rule or a person) are never written up as bugs: one table says what was left out and why. */
 export const isDismissed = (r: { status: string }) => r.status === "FALSE_POSITIVE" || r.status === "WONT_FIX";
-export function dismissedHtml(rows: Pick<RegistryDefectSnap, "bug" | "title" | "status" | "status_reason">[]): string {
-  if (!rows.length) return "";
-  return `<section class="bugmod"><h1>Checked and left out</h1><p>${rows.length} finding(s) of this run that are not counted as defects, each with the reason.</p>
-<table class="f" style="font:10pt/1.45 'Segoe UI',Arial,sans-serif;width:100%;border-collapse:collapse"><tbody>${rows.map((r) => `<tr style="border-bottom:.3pt solid #e5e7eb"><th style="text-align:left;vertical-align:top;padding:4pt 8pt 4pt 0">${esc(r.bug)} · ${esc(r.title)}</th><td style="padding:4pt 0">${r.status === "WONT_FIX" ? "Accepted, will not be fixed" : "False alarm"}: ${esc(r.status_reason ?? "")}</td></tr>`).join("")}</tbody></table></section>`;
+const plainTable = (head: string, intro: string, rows: [string, string][]) => `<section class="bugmod"><h1>${esc(head)}</h1><p>${esc(intro)}</p>
+<table class="f" style="font:10pt/1.45 'Segoe UI',Arial,sans-serif;width:100%;border-collapse:collapse"><tbody>${rows.map(([a, b]) => `<tr style="border-bottom:.3pt solid #e5e7eb"><th style="text-align:left;vertical-align:top;width:45%;padding:4pt 8pt 4pt 0">${esc(a)}</th><td style="padding:4pt 0">${esc(b)}</td></tr>`).join("")}</tbody></table></section>`;
+type Row = Pick<RegistryDefectSnap, "bug" | "title" | "status" | "status_reason">;
+export function dismissedHtml(rows: Row[]): string {
+  return rows.length ? plainTable("Checked and left out", `${rows.length} finding(s) that are not defects of the site, each with the reason. Nothing to do.`, rows.map((r) => [`${r.bug} · ${r.title}`, `${r.status === "WONT_FIX" ? "Accepted, will not be fixed" : "Not a defect"}: ${r.status_reason ?? ""}`])) : "";
+}
+/** Where a finding belongs in a report: a bug page of its own, the short list of optional improvements, or nowhere (a guess or a single measurement nobody confirmed). */
+export function placeOf(r: { status: string; first_party: boolean; severity: string; category: string; check_id: string; seenThisRun?: boolean }): "defect" | "to_check" | "optional" | "left_out" | "hidden" {
+  if (isDismissed(r)) return "left_out";
+  if (isCounted(r)) return "defect";
+  if (isToCheck(r)) return "to_check";
+  return r.first_party && r.severity === "INFO" && ["OPEN", "REOPENED", "INTERMITTENT"].includes(r.status) && !["content", "ai", "performance"].includes(r.category) ? "optional" : "hidden";
+}
+export function toCheckHtml(docs: Pick<BugDoc, "bugId" | "summary" | "actual">[]): string {
+  return docs.length ? plainTable("Seen once: please check", "These happened in this run but did not happen again, or could not be tried again. They are not counted as defects. A server error that comes and goes is still worth a look.", docs.map((d) => [`${d.bugId} · ${d.summary}`, d.actual])) : "";
+}
+export function optionalHtml(docs: Pick<BugDoc, "bugId" | "summary" | "expected" | "actual">[]): string {
+  const say = (d: { summary: string; expected: string; actual: string }) => /^SEO:.*title.*(short|long)/i.test(d.summary) ? `Shorten to about 60 characters; search results cut longer titles. Example: ${d.actual}` : (d.expected && d.expected !== NA ? d.expected.replace(/^The check passes; the scanner's remedy:\s*/, "") : d.actual);
+  return docs.length ? plainTable("Optional improvements", "Nice to have. These are not defects and are not counted.", docs.map((d) => [d.summary.replace(/^(Security|SEO):\s*/, ""), say(d)])) : "";
 }
 /** Suggestions (content the site type usually has): one short table after the bug reports, never written up as bugs. */
 export function suggestionsHtml(docs: BugDoc[]): string {

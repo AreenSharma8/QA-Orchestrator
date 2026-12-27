@@ -38,7 +38,7 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
     const src = r.defectIds.map((id) => raw.get(id)).filter(Boolean) as Defect[];
     const first = src[0] as (Defect & { expected?: string; actual?: string; steps?: string[]; url?: string }) | undefined;
     const evidence = src.slice(0, 2).flatMap((d) => { const u = shot(d.screenshot); return u ? [{ label: `${r.bug} · ${d.title}`.slice(0, 160), dataUrl: u }] : []; });
-    return { module: moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }), bug: r.bug, title: r.title, severity: r.severity as Sev, severityReason: r.severity_reason, status: r.status, statusReason: r.status_reason, category: r.category, firstParty: r.first_party,
+    return { module: moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }), bug: r.bug, check: r.check_id, title: r.title, severity: r.severity as Sev, severityReason: r.severity_reason, status: r.status, statusReason: r.status_reason, category: r.category, firstParty: r.first_party,
       confidence: r.confidence, pages: r.pages, environments: r.environments, firstSeen: r.first_seen, lastSeen: r.last_seen, timesSeen: r.times_seen, seenThisRun: r.seenThisRun, change: r.change,
       expected: first?.expected, actual: first?.actual, steps: first?.steps, url: first?.url, evidence };
   });
@@ -96,7 +96,7 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
     bugDocs,
     ids: { project: reg?.project ?? host, reportId: `RPT-${sid.replace(/^ts_/, "").slice(0, 8).toUpperCase()}`, runId: sid, websiteVersion: summary.appBuild ?? "not exposed by the site", generatedAt: new Date().toISOString() },
     site: host, startedAt: summary.startedAt, durationMs: summary.durationMs, browser: summary.browser, scanProfile: prof.name, scanProfileSummary: prof.summary, model: summary.agent?.model,
-    counts: c ? { active: c.active, bySeverity: c.bySeverity as Record<Sev, number>, needsVerification: c.needsVerification + c.notReproduced, suspected: c.suspected, resolved: c.resolved, informational: c.informational, thisRun: c.thisRun }
+    counts: c ? { active: c.active, bySeverity: c.bySeverity as Record<Sev, number>, needsVerification: all.filter((x) => x.seenThisRun && x.severity !== "INFO" && ["NEEDS_VERIFICATION", "NOT_REPRODUCED"].includes(x.status)).length, suspected: c.suspected, resolved: c.resolved, informational: c.informational, thisRun: c.thisRun }
       : { active: 0, bySeverity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 }, needsVerification: 0, suspected: 0, resolved: 0, informational: 0, thisRun: { new: 0, persistent: 0, reopened: 0, resolved: 0 } },
     coverage, functional, performance, api, security, defects, history, consistency: checkConsistency(dir), modules: reg?.modules,
     // The latency engine's page timings: the main window's measurement of a page wins over a walk-through tab's.

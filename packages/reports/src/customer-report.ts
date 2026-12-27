@@ -3,12 +3,12 @@
  * charts drawn in HTML/CSS, the verified defect registry with evidence, history across runs, and methodology.
  * Built only from measured data; anything not measured says NOT TESTED / NOT AVAILABLE / REQUIRES ACCESS.
  */
-import { BUG_DOC_CSS, bugDocsHtml, suggestionsHtml, type BugDoc } from "./bug-doc.ts";
+import { placeOf, BUG_DOC_CSS, bugDocsHtml, optionalHtml, toCheckHtml, type BugDoc } from "./bug-doc.ts";
 import { COVERAGE_CSS, coverageRows, coverageTableHtml, type CoverageRow } from "./coverage-table.ts";
 import type { ModuleResult } from "@qa/data/registry.ts";
 import { formatMetric, rate, type LatencyMetric, type PageTiming } from "@qa/core/latency-rules.ts";
 export type Sev = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
-export interface ReportDefect {
+export interface ReportDefect { /** the registry's check id */ check?: string;
   /** Testing module (packages/core/src/modules.ts). */ module?: string;
   bug: string; title: string; severity: Sev; severityReason: string; status: string; statusReason: string; category: string; firstParty: boolean;
   confidence: string; pages: string[]; environments: string[]; firstSeen: string; lastSeen: string | null; timesSeen: number; seenThisRun: boolean; change?: string;
@@ -76,11 +76,11 @@ const REMEDY: Record<string, string> = {
 /** Section 11 with bug documents: an index of the defects shown, then one JIRA-style bug report per defect, same order. */
 function bugSection(shown: ReportDefect[], docs: BugDoc[], counted: (x: ReportDefect) => boolean, tbl: (head: string[], rows: string[][]) => string, cov?: CoverageRow[]) {
   const by = new Map(docs.map((b) => [b.bugId, b]));
-  const all = shown.map((x) => by.get(x.bug)).filter((b): b is BugDoc => !!b);
-  const ordered = all.filter((b) => !b.suggestion), suggestions = all.filter((b) => b.suggestion);
-  if (!ordered.length) return suggestions.length ? suggestionsHtml(suggestions) : `<p class="muted">No defects.</p>`;
-  return `${tbl(["ID", "Summary", "Priority", "Severity", "Status", "Counted"], ordered.map((b) => [`<b style="white-space:nowrap">${esc(b.bugId)}</b>`, esc(b.summary), esc(b.priority), esc(b.severity), esc(b.status),
-    counted(shown.find((x) => x.bug === b.bugId)!) ? "yes" : "no (listed for transparency)"]))}${bugDocsHtml(ordered, cov)}${suggestionsHtml(suggestions)}`;
+  // A bug page for each confirmed defect; useful notes in one short list.
+  const all = shown.map((x) => ({ x, b: by.get(x.bug) })).filter((y): y is { x: ReportDefect; b: BugDoc } => !!y.b);
+  const ordered = all.filter((y) => counted(y.x)).map((y) => y.b), rest = all.filter((y) => !counted(y.x)).map((y) => y.b), optional = toCheckHtml(rest.filter((b) => b.toCheck)) + optionalHtml(rest.filter((b) => !b.toCheck));
+  if (!ordered.length) return `<p class="muted">No defects.</p>${optional}`;
+  return `${tbl(["ID", "Summary", "Priority", "Severity", "Status"], ordered.map((b) => [`<b style="white-space:nowrap">${esc(b.bugId)}</b>`, esc(b.summary), esc(b.priority), esc(b.severity), esc(b.status)]))}${bugDocsHtml(ordered, cov)}${optional}`;
 }
 export function customerReportHtml(d: CustomerReportData): string {
   // Testing modules: the report covers the modules chosen for the run; the others say NOT SELECTED (never passed).
@@ -183,9 +183,9 @@ export function customerReportHtml(d: CustomerReportData): string {
   const s10 = section(10, "Reliability and resilience", "Faults simulated inside the browser (nothing reaches the servers); server-side faults need the owner's staging tools.",
     !isSel("reliability") ? notSel("Reliability & resilience") : reliabilitySection(d.reliability));
 
-  const shown = d.defects.filter((x) => inScope(x) && !["FALSE_POSITIVE", "WONT_FIX"].includes(x.status) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
+  const shown = d.defects.filter((x) => inScope(x) && ["defect", "to_check", "optional"].includes(placeOf({ ...x, first_party: x.firstParty, check_id: x.check ?? "" })) && (x.seenThisRun || ["OPEN", "REOPENED", "INTERMITTENT"].includes(x.status))).sort((x, y) => SEVS.indexOf(x.severity as never) - SEVS.indexOf(y.severity as never));
   const counted = (x: ReportDefect) => active.includes(x);
-  const s11 = section(11, "Verified defect registry", "Each unique defect with its permanent ID. Counted defects are reproduced and first-party; the rest are listed with their status for transparency.",
+  const s11 = section(11, "Verified defect registry", "Each unique defect with its permanent ID. Every defect here was reproduced and belongs to the site itself.",
     d.bugDocs ? bugSection(shown, d.bugDocs, counted, tbl, mods ? coverageRows(mods) : undefined) : shown.map((x) => `<article class="defect ${counted(x) ? "" : "dim"}">
       <header><b>${esc(x.bug)}</b>${sev(x.severity)}<span class="st">${esc(x.status.replace("_", " ").toLowerCase())}</span><span class="cat">${esc(x.category)}${x.firstParty ? "" : " · third-party"}</span></header>
       <h3>${esc(x.title)}</h3>

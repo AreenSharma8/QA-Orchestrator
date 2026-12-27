@@ -10,6 +10,7 @@ import { isPrivateHost } from "@qa/core/scope.ts";
 import { runsDir } from "@qa/data/runs.ts";
 import type { Defect, NetEntry } from "@qa/data/bus.ts";
 import { consoleAround, pathOf, plainTitle, relatedRequest, rulesRca, serverRequestIds, type ConsoleMsg, type Rca } from "@qa/core/evidence.ts";
+import { confirmedDefects } from "./confirmed.ts";
 import { agentModel, chatJson } from "@qa/ai/client.ts";
 import { guardText } from "@qa/core/guardrails.ts";
 
@@ -125,6 +126,7 @@ function issueSummary(d: Defect, r?: NetEntry): string {
   return `${call} on ${page}`;
 }
 export interface ReportCtx {
+  /** Overrides the priority by kind of finding (the registry knows the severity). */ priority?: string;
   target: string; sessionId: string; profile: string; browser?: string; appBuild?: string; startedAt?: string; trace?: string; traceNote?: string;
   steps: RunStep[]; net: NetEntry[]; console: ConsoleMsg[]; model?: string; envName?: string; issueId: string; rca?: Rca;
 }
@@ -147,7 +149,7 @@ export function buildDraft(d: Defect, ctx: ReportCtx, s?: Pick<JiraSettings, "pr
   const r = relatedRequest(d, ctx.net), lines: string[] = [];
   const cons = consoleAround(d, ctx.console, 12), ids = serverRequestIds(r);
   const rca = ctx.rca ?? rulesRca(d, r, cons);
-  const priority = (s?.priorities ?? DEFAULT_PRIORITIES)[d.kind] ?? "Medium";
+  const priority = ctx.priority ?? (s?.priorities ?? DEFAULT_PRIORITIES)[d.kind] ?? "Medium";
   const sum = issueSummary(d, r);
   const actual = r ? `${d.kind === "ui_error" ? `The page shows "${d.detail.slice(0, 200)}". ` : ""}${r.method} ${r.url} returned HTTP ${r.status || "no response"}${r.failure ? ` (${r.failure})` : ""} after ${secs(r.ms)}.` : d.detail.split("\n")[0].slice(0, 400);
   const appOrigin = (process.env.APP_ORIGIN ?? "").replace(/\/$/, "");
@@ -216,24 +218,26 @@ async function reportCtx(ws: string, sid: string) {
   const row = (await db().query("SELECT target_url, run FROM app_test_sessions WHERE id=$1 AND workspace_id=$2", [sid, ws])).rows[0];
   if (!row) throw err(404, "session not found");
   const dir = await ensureRunDir(sid), run = row.run ?? {};
-  const settings = await rawSettings(ws);
+  const settings = await rawSettings(ws), raw = readJson<Defect[]>(path.join(dir, "defects.json"), []), confirmed = await confirmedDefects(dir);
   return {
-    dir, settings, defects: readJson<Defect[]>(path.join(dir, "defects.json"), []),
+    // Tickets are for confirmed defects: the same ones every screen and report counts (all findings when the run has no registry).
+    dir, settings, confirmed, defects: confirmed?.map((x) => x.defect) ?? raw, all: [...raw, ...(confirmed ?? []).map((x) => x.defect)],
     base: { target: row.target_url, sessionId: sid, profile: run.profile ?? "desktop", browser: run.browser, appBuild: run.appBuild, startedAt: run.startedAt, trace: run.trace, traceNote: run.traceNote,
       steps: run.steps ?? [], net: readJson<NetEntry[]>(path.join(dir, "network.json"), []), console: readJson<ConsoleMsg[]>(path.join(dir, "console.json"), []),
       model: run.agent?.model, envName: settings?.environmentName ?? testEnvironment(row.target_url) },
   };
 }
 const issueIdOf = (no: number, at: string) => `QA-${(at || new Date().toISOString()).slice(0, 4)}-${String(no).padStart(4, "0")}`;
-/** Creates drafts for every defect of a finished run (idempotent: existing drafts are kept as edited). With ai=true the root cause comes from the model when it passes the guardrails. */
+const PRIORITY_OF: Record<string, string> = { CRITICAL: "Highest", HIGH: "High", MEDIUM: "Medium", LOW: "Low" };
+/** Creates drafts for every confirmed defect of a finished run (idempotent: existing drafts are kept as edited). With ai=true the root cause comes from the model when it passes the guardrails. */
 export async function createDrafts(ws: string, sid: string, o: { ai?: boolean } = {}) {
-  const { defects, base, settings } = await reportCtx(ws, sid);
+  const { defects, base, settings, confirmed } = await reportCtx(ws, sid);
   const have = new Set((await db().query("SELECT defect_id FROM app_drafts WHERE session_id=$1", [sid])).rows.map((r) => r.defect_id));
   for (const d of defects) {
     if (have.has(d.id)) continue;
     const no = Number((await db().query("SELECT COALESCE(MAX(issue_no),0)+1 AS n FROM app_drafts WHERE workspace_id=$1", [ws])).rows[0].n);
-    const rca = o.ai ? await aiRca(d, base) : undefined;
-    const dr = buildDraft(d, { ...base, issueId: issueIdOf(no, d.at), rca }, settings);
+    const known = confirmed?.find((x) => x.defect.id === d.id), rca = o.ai && known?.here !== false ? await aiRca(d, base) : undefined;
+    const dr = buildDraft(d, { ...base, issueId: issueIdOf(no, d.at), rca, priority: known && PRIORITY_OF[known.row.severity] }, settings);
     await db().query(`INSERT INTO app_drafts(id, workspace_id, session_id, defect_id, summary, description, priority, labels, attach_png, issue_no, rca)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (session_id, defect_id) DO NOTHING`,
       [newId("dr"), ws, sid, d.id, dr.summary, dr.description, dr.priority, JSON.stringify(dr.labels), !!(d.screenshot || d.consoleShot || d.networkShot), no, JSON.stringify(dr.rca)]);
@@ -246,8 +250,8 @@ export async function aiAnalyseDraft(u: AuthUser, id: string) {
   if (!d) throw err(404, "draft not found");
   if (d.status === "exported") throw err(409, "already exported to Jira; edit it there");
   if (!agentModel()) throw err(409, "no AI model is configured (QA_LLM_BASE_URL / QA_LLM_MODEL)");
-  const { defects, base } = await reportCtx(u.workspaceId, d.session_id);
-  const defect = defects.find((x) => x.id === d.defect_id); if (!defect) throw err(404, "defect data not found");
+  const { all, base } = await reportCtx(u.workspaceId, d.session_id);
+  const defect = all.find((x) => x.id === d.defect_id); if (!defect) throw err(404, "defect data not found");
   const rca = await aiRca(defect, base);
   if (!rca) throw err(502, "the model's answer was unusable or failed the guardrails; the rules-based analysis is kept");
   const cut = d.description.indexOf("## 7. Root Cause Analysis");
@@ -262,7 +266,10 @@ export async function getDraft(ws: string, id: string) {
   return d;
 }
 export async function listDrafts(ws: string, sid: string) {
-  return (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY created_at, defect_id", [ws, sid])).rows;
+  const rows = (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY created_at, defect_id", [ws, sid])).rows;
+  // One per confirmed defect, worst first, under its BUG number. A finding that is not (or no longer) one has no ticket here.
+  const confirmed = await confirmedDefects(await ensureRunDir(sid));
+  return confirmed ? confirmed.flatMap((x) => { const d = rows.find((r) => r.defect_id === x.defect.id); return d ? [{ ...d, bug: x.row.bug, severity: x.row.severity, earlier: !x.here, toCheck: !!x.toCheck }] : []; }) : rows;
 }
 export async function updateDraft(u: AuthUser, id: string, b: Record<string, unknown>) {
   const d = (await db().query("SELECT status FROM app_drafts WHERE id=$1 AND workspace_id=$2", [id, u.workspaceId])).rows[0];

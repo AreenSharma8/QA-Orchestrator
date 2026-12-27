@@ -1,3 +1,4 @@
+import { isCounted } from "@qa/core/triage.ts";
 import fs from "node:fs";
 import { ensureRunDir } from "@qa/data/evidence.ts";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { db, audit } from "@qa/data/db.ts";
 import type { AuthUser } from "@qa/core/roles.ts";
 import type { Defect } from "@qa/data/bus.ts";
 import { consoleAround, type ConsoleMsg } from "@qa/core/evidence.ts";
+import { confirmedDefects } from "./confirmed.ts";
 import { createDrafts, harAround, toAdf } from "./jira.ts";
 import { runsDir } from "@qa/data/runs.ts";
 import { reportPdfHtml, type PdfSecurity, type PdfUiPage, type ReportAttachment, type ReportIssue } from "./report-html.ts";
@@ -14,7 +16,7 @@ import type { UiPage } from "@qa/runner/uireview.ts";
 import type { SecResult } from "@qa/runner/websec.ts";
 import { customerReportHtml } from "./customer-report.ts";
 import { customerReportData } from "./customer-data.ts";
-import { BUG_DOC_CSS, bugDocsHtml, bugRows, buildBugDocs, imageFrom, dismissedHtml, isDismissed, sortBugDocs, suggestionsHtml, type RegistryDefectSnap } from "./bug-doc.ts";
+import { BUG_DOC_CSS, bugDocsHtml, bugRows, buildBugDocs, imageFrom, dismissedHtml, isDismissed, optionalHtml, placeOf, toCheckHtml, sortBugDocs, suggestionsHtml, type RegistryDefectSnap } from "./bug-doc.ts";
 import { COVERAGE_CSS, coverageRows, coverageTableHtml } from "./coverage-table.ts";
 import { moduleChaptersHtml, MODULE_CHAPTER_CSS } from "./module-chapters.ts";
 import type { ModuleResult } from "@qa/data/registry.ts";
@@ -61,6 +63,7 @@ async function printPdf(html: string, file: string, footerLabel: string) {
 /** The report templates: a saved PDF older than any of them was made by older code and is rebuilt. */
 const TEMPLATE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const newestFile = (files: string[]) => Math.max(0, ...files.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }));
+const STARTED = Date.now() - process.uptime() * 1000;
 /**
  * A PDF already saved for this run is sent as it is when nothing it is made from changed since: the run's data files,
  * its drafts, the workspace's defect registry and the report templates. Rendering a large run takes a
@@ -68,6 +71,7 @@ const newestFile = (files: string[]) => Math.max(0, ...files.map((f) => { try { 
  */
 export async function savedPdfIsFresh(file: string, dir: string, ws: string, sid: string): Promise<boolean> {
   let at: number; try { at = fs.statSync(file).mtimeMs; } catch { return false; }
+  if (at < STARTED) return false; // made by an earlier start of the app, perhaps by an older version
   const data = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => path.join(dir, f));
   const code = fs.existsSync(TEMPLATE_DIR) ? fs.readdirSync(TEMPLATE_DIR).filter((f) => f.endsWith(".ts")).map((f) => path.join(TEMPLATE_DIR, f)) : [];
   if (!code.length || newestFile([...data, ...code]) >= at) return false;
@@ -126,13 +130,16 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const load = async () => (await db().query("SELECT * FROM app_drafts WHERE workspace_id=$1 AND session_id=$2 ORDER BY issue_no NULLS LAST, defect_id", [u.workspaceId, sid])).rows as DraftRow[];
   let drafts = await load();
   // The run writes its drafts in the background (with the AI, slow on a small model): any still missing are made now, without it.
-  if (drafts.length < defects.length) { await createDrafts(u.workspaceId, sid); drafts = await load(); }
+  if (!fs.existsSync(path.join(dir, "registry.json")) && drafts.length < defects.length) { await createDrafts(u.workspaceId, sid); drafts = await load(); }
   const sec = readJson<SecResult | null>(path.join(dir, "security.json"), null), ui = readJson<UiPage[]>(path.join(dir, "ui.json"), []);
   const envName = (await db().query("SELECT value->>'environmentName' AS e FROM app_settings WHERE workspace_id=$1 AND key='jira'", [u.workspaceId])).rows[0]?.e ?? undefined;
   // The bugs of this run, each as a JIRA-style bug document, numbered as in the defect registry (registry.json).
   const reg = readJson<{ project: string; defects: RegistryDefectSnap[]; modules?: ModuleResult[] } | null>(path.join(dir, "registry.json"), null);
-  const inRun = (reg?.defects ?? []).filter((x) => x.seenThisRun), seen = inRun.filter((x) => !isDismissed(x)), leftOut = dismissedHtml(inRun.filter(isDismissed));
-  const docs = reg ? sortBugDocs(buildBugDocs({ dir, project: reg.project, defects: seen, summary: readJson(path.join(dir, "summary.json"), {}), environmentName: envName, consoleMsgs, image: imageFrom(dir) })) : [];
+  // This run's findings, and the confirmed defects of earlier runs that are still open: the same rows the screens count.
+  const inRun = (reg?.defects ?? []).filter((x) => (x.seenThisRun || isCounted(x)) && placeOf(x) !== "hidden"), earlier = new Map(((await confirmedDefects(dir)) ?? []).filter((x) => !x.here).map((x) => [x.row.bug, x.defect])),
+    seen = inRun.filter((x) => !isDismissed(x)).map((x) => (earlier.has(x.bug) ? { ...x, defectIds: [x.bug] } : x)), leftOut = dismissedHtml(inRun.filter(isDismissed));
+  const docs = reg ? sortBugDocs(buildBugDocs({ dir, project: reg.project, defects: seen, extra: [...earlier.values()], summary: readJson(path.join(dir, "summary.json"), {}), environmentName: envName, consoleMsgs, image: imageFrom(dir) })) : [];
+  const bugs = docs.filter((d) => d.counted), optional = toCheckHtml(docs.filter((d) => d.toCheck)) + optionalHtml(docs.filter((d) => !d.counted && !d.toCheck));
   if (!reg && !drafts.length && defects.length) throw err(409, "drafts are not created yet; open the run in the workspace first");
   if (!docs.length && !drafts.length && !sec && !ui.length) throw err(409, "this run has nothing to report yet");
   const dataUrl = (rel?: string) => (rel && fs.existsSync(path.join(dir, rel)) ? `data:image/png;base64,${fs.readFileSync(path.join(dir, rel)).toString("base64")}` : undefined);
@@ -143,12 +150,12 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const isOther = (x?: Defect) => !!x?.verification && x.verification !== "confirmed";
   const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
   const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "", image: dataUrl(x.screenshot) }));
-  const run = s.run ?? {}, withLeftOut = <T extends { html: string }>(b: T): T => ({ ...b, html: b.html + leftOut });
+  const run = s.run ?? {}, withLeftOut = <T extends { html: string }>(b: T) => ({ ...b, html: b.html + optional + leftOut, high: (reg?.defects ?? []).filter((x) => isCounted(x) && /^(CRITICAL|HIGH)$/.test(x.severity)).length });
   const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
     environment: envName }, reg?.modules?.length
     // the module chapters carry Security and the UI review in their own chapters
-    ? { others, bugs: withLeftOut(bugsPart(docs, reg.modules, { dir, security, ui: uiPages })) }
-    : { security, ui: uiPages, others, bugs: reg ? withLeftOut(bugsPart(docs, reg.modules)) : undefined });
+    ? { others, bugs: withLeftOut(bugsPart(bugs, reg.modules, { dir, security, ui: uiPages })) }
+    : { security, ui: uiPages, others, bugs: reg ? withLeftOut(bugsPart(bugs, reg.modules)) : undefined });
   fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
   const name = `QA-report-${safeName(new URL(s.target_url).hostname)}-${sid}.pdf`, file = path.join(dir, "reports", name);
   await printPdf(html, file, `QA Test Report · ${new URL(s.target_url).hostname} · ${sid}`);
