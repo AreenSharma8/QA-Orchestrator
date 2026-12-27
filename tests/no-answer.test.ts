@@ -24,6 +24,14 @@ test("a header defect is closed only when the site answered the header check", (
   assert.equal(covered({ "security.json": { findings: [], headersChecked: true, plainHttpChecked: false } }, http), false);
 });
 
+test("a language or back/forward finding is closed only when that pass opened its page (a Quick scan leaves it out)", () => {
+  const back = ref("functional", "environment/back_forward", ["/docs"]);
+  assert.equal(covered({ "environments.json": { ran: false, pages: [] } }, back), false);
+  assert.equal(covered({}, back), false);
+  assert.equal(covered({ "environments.json": { ran: true, pages: ["/"] } }, back), false, "another page was looked at");
+  assert.equal(covered({ "environments.json": { ran: true, pages: ["/", "/docs"] } }, back), true);
+});
+
 test("a vulnerable dependency is closed only when the code was read", () => {
   const dep = ref("security", "zap:vulnerable_dependency_undici"), sec = { findings: [], zap: { ran: true } };
   assert.equal(covered({ "security.json": sec }, dep), false, "the ZAP scan ran, but it does not look at dependencies");

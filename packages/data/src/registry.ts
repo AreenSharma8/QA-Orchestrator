@@ -96,6 +96,8 @@ export function coverageOf(outDir: string): RunCoverage {
   }
   c.code = !!readJson<{ ran?: boolean } | null>(path.join(outDir, "repo.json"), null)?.ran;
   const seo = readJson<{ checks?: string[]; pages?: { path: string; error?: string }[] } | null>(path.join(outDir, "seo.json"), null);
+  const envs = readJson<{ ran?: boolean; pages?: string[] } | null>(path.join(outDir, "environments.json"), null);
+  if (envs?.ran) c.environments = new Set((envs.pages ?? []).map(routeTemplate));
   if (seo) { c.seo = new Set(seo.checks ?? []); c.seoPages = new Set((seo.pages ?? []).filter((p) => !p.error).map((p) => routeTemplate(p.path))); }
   // Pages every browser of the grid finished (older runs kept only the list of pages that were planned).
   const grid = readJson<{ pages?: string[]; pagesChecked?: string[]; cells?: { status: string }[] } | null>(path.join(outDir, "grid.json"), null);
