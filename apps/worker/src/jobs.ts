@@ -304,7 +304,6 @@ async function execute(run: RunRow, row: { id: string; workspace_id: string; tar
     : summary.outcome === "cancelled" ? "Run cancelled." : `Run failed: ${summary.error ?? "unknown error"}. Press “Retry run” to run it again.`, { run: true });
   if (summary.unfollowed?.length) await db().query("INSERT INTO app_messages(session_id, role, body) VALUES ($1,'ai',$2)", [sid, JSON.stringify({ text: `${summary.unfollowed.length} of your message${summary.unfollowed.length === 1 ? "" : "s"} came in when the AI could no longer act, so ${summary.unfollowed.length === 1 ? "it was" : "they were"} not carried out. Type “rerun” to start a new run with the same plan that does ${summary.unfollowed.length === 1 ? "it" : "them"}.` })]);
   await audit(row.workspace_id, null, "session.run", { sid, outcome: summary.outcome, defects: summary.defects });
-  if (summary.defects || summary.registry?.active) await (await import("@qa/reports/jira.ts")).createDrafts(row.workspace_id, sid, { ai: true }).catch((e) => console.error("[drafts]", sid, e)); // Jira drafts for review
   // Evidence to object storage (when configured): text files redacted, size limits, retention.
   await uploadRunEvidence({ ...run, workspace_id: row.workspace_id }, outDir).catch((e) => console.error("[evidence]", sid, (e as Error).message));
   forgetSecrets(run.id);

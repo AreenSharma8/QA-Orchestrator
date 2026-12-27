@@ -75,7 +75,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
       ) : !done ? (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
           <ModuleProgress session={session} live={live} compact />
-          <p className="text-xs text-subtle">Drafts are written when the run finishes.</p>
+          <p className="text-xs text-subtle">Drafts are written when you open this tab after the run finishes.</p>
           {live.defects.map((d) => <div key={d.id} className="rounded-sm border border-line bg-sunken p-2"><span className="badge mr-2 bg-crimson/80 text-white">{d.kind.replace("_", " ")}</span>{d.title}</div>)}
         </div>
       ) : !drafts.length ? (
