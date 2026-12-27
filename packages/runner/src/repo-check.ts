@@ -13,7 +13,8 @@ import path from "node:path";
  * Private repositories need a GitHub token (QA_GITHUB_TOKEN).
  */
 export interface RepoRef { owner: string; repo: string; branch?: string }
-export interface RepoVuln { pkg: string; version: string; ecosystem: string; id: string; summary: string; severity: "High" | "Medium" | "Low"; fixed?: string; file: string }
+export interface RepoVuln { pkg: string; version: string; ecosystem: string; id: string; summary: string; severity: "High" | "Medium" | "Low"; /** The advisory says critical. */ critical?: boolean; fixed?: string; file: string;
+  /** Only for development (a dev dependency, or an example, benchmark or test project): not part of what runs for visitors. */ dev?: boolean; /** Listed in that project's own package.json. */ direct?: boolean }
 export interface RepoSecret { kind: string; file: string; line: number; masked: string }
 export interface RepoRoute { method: string; path: string; file: string; params: boolean }
 export interface RepoResult {
@@ -75,14 +76,19 @@ export function codeRoutes(file: string, text: string): RepoRoute[] {
 }
 
 // ---------- dependencies ----------
-/** package-lock.json (v1, v2, v3): name → exact version of every installed package. */
-export function lockPackages(text: string): { name: string; version: string }[] {
-  let j: { packages?: Record<string, { version?: string; name?: string }>; dependencies?: Record<string, { version?: string }> };
+/** Projects in a repository that never run for visitors. */
+const SIDE_PROJECT = /(^|\/)(examples?|samples?|demos?|benchmarks?|fixtures?|tests?|__tests__|e2e|playgrounds?)\//i;
+/** package-lock.json (v1, v2, v3): every installed package with its exact version, and whether only development uses it. */
+export function lockPackages(text: string): { name: string; version: string; dev: boolean; direct?: boolean }[] {
+  type P = { version?: string; name?: string; dev?: boolean; devOptional?: boolean; link?: boolean; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
+  let j: { packages?: Record<string, P>; dependencies?: Record<string, P> };
   try { j = JSON.parse(text); } catch { return []; }
-  const out = new Map<string, string>();
-  for (const [k, v] of Object.entries(j.packages ?? {})) { const name = v.name ?? k.replace(/^.*node_modules\//, ""); if (k && name && v.version) out.set(`${name}@${v.version}`, name); }
-  for (const [name, v] of Object.entries(j.dependencies ?? {})) if (v.version) out.set(`${name}@${v.version}`, name);
-  return [...out.keys()].map((k) => ({ name: out.get(k)!, version: k.slice(out.get(k)!.length + 1) }));
+  const out = new Map<string, { name: string; version: string; dev: boolean; direct?: boolean }>(), root = j.packages?.[""], lists = !!(root?.dependencies || root?.devDependencies);
+  const add = (name: string, v: P) => { const k = `${name}@${v.version}`, was = out.get(k), dev = !!(v.dev || v.devOptional);
+    out.set(k, { name, version: v.version!, dev: was ? was.dev && dev : dev, ...(lists ? { direct: !!root!.dependencies?.[name] } : {}) }); };
+  for (const [k, v] of Object.entries(j.packages ?? {})) { const name = v.name ?? k.replace(/^.*node_modules\//, ""); if (k && name && v.version && !v.link) add(name, v); }
+  if (!j.packages) for (const [name, v] of Object.entries(j.dependencies ?? {})) if (v.version) add(name, v);
+  return [...out.values()];
 }
 /** requirements.txt: only pinned versions (name==1.2.3) can be looked up exactly. */
 export function pinnedPython(text: string): { name: string; version: string }[] {
@@ -113,12 +119,12 @@ export async function checkRepo(url: string, o: { outDir: string; token?: string
       if (tree.status !== 200) return save({ url, ran: false, note: `could not list the files of ${branch} (GitHub answered ${tree.status})` });
       const t = (await tree.json()) as { tree: { path: string; type: string; size?: number }[]; truncated?: boolean };
       truncated = !!t.truncated;
-      list = t.tree.filter((x) => x.type === "blob" && (x.size ?? 0) < 400_000).map((x) => x.path);
+      list = t.tree.filter((x) => x.type === "blob" && (x.size ?? 0) < (/(^|\/)package-lock\.json$/.test(x.path) ? 8_000_000 : 400_000)).map((x) => x.path);
       read = async (p) => { const r = await gh(`https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${encodeURIComponent(branch!)}/${p.split("/").map(encodeURIComponent).join("/")}`, o.token, true).catch(() => undefined); return r?.ok ? r.text() : undefined; };
     } catch (e) { return save({ url, ran: false, note: `GitHub could not be reached (${(e as Error).message.slice(0, 100)})` }); }
   }
   const skip = /(^|\/)(node_modules|dist|build|\.next|out|coverage|vendor|\.git)\//;
-  const code = list.filter((p) => !skip.test(p) && /\.(m?[jt]sx?|cjs|py|rb|go|php|java|kt|cs|json|ya?ml|env|toml|ini|cfg|conf|properties|sh)$|(^|\/)\.env[^/]*$/i.test(p));
+  const code = list.filter((p) => !skip.test(p) && !/(^|\/)package-lock\.json$/.test(p) && /\.(m?[jt]sx?|cjs|py|rb|go|php|java|kt|cs|json|ya?ml|env|toml|ini|cfg|conf|properties|sh)$|(^|\/)\.env[^/]*$/i.test(p));
   const routeFiles = code.filter((p) => /\.(m?[jt]sx?|cjs)$/i.test(p) && (nextRouteOf(p) || /(server|app|index|main|routes?|router|api)[^/]*\.(m?[jt]s|cjs)$|\/(routes?|api|controllers?)\//i.test(p)));
   const max = o.maxFiles ?? 400, scan = [...new Set([...routeFiles, ...code])].slice(0, max);
   const secrets: RepoSecret[] = [], routes: RepoRoute[] = [];
@@ -131,21 +137,28 @@ export async function checkRepo(url: string, o: { outDir: string; token?: string
   }
   // dependencies (lockfiles outside node_modules)
   const manifests = list.filter((p) => !skip.test(p) && /(^|\/)(package-lock\.json|requirements\.txt)$/.test(p)).slice(0, 10);
-  const pkgs: { name: string; version: string; ecosystem: string; file: string }[] = [];
-  for (const m of manifests) { const t = await read(m); if (!t) continue; for (const x of m.endsWith(".json") ? lockPackages(t) : pinnedPython(t)) pkgs.push({ ...x, ecosystem: m.endsWith(".json") ? "npm" : "PyPI", file: m }); }
-  const uniq = [...new Map(pkgs.map((x) => [`${x.ecosystem}:${x.name}@${x.version}`, x])).values()];
+  const pkgs: { name: string; version: string; ecosystem: string; file: string; dev?: boolean; direct?: boolean }[] = [], unread: string[] = [];
+  for (const m of manifests) { const t = await read(m); if (!t) { unread.push(m); continue; } for (const x of m.endsWith(".json") ? lockPackages(t) : pinnedPython(t)) pkgs.push({ ...x, ecosystem: m.endsWith(".json") ? "npm" : "PyPI", file: m, ...(SIDE_PROJECT.test(m) ? { dev: true } : {}) }); }
+  // The same package in several projects counts where it runs for visitors; those are looked up first.
+  const uniq = [...new Map([...pkgs].sort((x, y) => Number(!!y.dev) - Number(!!x.dev) || Number(!!x.direct) - Number(!!y.direct)).map((x) => [`${x.ecosystem}:${x.name}@${x.version}`, x])).values()].sort((x, y) => Number(!!x.dev) - Number(!!y.dev));
   const vulns: RepoVuln[] = [];
   try {
     const answers = o.osv ? await o.osv(uniq) : await osvLookup(uniq);
-    answers.forEach((list, i) => { for (const v of list) vulns.push({ ...v, pkg: uniq[i].name, version: uniq[i].version, ecosystem: uniq[i].ecosystem, file: uniq[i].file }); });
+    answers.forEach((list, i) => { for (const v of list) vulns.push({ ...v, pkg: uniq[i].name, version: uniq[i].version, ecosystem: uniq[i].ecosystem, file: uniq[i].file, ...(uniq[i].dev ? { dev: true } : {}), ...(uniq[i].direct !== undefined ? { direct: uniq[i].direct } : {}) }); });
   } catch (e) { o.say?.(`Code · the OSV vulnerability database could not be reached: ${(e as Error).message.slice(0, 100)}`); }
   const dedupRoutes = [...new Map(routes.map((r) => [`${r.method} ${r.path}`, r])).values()];
   const openapi = list.filter((p) => !skip.test(p) && /(^|\/)(openapi|swagger)[^/]*\.(json|ya?ml)$/i.test(p)).map((p) => o.files ? p : `https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${branch}/${p}`);
   return save({ url, ran: true, branch, files: list.length, scanned: scan.length, truncated,
-    note: `${list.length} file(s) on ${branch}, ${scan.length} scanned${truncated ? " (GitHub listed only part of a very large repository)" : ""}: ${uniq.length} exact dependency version(s) checked, ${vulns.length} known vulnerabilit${vulns.length === 1 ? "y" : "ies"}; ${secrets.length} possible secret(s); ${dedupRoutes.length} API route(s) found in the code${openapi.length ? `; ${openapi.length} OpenAPI file(s)` : ""}`,
+    note: `${list.length} file(s) on ${branch}, ${scan.length} scanned${truncated ? " (GitHub listed only part of a very large repository)" : ""}: ${uniq.length} exact dependency version(s) checked${unread.length ? ` (could not read ${unread.join(", ")})` : ""}, ${vulns.length} known vulnerabilit${vulns.length === 1 ? "y" : "ies"}; ${secrets.length} possible secret(s); ${dedupRoutes.length} API route(s) found in the code${openapi.length ? `; ${openapi.length} OpenAPI file(s)` : ""}`,
     dependencies: { manifests, packages: uniq.length, vulns }, secrets, routes: dedupRoutes, openapi });
 }
 
+/** Is version a later than b? Numbers part by part (10 is later than 9). An advisory lists one fixed version per release line: only later ones help. */
+export function laterThan(a: string, b: string): boolean {
+  const n = (v: string) => v.replace(/^v/, "").split(/[-+]/)[0].split(".").map((x) => parseInt(x, 10) || 0), x = n(a), y = n(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
 /** OSV batch lookup, then each vulnerability's summary, severity and fixed version (at most 60 detail calls). */
 async function osvLookup(q: { name: string; version: string; ecosystem: string }[]): Promise<Omit<RepoVuln, "pkg" | "version" | "ecosystem" | "file">[][]> {
   const out: Omit<RepoVuln, "pkg" | "version" | "ecosystem" | "file">[][] = q.map(() => []);
@@ -160,26 +173,34 @@ async function osvLookup(q: { name: string; version: string; ecosystem: string }
   for (const { i, id } of ids.slice(0, 60)) {
     const r = await fetch(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
     const v = r?.ok ? (await r.json()) as { summary?: string; details?: string; database_specific?: { severity?: string }; affected?: { package?: { name?: string }; ranges?: { events?: { fixed?: string }[] }[] }[] } : undefined;
-    const fixed = v?.affected?.filter((a) => a.package?.name === q[i].name).flatMap((a) => a.ranges ?? []).flatMap((rg) => rg.events ?? []).map((e) => e.fixed).filter(Boolean)[0];
-    out[i].push({ id, summary: (v?.summary ?? v?.details ?? "").slice(0, 200) || id, severity: v ? sevOf(v) : "Medium", fixed });
+    const fixed = v?.affected?.filter((a) => a.package?.name === q[i].name).flatMap((a) => a.ranges ?? []).flatMap((rg) => rg.events ?? []).map((e) => e.fixed).filter((x): x is string => !!x && laterThan(x, q[i].version)).sort((a, b) => (laterThan(a, b) ? 1 : -1))[0];
+    out[i].push({ id, summary: (v?.summary ?? v?.details ?? "").slice(0, 200) || id, severity: v ? sevOf(v) : "Medium", ...(/^critical$/i.test(v?.database_specific?.severity ?? "") ? { critical: true } : {}), fixed });
   }
   for (const { i, id } of ids.slice(60)) out[i].push({ id, summary: id, severity: "Medium" });
   return out;
 }
 
 /** The security findings the code checks add to the Security module (security.json), each with its fix. */
-export function repoSecurityFindings(r: RepoResult): { risk: "High" | "Medium" | "Low"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }[] {
+export function repoSecurityFindings(r: RepoResult): { risk: "High" | "Medium" | "Low" | "Info"; title: string; where: string[]; description: string; solution: string; source: string; cwe?: string }[] {
   if (!r.ran) return [];
-  const byPkg = new Map<string, RepoVuln[]>();
-  for (const v of r.dependencies?.vulns ?? []) { const k = `${v.pkg}@${v.version}`; (byPkg.get(k) ?? byPkg.set(k, []).get(k)!).push(v); }
-  const deps = [...byPkg.entries()].map(([k, vs]) => {
+  const all = r.dependencies?.vulns ?? [], byPkg = new Map<string, RepoVuln[]>();
+  for (const v of all.filter((x) => !x.dev)) { const k = `${v.pkg}@${v.version}`; (byPkg.get(k) ?? byPkg.set(k, []).get(k)!).push(v); }
+  const deps: ReturnType<typeof repoSecurityFindings> = [...byPkg.entries()].map(([k, vs]) => {
     const worst = vs.some((v) => v.severity === "High") ? "High" : vs.some((v) => v.severity === "Medium") ? "Medium" : "Low";
-    const fixed = vs.map((v) => v.fixed).filter(Boolean).sort().at(-1);
-    return { risk: worst as "High" | "Medium" | "Low", title: `Vulnerable dependency: ${k}`, where: [vs[0].file],
-      description: `${vs.length} known vulnerabilit${vs.length === 1 ? "y" : "ies"} (OSV): ${vs.slice(0, 4).map((v) => `${v.id} ${v.summary}`).join("; ")}`,
+    // An advisory rates the package, not this site, and whether the site is reachable through it was not checked. So only a
+    // critical one in a package the site itself uses can hold up a launch; one pulled in by another package is a step lower.
+    const inner = vs[0].direct === false, risk = inner ? (worst === "High" ? "Medium" : "Low") : vs[0].direct && worst === "High" && !vs.some((v) => v.critical) ? "Medium" : worst;
+    const fixed = vs.map((v) => v.fixed).filter((x): x is string => !!x && laterThan(x, vs[0].version)).sort((a, b) => (laterThan(a, b) ? 1 : -1)).at(-1);
+    return { risk, title: `Vulnerable dependency: ${k}`, where: [vs[0].file],
+      description: `Part of what runs for visitors${inner ? " (pulled in by another package)" : ""}. ${vs.length} known vulnerabilit${vs.length === 1 ? "y" : "ies"} (OSV): ${vs.slice(0, 4).map((v) => `${v.id} ${v.summary}`).join("; ")}. Whether the site uses the affected function was not checked.`,
       solution: fixed ? `Upgrade ${vs[0].pkg} to ${fixed} or later (the first version with the fix), then update the lockfile.` : `No fixed version is published yet: see ${vs.map((v) => `https://osv.dev/vulnerability/${v.id}`).slice(0, 2).join(", ")} for workarounds.`,
       source: "Dependency check (OSV)", cwe: "1395" };
   });
+  // Build tools, tests and example projects: one note, never a defect of the site.
+  const dev = [...new Set(all.filter((x) => x.dev).map((v) => `${v.pkg}@${v.version}`))];
+  if (dev.length) deps.push({ risk: "Info", title: "Development packages with known vulnerabilities", where: [...new Set(all.filter((x) => x.dev).map((v) => v.file))].slice(0, 6),
+    description: `${dev.length} package(s) used only by developers, tests or example projects: ${dev.slice(0, 15).join(", ")}${dev.length > 15 ? ", …" : ""}. They are not part of what visitors get.`,
+    solution: "Update them with the next maintenance round (npm audit fix); nothing on the site is at risk.", source: "Dependency check (OSV)", cwe: "1395" });
   const secrets = (r.secrets ?? []).map((s) => ({ risk: "High" as const, title: `Secret in the code: ${s.kind}`, where: [`${s.file}:${s.line}`],
     description: `A value in the format of a ${s.kind} (${s.masked}) is committed to the repository; anyone who can read the code can use it.`,
     solution: "Revoke and rotate the key now (it is already exposed), remove it from the code and its history, and load it from a secret store or environment variable.", source: "Secret scan", cwe: "798" }));

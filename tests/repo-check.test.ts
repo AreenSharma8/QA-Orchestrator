@@ -38,3 +38,8 @@ test("repo checks: vulnerable dependency with its fix, masked secret, routes fro
     assert.ok(fs.existsSync(path.join(out, "repo.json")));
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 });
+
+test("upgrade advice: only versions later than the one in use, compared by number", async () => {
+  const { laterThan } = await import("@qa/runner/repo-check.ts");
+  assert.ok(laterThan("4.13.26", "4.13.9")); assert.ok(laterThan("8.21.1", "8.21.0")); assert.ok(!laterThan("5.2.8", "8.21.0"), "the fix of an older release line is no upgrade"); assert.ok(!laterThan("7.8.5", "7.8.5")); assert.ok(laterThan("10.0.0", "9.9.9"));
+});
