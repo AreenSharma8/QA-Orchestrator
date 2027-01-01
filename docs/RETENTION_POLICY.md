@@ -23,6 +23,6 @@
 | `QA_WEB_RUNS_DIR` | `runs-web` (outside OneDrive is better, e.g. `C:\QA-Data\runs-web`) | Run output outside OneDrive |
 | `QA_WEB_UPLOADS_DIR` | `uploads-web` | Chat uploads outside OneDrive |
 | `QA_RETAIN_TRACE_DAYS` | not set (off) | Age after which a superseded run's trace and HAR are removed |
-| `QA_TRACE` (not built) | `on-failure` | Record a full trace only when a run has confirmed defects (today: every run) |
+| `QA_TRACE` | `on-failure` | Keep the full trace only when a run failed or found a confirmed defect; `always` keeps every one, `off` records none |
 
 The worker checks every `QA_JANITOR_MIN` minutes and logs every file it removes.

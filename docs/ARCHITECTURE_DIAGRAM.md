@@ -102,6 +102,7 @@ flowchart TB
   verify --> regress
   live --> gridrun
   gridrun --> sandbox
+  live -- "opens its browser in" --> sandbox
   cli --> pipeline
 
   engine -.-> site
@@ -129,9 +130,9 @@ flowchart TB
 
 1. The tester starts a run in the web app (or the command line). The API checks the site is on the allow-list, stores any test account in the vault, and queues the run in Redis.
 2. The worker takes the run and starts the live run. It keeps 5 minutes (`QA_GRID_RESERVE_S`) for the cross-browser grid at the end.
-3. The live run drives the AI agent (planned checks), the UI review and security checks, and the explore engine.
+3. The live run opens its browser in a sandbox of its own (`QA_RUN_SANDBOX`), then drives the AI agent (planned checks), the UI review and security checks, and the explore engine.
 4. The explore engine signs in, then the walk-through maps the site and tests it in parallel lanes; pages unchanged since the last run are reused. Open-ended plan items go to the Browser Use lane.
-5. Every finding is tried again in a fresh browser. Only confirmed findings are bugs, and each gets a Playwright regression test.
+5. Every finding is tried again in a fresh browser; when the two results disagree, a third try decides (2 of 3). Only confirmed findings are bugs, and each gets a Playwright regression test.
 6. Everything streams live to the web app; at the end the reports, PDF and evidence are saved, and what was learned goes to Postgres for the next run.
 7. The grid opens the visited pages in each browser and screen size, each in its own sandbox.
 

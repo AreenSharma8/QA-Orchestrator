@@ -34,7 +34,7 @@ An AI-assisted QA tool that tests a website the way a careful manual tester woul
    - Check the orders page, Track order and Need help, every footer link, the profile menu, then log out.
 7. **Exploring the rest.** On any site (with or without a profile) it can act on every link, button, tab, menu and form once, including hidden ones (hover menus, three-dot menus, shadow DOM, iframes). Each control is labeled with what it does (login, add to cart, filter, logout…) by rules first, the model only when needed, and lessons from earlier runs.
 8. **Checks after every action.** HTTP errors, console errors, error messages on screen, pages that do not open, and site-specific rules (playbooks for sign-up, login and shops).
-9. **Verification.** Every finding is tried again in a fresh browser before it is reported. **Confirmed** means it happened again and the check is objective (an HTTP status, a lost value, an axe rule); **suspected** means the check is a judgement (layout, the model, Browser Use); **not reproduced** means it did not happen again (flaky); **unverified** means it could not be re-run or time ran out. Only confirmed bugs are listed as bugs; the rest are in their own section of the report and PDF.
+9. **Verification.** Every finding that can be re-run safely is tried again in a fresh browser before it is reported; when that try works, a third one decides (2 of 3 is a bug). **Confirmed** means it happened again and the check is objective (an HTTP status, a lost value, an axe rule); **suspected** means the check is a judgement (layout, the model, Browser Use); **not reproduced** means it did not happen again (flaky); **unverified** means it could not be re-run or time ran out. Only confirmed bugs are listed as bugs; the rest are in their own section of the report and PDF.
    **Regression tests.** Each confirmed bug gets a Playwright test (`explore/regression/bug-*.spec.ts`), kept only if it fails on the site for that bug's reason, so it passes once the bug is fixed.
 10. **Cross-browser grid.** The pages the run visited are opened in Chromium, Firefox and WebKit at several screen sizes at the same time, each in its own sandbox.
 11. **Results.** Defects, reports and the state graph are saved, and what the run learned about the site is stored for the next run.
@@ -149,6 +149,8 @@ uv pip install --python ai/.venv browser-use
 Without it, those items are reported as blocked. Its verdicts are never confirmed bugs on their own (they are suspected). `QA_BROWSER_USE=0` turns it off.
 
 ### 5. Build the sandbox image and check the code
+
+Build the image again after every update of the project: the runs' browsers open in it.
 
 ```powershell
 npm run build:runner
@@ -339,7 +341,7 @@ Limits of this setup: one server; the cross-browser grid and the Docker-based sc
 | `QA_TRUST_PROXY` | Whose `X-Forwarded-For` is believed (default: this machine; `uniquelocal` behind a proxy in Docker) |
 | `QA_DB_POOL`, `QA_DB_TIMEOUT_MS` | Database connections per process (8) and the time limit of one query (60000) |
 | `QA_WEB_RUN_LIMIT_S` | Time limit per web run (default 900; 1800 recommended for full journeys, 3600 for large sites) |
-| `QA_WEB_RUN_MAX_S` | Longest a run may last including time spent waiting for your answers, and when an abandoned run is too old to restart (default 2700; keep it above `QA_WEB_RUN_LIMIT_S`) |
+| `QA_WEB_RUN_MAX_S` | Longest a run may last including time spent waiting for your answers, and how long a stopped run may have been worked on to be started again; hours with the computer or Docker off do not count, up to a day (default 2700; keep it above `QA_WEB_RUN_LIMIT_S`) |
 | `QA_PRODUCTION_HOSTS` | Production sites every run refuses |
 | `QA_TEST_PHONE`, `QA_RAZORPAY_TEST_*` | Phone number for delivery forms and Razorpay; test card values |
 | `QA_SCAN_PROFILE` | Default scan profile: `quick`, `standard` (default) or `full` |
@@ -349,6 +351,8 @@ Limits of this setup: one server; the cross-browser grid and the Docker-based sc
 | `QA_SMTP_URL`, `QA_MAIL_FROM` | Mail server and sender for password reset links and alert e-mails (off when not set; `npm run reset:link -- <email>` prints a link instead) |
 | `QA_RETAIN_TRACE_DAYS` | Remove the trace and HAR of older runs after this many days (off when not set; docs/RETENTION_POLICY.md) |
 | `QA_SIGNUP=off` | Turn self-service sign-up off (invites only) |
+| `QA_RUN_SANDBOX` | Where a run's browser opens: `auto` (default: in its own locked-down container, or on this computer when that is not possible, and the run says so), `required` (no sandbox, no run; use this when other people use the app) or `off` |
+| `QA_TRACE` | Which runs keep their Playwright trace: `on-failure` (default: failed runs and runs with a confirmed defect), `always` or `off` |
 | `QA_GRID=0` | Turn the cross-browser grid off for every workspace |
 | `QA_GRID_RESERVE_S` | Run time kept for the cross-browser grid after the test (default 300 s, at most a quarter of the run); the test stops that much earlier |
 | `QA_SCHEDULER=0`, `QA_SCHEDULE_TICK_S` | Turn monitoring schedules off; how often due schedules are checked |

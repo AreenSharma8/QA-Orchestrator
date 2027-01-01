@@ -188,6 +188,7 @@ How it is kept safe and fast:
 - **Accounts**: scrypt password hashes with per-user salt, HttpOnly session cookies (Secure on HTTPS), CSRF protection (custom header + Origin check), login throttling, roles, audit log.
 - **AI**: model text shown to users passes output guardrails; actions are validated in code; page content is treated as untrusted data.
 - **Isolation** (`packages/runner/src/isolation`): pipeline steps run through a `Runner` (`start` → `exec` / `collectEvidence` → `stop`). Tiers: **local** (child process, not isolated, development/CI), **docker** (default for the run API) and **microvm** (Firecracker, stub until a Linux/KVM host). A Docker sandbox is a fresh internal network with no route out, an egress proxy container as the only exit, per-run volumes (no host mounts, no Docker socket; files move with `docker exec` / `docker cp`), and a job container that is non-root, read-only, capability-free, `no-new-privileges`, under Docker's default seccomp profile, with memory (no swap), CPU, process and open-file limits. `stop()` removes all of it; a janitor (worker start, then every 10 minutes) removes anything left by a crash, including ZAP containers.
+- **Live runs** (`isolation/run-browser.ts`, `browser-box.ts`): the run's browser, Lighthouse's, Browser Use's and the regression check's all open inside the sandbox; the worker drives them from outside through a tunnel (`docker exec` on one computer, an internal network in production). The AI keys, the database login and the app's code stay out of it. What the worker itself fetches (link checks, headers) is not sandboxed. `QA_RUN_SANDBOX` = `auto` (default: when the sandbox cannot be used, the browser runs on this computer and the run says why), `required` (such a run does not start) or `off`. The sandbox may reach any public address on web ports, since a site's own hosts are not known beforehand.
 - **Egress control**: the proxy allows only the run's scope hosts and ports, checks every resolved address again (a public name pointing at a private address is refused), never allows cloud metadata addresses (`169.254.169.254`, `metadata.google.internal` …), and logs every decision; blocked connections are listed in the run folder (`egress-blocked-<step>.jsonl`) and in the step's limitations.
 - **Orders and payments**: never paid; a Cash on Delivery test order only when the tester allows it.
 
@@ -212,7 +213,10 @@ How it is kept safe and fast:
 | `QA_LLM_BASE_URL`, `QA_LLM_MODEL`, `QA_LLM_API_KEY`, `QA_LLM_REASONING_EFFORT`, `QA_LLM_TIMEOUT_S` | AI model (the vision tier; `QA_LLM_VISION_*` overrides) |
 | `QA_LLM_FAST_MODEL`, `QA_LLM_FAST_BASE_URL`, `QA_LLM_FAST_API_KEY`, `QA_LLM_FAST_REASONING_EFFORT` | Fast text tier (off when `QA_LLM_FAST_MODEL` is unset) |
 | `QA_AI_CACHE`, `QA_AI_CACHE_DAYS`, `QA_AGENT_MAX_CALLS` | Decision cache on/off and lifetime (14 days); AI calls per run (150) |
-| `QA_WEB_WATCH` | Visible browser window |
+| `QA_WEB_WATCH` | Visible browser window (on this computer, not in a sandbox) |
+| `QA_RUN_SANDBOX`, `QA_SANDBOX_MEMORY_MB`, `QA_SANDBOX_CPUS` | Sandbox of a live run's browser: `auto`, `required`, `off`; its memory (2048) and CPUs (4) |
+| `QA_BROWSER_BOX_URL`, `QA_BROWSER_BOX_TOKEN` | Production: the container the runs' browsers open in, and its password |
+| `QA_TRACE` | Which runs keep their Playwright trace: `on-failure` (default), `always`, `off` |
 | `QA_AGENT_SCREENSHOT`, `QA_AGENT_BUDGET_S`, `QA_TESTER_BUDGET_S`, `QA_AGENT_HELP_WAIT_S`, `QA_INPUT_WAIT_S` | AI behaviour and time budgets |
 | `QA_WEB_RUN_LIMIT_S`, `QA_WEB_RUN_MAX_S` | Run time limit and cap |
 | `QA_ISOLATION_TIER`, `QA_RUNNER_IMAGE`, `QA_EGRESS_PROXY`, `QA_JANITOR`, `QA_JANITOR_MIN` | Force a runner tier; runner image; egress proxy for the local tier (`0` = off); janitor on/off and interval |

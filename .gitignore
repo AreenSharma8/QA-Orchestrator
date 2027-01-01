@@ -60,3 +60,6 @@ backups/
 
 # test setups of real sites, kept on this computer only
 targets-private/
+
+# Screenshots of test reports (they name the tested sites)
+report-screenshots/
