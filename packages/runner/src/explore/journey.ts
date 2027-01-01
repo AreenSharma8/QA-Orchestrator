@@ -9,6 +9,7 @@ import { observePage } from "./observe.ts";
 import { enumerate, scrollOnce } from "./enumerate.ts";
 import { kindOf, type TestData } from "./data.ts";
 import type { Finding } from "./graph.ts";
+import { isShareLink, refusesPrograms } from "./survey.ts";
 
 /**
  * Site profiles and the guided journey. A site profile (playbooks/sites/<host>.yaml) says what one particular site
@@ -715,13 +716,14 @@ export async function runJourney(profile: SiteProfile, x: JourneyContext): Promi
         const details: string[] = [];
         let bad = 0;
         for (const l of links) {
+          if (isShareLink(l.href)) { details.push(`${l.text || "share"}: a "share this page" button`); continue; }
           if (/^tel:/i.test(l.href)) { const ok = /^tel:\+?[\d\s-]{8,15}$/.test(decodeURIComponent(l.href)); details.push(`phone ${l.href.slice(4)}: ${ok ? "well formed" : "malformed"}`); if (!ok) bad++; continue; }
           if (/^mailto:/i.test(l.href)) { const ok = /^mailto:[^@\s]+@[^@\s]+\.[a-z]{2,}/i.test(l.href); details.push(`email ${l.href.slice(7).split("?")[0]}: ${ok ? "well formed; opening it hands over to the computer's mail app (Gmail, Outlook), which a browser test cannot open" : "malformed"}`); if (!ok) bad++; continue; }
           const u = new URL(l.href);
           if (u.origin !== origin) {
             const r = await fetch(l.href, { method: "GET", redirect: "follow" }).then((x2) => x2.status, () => 0);
             details.push(`${l.text || u.hostname} (${u.hostname}${u.pathname}): ${r ? `answers ${r}` : "could not be reached"}${u.pathname === "/" ? " — links to the site's home, not a profile" : ""}`);
-            if (!r || r >= 500 || u.pathname === "/") bad++;
+            if (!r || (r >= 500 && !refusesPrograms(r)) || u.pathname === "/") bad++;
             continue;
           }
           await open(l.href);
@@ -729,7 +731,7 @@ export async function runJourney(profile: SiteProfile, x: JourneyContext): Promi
           details.push(`${l.text || u.pathname} → ${new URL(page.url()).pathname}${h ? ` ("${h.slice(0, 40)}")` : ""}${lost ? " — NOT FOUND" : ""}`);
           if (lost) { bad++; await record("footer", `Footer link "${l.text}"`, "fail", [], { expected: `${u.pathname} opens a page`, actual: `"${h}"`, targets: [await page.$("h1, h2")] }); }
         }
-        await record("footer", "Footer links", bad ? "fail" : "pass", details, bad ? { expected: "every footer link works", actual: `${bad} problem(s): ${details.filter((d) => /malformed|NOT FOUND|could not|not a profile|answers 5/.test(d)).join("; ").slice(0, 200)}` } : undefined);
+        await record("footer", "Footer links", bad ? "fail" : "pass", details, bad ? { expected: "every footer link works", actual: `${bad} problem(s): ${details.filter((d) => /malformed|NOT FOUND|could not|not a profile|answers 5\d\d/.test(d)).join("; ").slice(0, 200)}` } : undefined);
       }
 
       // ---- profile menu: My Profile, My Orders ----

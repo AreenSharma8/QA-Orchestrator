@@ -5,7 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Defect } from "@qa/core/events.ts";
 import { nextStatus, triage, type HistoryEntry } from "@qa/core/triage.ts";
-import { dismissFalseAlarms, plainHttpCheck, zapFindings, type SecFinding } from "@qa/runner/websec.ts";
+import { trusted } from "@qa/runner/explore/classify.ts";
+import { dismissFalseAlarms, plainHttpCheck, trafficChecks, zapFindings, type SecFinding } from "@qa/runner/websec.ts";
 import { dismissedHtml, isDismissed } from "@qa/reports/bug-doc.ts";
 import { rawFindings } from "@qa/data/registry.ts";
 
@@ -83,4 +84,26 @@ test("plain http: a page served there is a finding; a redirect to https, a close
   assert.equal(await plainHttpCheck(T, web({}), 1), undefined, "no answer is not a pass");
   assert.deepEqual(await plainHttpCheck(T, (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as unknown as typeof fetch, 1), [], "http is closed: good");
   assert.deepEqual(await plainHttpCheck("https://a.example:8443/", web({})), []); assert.deepEqual(await plainHttpCheck("http://localhost:3000/", web({})), []);
+});
+
+test("Shopify's own sign-in step and cookies are left out with a reason; the shop's own secrets and cookies stay", () => {
+  const net = (...urls: string[]) => urls.map((url) => ({ method: "GET", url, status: 200, type: "document" }) as never);
+  const secrets = (...urls: string[]) => dismissFalseAlarms(trafficChecks("https://shop.example/", net(...urls), { tokenKeys: [] } as never));
+  const shop = "https://shop.example/services/login_with_shop/buyer/callback?token=x";
+  const only = secrets(shop);
+  assert.equal(only.findings.length, 0); assert.match(only.dismissed[0].falsePositive!, /Sign in with Shop/);
+  const both = secrets(shop, "https://shop.example/reset?token=y");
+  assert.deepEqual(both.findings.map((f) => f.where), [["GET /reset?token=y"]], "the real one stays, alone");
+  const cookie = (n: string) => ({ ...alert(`Cookie "${n}" without HttpOnly`, ["/"]), source: "Header check" });
+  const c = dismissFalseAlarms(["_shopify_cmp", "localization", "_shopify_essential", "session"].map(cookie));
+  assert.deepEqual(c.findings.map((f) => f.title), ['Cookie "_shopify_essential" without HttpOnly', 'Cookie "session" without HttpOnly']);
+  assert.equal(dismissFalseAlarms([cookie("localization")]).findings.length, 1, "no sign of Shopify: kept");
+});
+
+test("a business tool's \"+ Add Bill\" is not an add-to-cart button; a shop's button is", () => {
+  const l = (confidence: number, source: "model" | "human" | "verified" = "model") => ({ intent: "add_to_cart" as const, confidence, reason: "r", source });
+  for (const name of ["+ Add Bill", "+ Add Item", "Add item", "New order"]) assert.equal(trusted(l(0.9), name).intent, "other", name);
+  for (const name of ["Add", "ADD +", "Add Rice 1kg to cart", "Quick add", "Buy now"]) assert.equal(trusted(l(0.9), name).intent, "add_to_cart", name);
+  assert.equal(trusted(l(0.1), "Quick add").intent, "other", "the model itself is not sure");
+  assert.equal(trusted(l(0.9, "verified"), "+ Add Bill").intent, "other"); assert.equal(trusted(l(1, "human"), "+ Add Bill").intent, "add_to_cart", "a person's label wins");
 });

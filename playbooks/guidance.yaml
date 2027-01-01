@@ -1,6 +1,8 @@
 # Guidance and counselling services (career, education, wellbeing).
 name: guidance
 title: Guidance or counselling service
+# A blog, a contact link and a booking button are on many sites: only the people who advise make it this kind.
+identifiedBy: [advisors]
 capabilities:
   - id: book_session
     description: A way to book a session or appointment

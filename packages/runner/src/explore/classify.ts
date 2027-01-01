@@ -70,12 +70,26 @@ export function ruleLabel(e: Interactable, onSite?: (u: string) => boolean): Lab
   // Controls named exactly "log in" / "sign up" / "send reset link": a link goes to the page, a button submits the form.
   const isButton = !e.href && (e.role === "button" || e.tag === "button" || (e.tag === "input" && /^(submit|button|image)$/.test(e.type ?? "")));
   // A clickable that is neither a link nor a button (a <span> with a click handler) switches to that form: a "link" too.
+  // "Sign up instead", "Don't have an account? Sign up": it switches the form, even as a button. It never submits it.
+  if (/^(sign ?up|register|create (an |a new )?account) instead$|^(don.?t have|no|need) an account\b/.test(name)) return rule("signup_link", "switches to the sign-up form");
+  if (/^(log ?in|sign ?in) instead$|^already (have an account|registered|a member)\b/.test(name)) return rule("login_link", "switches to the sign-in form");
   if (/^(log ?in|sign ?in)( here| instead)?$/.test(name)) return e.href || (!isButton && !["textbox", "searchbox", "spinbutton", "combobox"].includes(e.role)) ? rule("login_link", "a link named log in / sign in") : rule("login_submit", "a button named log in / sign in");
   if (/^(sign ?up|register|create (an |new )?account)( here| now)?$/.test(name)) return e.href || (!isButton && !["textbox", "searchbox", "spinbutton", "combobox"].includes(e.role)) ? rule("signup_link", "a link named sign up / register") : rule("signup_submit", "a button named sign up / register");
   if (isButton && /^(send|email|get) (me )?(a |the )?(reset|recovery) (link|email|code)$|^reset (my )?password$/.test(name)) return rule("reset_password_submit", "a button that sends a password reset");
   if (isButton && PLACE_ORDER.test(e.name)) return rule("place_order", "a button that places the order");
   if (/^(proceed to |go to )?checkout$/.test(name) || (e.href && /\/checkout(\/|$|\?)/.test(p))) return rule("checkout", "named or linked as checkout");
   return undefined;
+}
+
+/** Below this the model says itself that the label does not fit. */
+const MIN_CONFIDENCE = 0.3;
+/** "+ Add Bill", "Add item", "New order": makes a record in a business tool. A shop's button names the cart, or is just "Add". */
+const ADDS_RECORD = /^\W*(add|new|create)\s+\w/i, NAMES_CART = /\b(cart|bag|basket|trolley|buy)\b/i;
+/** A model's label (fresh or stored) that the element's own name or the model's own doubt contradicts becomes "other": no check is built on it. */
+export function trusted(l: Label, name: string): Label {
+  if (l.source === "model" && l.confidence < MIN_CONFIDENCE && l.intent !== "other") return { ...l, intent: "other", reason: `not sure enough of "${l.intent}": ${l.reason}`.slice(0, 160) };
+  if ((l.source === "model" || l.source === "verified") && l.intent === "add_to_cart" && ADDS_RECORD.test(name) && !NAMES_CART.test(name)) return { ...l, intent: "other", reason: "adds a record, names no cart" };
+  return l;
 }
 
 export interface ClassifyContext { url: string; title: string; onSite?: (u: string) => boolean; signal?: AbortSignal; log?: AiCall[]; /** The state's fingerprint, for the freshness of stored labels. */ state?: string; /** Rules and stored labels only (the model is asked later, when the page is acted on). */ noModel?: boolean }
@@ -136,7 +150,7 @@ export class Classifier {
       if (human) { this.cache.set(k, human); out.set(e.id, human); continue; }
       const r = ruleLabel(e, ctx.onSite);
       if (r) { this.cache.set(k, r); out.set(e.id, r); continue; }
-      const v = this.stored(k, ctx);
+      const known = this.stored(k, ctx), v = known && trusted(known, e.name);
       if (v) { this.cache.set(k, v); out.set(e.id, v); continue; }
       if (!ask.some((x) => keyOf(x) === k)) ask.push(e);
     }
@@ -145,7 +159,7 @@ export class Classifier {
       const chunk = ask.slice(i, i + size);
       const asked = this.modelOn && !ctx.noModel, got = asked ? await this.ask(chunk, ctx) : undefined;
       for (const e of chunk) {
-        const l = got?.get(e.id) ?? { intent: "unknown" as const, confidence: 0, reason: this.whyNone(asked, !!got), source: "none" as const };
+        const g = got?.get(e.id), l = g ? trusted(g, e.name) : { intent: "unknown" as const, confidence: 0, reason: this.whyNone(asked, !!got), source: "none" as const };
         if (l.source === "model") this.cache.set(keyOf(e), l); // "unknown" is not cached: a later page may get a label
         out.set(e.id, l);
       }

@@ -14,6 +14,7 @@ import type { OracleKind } from "./plan.ts";
  *   confirmed       reproduced, and the oracle is objective (an HTTP status, a console error, an axe rule, a value)
  *   suspected       the oracle is subjective (an AI verdict, expected content, the Browser Use agent's judgment)
  *   not_reproduced  it did not happen again (likely flaky): listed, not as a bug
+ * When the re-run disagrees with the first sighting, a third try in another fresh browser decides: 2 of 3 is a bug.
  *   unverified      it cannot be re-run safely (a sign-up, an order) or the verification time ran out
  * No AI is used here.
  */
@@ -31,20 +32,32 @@ export interface VerifyContext {
   openContext: (signedIn: boolean) => Promise<{ page: Page; close: () => Promise<void> }>;
   /** Re-runs one test case on a page (survey.ts runCase): true when it failed again. */
   rerunCase: (page: Page, c: TestCase) => Promise<{ failed: boolean; detail: string }>;
+  /** False when the verification time is used up: then no third try is started. */
+  timeLeft?: () => boolean;
 }
 
 const label = (oracle: OracleKind, reproduced: boolean | undefined): VerificationLabel =>
   reproduced === undefined ? (oracle === "subjective" ? "suspected" : "unverified") : !reproduced ? "not_reproduced" : oracle === "objective" ? "confirmed" : "suspected";
 
-/** Re-runs one finding and labels it. Never throws: an error makes it "unverified" with the reason. */
+/** Re-runs one finding and labels it; once more when the re-run does not show the problem again. Never throws: an error makes it "unverified" with the reason. */
 export async function verifyFinding(f: Finding & { oracle?: OracleKind; recheck?: Recheck }, x: VerifyContext): Promise<Verification> {
+  const second = await tryAgain(f, x);
+  if (second.reproduced !== false) return second;
+  if (x.timeLeft && !x.timeLeft()) return { ...second, note: `${second.note}; no time was left for a third try` };
+  const third = await tryAgain(f, x), ms = second.ms + third.ms;
+  if (third.reproduced) return { ...third, ms, note: `failed in 2 of 3 tries, so it comes and goes. Second try worked (${second.note}); third try failed: ${third.note}` };
+  return { ...second, ms, note: third.reproduced === false ? `${second.note}; a third try worked too` : `${second.note}; a third try could not be made (${third.note})` };
+}
+
+/** One try in a fresh browser. */
+async function tryAgain(f: Finding & { oracle?: OracleKind; recheck?: Recheck }, x: VerifyContext): Promise<Verification> {
   const t0 = Date.now(), oracle = f.oracle ?? "subjective", r = f.recheck;
   const done = (reproduced: boolean | undefined, note: string): Verification => ({ label: label(oracle, reproduced), note, at: new Date().toISOString(), ms: Date.now() - t0, ...(reproduced === undefined ? {} : { reproduced }) });
   if (!r) return done(undefined, f.verifyNote ?? (oracle === "subjective" ? "a judgment, not a measured fact: needs a person to look" : "this check cannot be re-run automatically"));
   if (r.kind === "link") {
     // A link's target is read again from the network (no browser needed).
     const u = new URL(r.href), st = await fetch(u.toString(), { redirect: "follow", headers: { "user-agent": "Mozilla/5.0" } }).then((y) => y.status, () => 0);
-    const again = u.pathname === "/" || u.pathname === "" || st === 0 || st >= 500;
+    const again = u.pathname === "/" || u.pathname === "" || st === 0 || (st >= 500 && st !== 999); // 999: LinkedIn refuses programs
     return done(again, `fetched again: ${u.hostname}${u.pathname} answers ${st || "nothing"}`);
   }
   let ctx: { page: Page; close: () => Promise<void> } | undefined;

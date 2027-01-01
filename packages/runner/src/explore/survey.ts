@@ -20,6 +20,7 @@ import type { Manager } from "./manager.ts";
 import { decide, featureOf, oracleFor, priorityOf, mapPlan, readablePlan, type Decision, type Oracle, type OracleKind, type PlanItem } from "./plan.ts";
 import type { Recheck } from "./verify.ts";
 import { runGoal } from "./lane.ts";
+import type { CdpBrowser } from "../isolation/run-browser.ts";
 
 /**
  * The walk-through a manual tester does before testing, then the test cases it leads to:
@@ -39,7 +40,19 @@ import { runGoal } from "./lane.ts";
 // ---------------- 1. sign-up, with the Network and Console tabs open ----------------
 
 export interface TraceRequest { method: string; url: string; type: string; status?: number; failed?: string; sent?: string[] }
-interface Live { requests: (TraceRequest & { body?: string })[]; console: string[]; pageErrors: string[] }
+interface Live { requests: (TraceRequest & { body?: string })[]; /** What the page sent over a live connection (WebSocket). */ sockets: { url: string; body: string }[]; console: string[]; pageErrors: string[] }
+
+type SocketListener = (url: string, body: string) => void;
+const socketListeners = new WeakMap<Page, Set<SocketListener>>();
+/**
+ * Follows the page's live connections (WebSocket). Called before the page is opened: some sites (Convex, Supabase
+ * Realtime, Socket.IO) open one at once and send their forms over it, and a connection opened earlier cannot be read.
+ */
+export function watchSockets(page: Page) {
+  if (socketListeners.has(page)) return;
+  const all = new Set<SocketListener>(); socketListeners.set(page, all);
+  page.on("websocket", (ws) => ws.on("framesent", (f) => { const body = String(f.payload); if (body.length < 200_000) for (const l of all) l(ws.url(), body); }));
+}
 
 const fieldNames = (body: string): string[] => {
   try { const j = JSON.parse(body) as unknown; if (j && typeof j === "object" && !Array.isArray(j)) return Object.keys(j as object).slice(0, 20); } catch { /* not JSON */ }
@@ -48,7 +61,7 @@ const fieldNames = (body: string): string[] => {
 
 /** Records the page's requests (fetch, XHR, documents) with what they sent, their answers, and console errors. */
 export function startTrace(page: Page) {
-  const live: Live = { requests: [], console: [], pageErrors: [] }, byReq = new Map<Request, TraceRequest & { body?: string }>();
+  const live: Live = { requests: [], sockets: [], console: [], pageErrors: [] }, byReq = new Map<Request, TraceRequest & { body?: string }>();
   const onReq = (r: Request) => {
     const type = r.resourceType(); if (!["xhr", "fetch", "document"].includes(type)) return;
     const body = r.postData() ?? undefined;
@@ -59,14 +72,43 @@ export function startTrace(page: Page) {
   const onFail = (r: Request) => { const e = byReq.get(r); if (e) e.failed = r.failure()?.errorText ?? "failed"; };
   const onConsole = (m: import("playwright").ConsoleMessage) => { if (m.type() === "error") live.console.push(m.text().slice(0, 200)); };
   const onPageError = (e: Error) => live.pageErrors.push(e.message.slice(0, 200));
+  const onSocket: SocketListener = (url, body) => { live.sockets.push({ url, body }); if (live.sockets.length > 200) live.sockets.shift(); };
   page.on("request", onReq); page.on("response", onRes); page.on("requestfailed", onFail); page.on("console", onConsole); page.on("pageerror", onPageError);
+  socketListeners.get(page)?.add(onSocket);
   return {
+    live,
     stop(): Live {
+      socketListeners.get(page)?.delete(onSocket);
       page.off("request", onReq); page.off("response", onRes); page.off("requestfailed", onFail); page.off("console", onConsole); page.off("pageerror", onPageError);
       return live;
     },
   };
 }
+
+const carries = (body: string | undefined, email: string) => !!body && (body.includes(email) || body.includes(encodeURIComponent(email)));
+const writesOf = (t: Live) => t.requests.filter((r) => ["POST", "PUT", "PATCH"].includes(r.method));
+
+/**
+ * Waits for the server's answer to a login or sign-up just submitted, before anything else is opened: opening another
+ * page cancels the request. Ends when the form is gone, or when the answer is in and the page has had time to show it.
+ */
+export async function formAnswered(page: Page, t: Live, email: string, maxMs = 20_000): Promise<void> {
+  const t0 = Date.now(); let quietSince = 0;
+  while (Date.now() - t0 < maxMs) {
+    if (!(await page.locator("input[type=password]").filter({ visible: true }).count().catch(() => 1))) return;
+    const waiting = writesOf(t).some((r) => r.status === undefined && !r.failed);
+    // Over a live connection there is no answer to read: the page gets longer to react.
+    const grace = t.sockets.some((m) => carries(m.body, email)) ? 8000 : 2000;
+    if (waiting) quietSince = 0; else if (!quietSince) quietSince = Date.now(); else if (Date.now() - quietSince > grace) return;
+    await page.waitForTimeout(250);
+  }
+}
+
+/** The login request never got an answer (cancelled, dropped, or the server failed): worth one more try. A refusal is not. */
+export const loginLost = (t: Live, email: string): boolean => {
+  const mine = writesOf(t).filter((r) => carries(r.body, email));
+  return mine.length > 0 && mine.every((r) => !!r.failed || r.status === undefined || r.status >= 500);
+};
 
 /**
  * What a tester checks in DevTools while signing up: the request carrying the form, the answer, the password kept out
@@ -79,17 +121,18 @@ export function checkSignUp(trace: Live, acct: { email: string; password: string
     if (!ok) findings.push({ kind: "fail", playbook: "survey", check: "signup_network", description: name, expected, actual, url, elementName: "Sign up" });
   };
   const pathOf = (u: string) => { try { const x = new URL(u); return `${x.host}${x.pathname}`; } catch { return u; } };
-  const writes = trace.requests.filter((r) => ["POST", "PUT", "PATCH"].includes(r.method));
-  const enc = encodeURIComponent(acct.email);
-  const carrying = writes.filter((r) => !!r.body && (r.body.includes(acct.email) || r.body.includes(enc)));
-  const main = carrying[0];
+  const writes = writesOf(trace);
+  const carrying = writes.filter((r) => carries(r.body, acct.email));
+  const main = carrying.find((r) => r.status !== undefined) ?? carrying[0];
+  const socket = main ? undefined : trace.sockets.find((m) => carries(m.body, acct.email));
   const said = (r: TraceRequest) => `${r.method} ${pathOf(r.url)} → ${r.failed ? `failed (${r.failed})` : r.status ?? "no answer"}${r.sent?.length ? `; fields sent: ${r.sent.join(", ")}` : ""}`;
-  add("Sign-up sends the form's data", !!main, main ? [said(main)] : [`${writes.length} request(s) sent data: ${writes.map(said).join("; ").slice(0, 300) || "none"}`],
+  add("Sign-up sends the form's data", !!main || !!socket, main ? [said(main)] : socket ? [`sent over a live connection (WebSocket) to ${pathOf(socket.url)}`] : [`${writes.length} request(s) sent data: ${writes.map(said).join("; ").slice(0, 300) || "none"}`],
     "a request that carries the details typed in the form", main ? said(main) : "no request carried the email typed into the form");
   if (main) add("The server accepts the sign-up", !main.failed && !!main.status && main.status < 400, [said(main)], "an answer below 400", said(main));
   const inUrl = trace.requests.filter((r) => r.url.includes(acct.password) || r.url.includes(encodeURIComponent(acct.password)));
   add("The password stays out of the address", !inUrl.length, [inUrl.length ? `${inUrl.length} request(s) put it in the URL` : "not in any URL"], "the password only in the request body", inUrl.length ? `the password appears in ${inUrl.map((r) => pathOf(r.url)).join(", ")}` : "");
   if (main) { const secure = /^https:/.test(main.url) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(main.url); add("Sent over HTTPS", secure, [pathOf(main.url)], "https", main.url.split("?")[0]); }
+  if (socket) add("Sent over HTTPS", /^wss:/.test(socket.url) || /^ws:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(socket.url), [pathOf(socket.url)], "an encrypted connection (wss)", socket.url.split("?")[0]);
   const errs = [...trace.console, ...trace.pageErrors];
   add("No console errors while signing up", !errs.length, errs.length ? errs.slice(0, 5) : ["the console stayed clean"], "no errors in the console", errs.slice(0, 3).join(" | "));
   return { results, findings };
@@ -288,6 +331,8 @@ export function siteMapMarkdown(m: SiteMap): string {
 
 // ---------------- 3. test cases from the map ----------------
 
+/** Fields that always hold a value (a slider, a tick box, a list): a form of only these has nothing to refuse. */
+const CANNOT_BE_EMPTY = /^(range|checkbox|radio|color|select(-one|-multiple)?|hidden)$/i;
 export type CaseType = "page_opens" | "link_works" | "social_link" | "contact_link" | "card_opens" | "form_validation" | "email_validation" | "profile_shows_account" | "profile_saves" | "a11y" | "goal";
 export interface TestCase {
   id: string; page: string; type: CaseType; title: string; steps: string[]; expected: string;
@@ -307,6 +352,24 @@ export function loadCases(host: string, dir: string): TestCase[] | undefined {
   return list;
 }
 
+/**
+ * A "share this page" link: it opens WhatsApp, an e-mail or a network with a text to send, and names no recipient or
+ * profile on purpose. It is not a contact or profile link, so it is not tested as one. Pure.
+ */
+export function isShareLink(href: string): boolean {
+  let u: URL; try { u = new URL(href); } catch { return false; }
+  const h = u.hostname.replace(/^(www|m|web|api)\./, "").toLowerCase(), q = u.searchParams, p = u.pathname;
+  if (u.protocol === "mailto:") return !p.includes("@") && (q.has("subject") || q.has("body")) && !q.get("to");
+  if (h === "wa.me" || h === "whatsapp.com") return q.has("text") && !/\d{6,}/.test(p) && !q.get("phone");
+  if (h === "facebook.com") return /^\/(sharer|share\.php|dialog\/(share|feed))/i.test(p);
+  if (h === "twitter.com" || h === "x.com") return /^\/(intent|share)\b/i.test(p);
+  if (h === "linkedin.com") return /^\/(sharing|shareArticle)/i.test(p);
+  if (h === "t.me" || h === "telegram.me") return /^\/share/i.test(p);
+  if (h === "pinterest.com") return /^\/pin\/create/i.test(p);
+  return h === "threads.net" ? /^\/intent/i.test(p) : false;
+}
+/** Answers a network gives to programs, not to people (LinkedIn's 999, "sign in" and "too many requests"): they do not say the profile is missing. */
+export const refusesPrograms = (status: number) => [401, 403, 429, 999].includes(status);
 const RISKY = /pay|place ?order|buy|delete|remove|log ?out|sign ?out|checkout|confirm order/i;
 const AUTH = /log ?in|sign ?in|sign ?up|register|create account|password/i;
 
@@ -333,13 +396,14 @@ export class CaseFactory {
       if (!same || SKIP.test(lp) || this.seenLink.has(lp)) continue; this.seenLink.add(lp);
       add({ page: p.path, type: "link_works", title: `"${l.text || lp}" (${l.region}${l.group ? ` · ${l.group}` : ""}) opens ${lp}`, steps: [`On ${p.path}, follow "${l.text || lp}"`], expected: "a page that opens and is not a 'not found' page", target: { href: l.href, ...(l.text ? { text: l.text } : {}) } });
     }
-    for (const x of p.social) if (!this.seenSocial.has(x.href)) { this.seenSocial.add(x.href); add({ page: p.path, type: "social_link", title: `${x.network} link reaches the business's profile`, steps: [`Follow the ${x.network} icon`], expected: "the profile page (not the network's home page), answering below 400", target: { href: x.href } }); }
-    for (const c of p.contact) if (!this.seenContact.has(c.href)) { this.seenContact.add(c.href); add({ page: p.path, type: "contact_link", title: `${c.kind === "phone" ? "Phone" : "Email"} link ${c.value} is well formed`, steps: [`Read the ${c.kind} link`], expected: c.kind === "phone" ? "tel: with a dialable number" : "mailto: with a valid address", target: { href: c.href } }); }
+    for (const x of p.social) if (!isShareLink(x.href) && !this.seenSocial.has(x.href)) { this.seenSocial.add(x.href); add({ page: p.path, type: "social_link", title: `${x.network} link reaches the business's profile`, steps: [`Follow the ${x.network} icon`], expected: "the profile page (not the network's home page), answering below 400", target: { href: x.href } }); }
+    for (const c of p.contact) if (!isShareLink(c.href) && !this.seenContact.has(c.href)) { this.seenContact.add(c.href); add({ page: p.path, type: "contact_link", title: `${c.kind === "phone" ? "Phone" : "Email"} link ${c.value} is well formed`, steps: [`Read the ${c.kind} link`], expected: c.kind === "phone" ? "tel: with a dialable number" : "mailto: with a valid address", target: { href: c.href } }); }
     for (const g of p.cardGroups) { const k = `${p.template ?? p.path}|${g.heading}`; const e = g.examples[0]; if (!e || this.seenCards.has(k) || this.seenCards.size >= 15) continue; this.seenCards.add(k); add({ page: p.path, type: "card_opens", title: `A card${g.heading ? ` in "${g.heading}"` : ""} on ${p.path} opens its page ("${e.name}")`, steps: [`On ${p.path}, click "${e.name}"`], expected: "its own page opens (not a 'not found' page)", target: { href: e.href } }); }
     if (p.kind !== "profile" && p.kind !== "checkout") for (const f of p.forms) {
       if (this.forms >= 15) break;
       const submit = f.submit[0], labels = f.fields.map((x) => x.label).join(" ");
       if (!submit || RISKY.test(submit) || AUTH.test(`${submit} ${labels}`) || f.fields.every((x) => /search/i.test(`${x.type} ${x.label}`)) || f.fields.some((x) => x.type === "password")) continue;
+      if (f.fields.every((x) => CANNOT_BE_EMPTY.test(x.type))) continue;
       const first = f.fields.find((x) => x.hint); if (!first) continue;
       this.forms++;
       const tgt = { field: first.hint, submit, fields: f.fields.filter((x) => x.hint).map((x) => ({ hint: x.hint, kind: x.kind, label: x.label })) };
@@ -588,7 +652,7 @@ export function casesMarkdown(cases: TestCase[], results: JourneyResult[] = [], 
 
 // ---------------- 4. running the cases ----------------
 
-export interface CaseContext { origin: string; data?: TestData; account?: { name?: string; email?: string }; evidenceDir?: string; say: (l: string) => void; deadline: number; isStopped?: () => boolean; onStep?: (r: JourneyResult[]) => void }
+export interface CaseContext { /** starts a browser in the run's sandbox */ cdp?: () => Promise<CdpBrowser>; origin: string; data?: TestData; account?: { name?: string; email?: string }; evidenceDir?: string; say: (l: string) => void; deadline: number; isStopped?: () => boolean; onStep?: (r: JourneyResult[]) => void }
 /**
  * Runs test cases one at a time on any page (each worker lane its own): results and findings are shared by all lanes.
  * `dry` re-runs a case without recording it (independent verification): it only says whether it failed again.
@@ -637,7 +701,7 @@ export function caseRunner(x: CaseContext) {
         const u = new URL(c.target!.href!);
         const st = await fetch(u.toString(), { redirect: "follow", headers: { "user-agent": "Mozilla/5.0" } }).then((r) => r.status, () => 0);
         const root = u.pathname === "/" || u.pathname === "";
-        await record(c, !!st && st < 500 && !root, [`${u.hostname}${u.pathname}: ${st ? `answers ${st}` : "could not be reached"}`], root ? `links to ${u.hostname}'s home page, not the business's profile` : !st ? "could not be reached" : `answers ${st}`);
+        await record(c, root ? false : refusesPrograms(st) ? "skipped" : !!st && st < 500, [`${u.hostname}${u.pathname}: ${refusesPrograms(st) ? `${u.hostname} does not answer programs (${st}): open it by hand to check it` : st ? `answers ${st}` : "could not be reached"}`], root ? `links to ${u.hostname}'s home page, not the business's profile` : !st ? "could not be reached" : `answers ${st}`);
       } else if (c.type === "contact_link") {
         const h = c.target!.href!;
         const ok = /^tel:/i.test(h) ? /^tel:\+?[\d\s()-]{8,16}$/.test(decodeURIComponent(h)) : /^mailto:[^@\s]+@[^@\s]+\.[a-z]{2,}/i.test(h);
@@ -650,6 +714,8 @@ export function caseRunner(x: CaseContext) {
         let status: number | undefined; const onR = (r: import("playwright").Response) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
         page.on("response", onR);
         if (await link.count().catch(() => 0)) await link.click({ timeout: 5000 }).catch(() => {}); else await open(href);
+        // An app that changes pages itself (no page load) can take seconds on a busy computer: wait for the address, not a fixed time.
+        await page.waitForURL((u) => u.toString() !== was, { timeout: 10_000, waitUntil: "commit" }).catch(() => {});
         await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(800); page.off("response", onR);
         // Opened: the address changed, and where it leads passes the destination assertions (status, not 'not found', content).
         const moved: Assertion = { id: "opened_its_page", expected: "the card opens its own page", actual: page.url() === was ? "the address did not change" : `now on ${new URL(page.url()).pathname}`, passed: page.url() !== was };
@@ -705,7 +771,7 @@ export function caseRunner(x: CaseContext) {
         // A free-text goal (a supplied plan item): the Browser Use lane carries it out in its own browser, on this site only.
         const host = new URL(x.origin).hostname;
         const g = await runGoal(`${c.title}${c.steps.length && c.steps[0] !== c.title ? `. Steps: ${c.steps.join("; ")}` : ""}. Expected: ${c.expected}`,
-          { startUrl: new URL(c.page, x.origin).toString(), allowedDomains: [host, `*.${host.replace(/^www\./, "")}`], maxSteps: 15, timeoutS: Math.max(60, Math.min(300, (x.deadline - Date.now()) / 1000 - 30)), storageState: await page.context().storageState().catch(() => undefined) });
+          { startUrl: new URL(c.page, x.origin).toString(), allowedDomains: [host, `*.${host.replace(/^www\./, "")}`], maxSteps: 15, cdp: x.cdp, timeoutS: Math.max(60, Math.min(300, (x.deadline - Date.now()) / 1000 - 30)), storageState: await page.context().storageState().catch(() => undefined) });
         if (!g.ok) await record(c, "skipped", [`the Browser Use lane did not run: ${g.error ?? "unknown"}`]);
         else await record(c, g.success === true, [`Browser Use: ${g.steps} step(s), ${g.seconds} s${g.result ? `; report: "${norm(g.result).slice(0, 200)}"` : ""}${g.errors.length ? `; errors: ${g.errors.slice(0, 2).join(" | ").slice(0, 160)}` : ""}`],
           `the Browser Use agent did not reach the goal${g.result ? `: "${norm(g.result).slice(0, 160)}"` : ""}`);

@@ -26,12 +26,19 @@ const CACHE_ALERT = /^(Re-examine Cache-control Directives|(Non-)?Storable( (and
  * is the content; anywhere else it stays a finding.
  */
 export function dismissFalseAlarms(all: SecFinding[]): { findings: SecFinding[]; dismissed: SecFinding[] } {
-  const why = (f: SecFinding) => (CODE_ALERT.test(f.title) && f.where.length > 0 && f.where.every((w) => DOC_PAGE.test(w)) ? "the matched text is a code example or prose on documentation pages, not leaked source code"
+  const cookieOf = (f: SecFinding) => /^Cookie "([^"]+)" without/.exec(f.title)?.[1] ?? "", shopify = all.some((f) => SHOPIFY_COOKIE.test(cookieOf(f)));
+  const why = (f: SecFinding) => (SHOPIFY_COOKIE.test(cookieOf(f)) || (shopify && SHOPIFY_PLAIN_COOKIE.test(cookieOf(f))) ? "set by Shopify itself for visitor statistics, consent, language or currency; it holds no sign-in, and the shop cannot change it"
+    : /^Secrets sent in the URL$/i.test(f.title) && f.where.length > 0 && f.where.every((w) => PLATFORM_SIGN_IN.test(w)) ? "Shopify's own \"Sign in with Shop\" step: Shopify builds this address, not the shop's code"
+    : CODE_ALERT.test(f.title) && f.where.length > 0 && f.where.every((w) => DOC_PAGE.test(w)) ? "the matched text is a code example or prose on documentation pages, not leaked source code"
     : CACHE_ALERT.test(f.title) && f.source === "OWASP ZAP baseline" ? "the scan was signed out, so these are public pages: storing them in a cache is normal and makes the site faster"
     : f.risk === "Info" && /^Sub Resource Integrity/i.test(f.title) ? "only the Google Fonts stylesheet: it differs per browser, so a fixed hash would block the fonts"
     : f.risk === "Info" && f.source === "OWASP ZAP baseline" && OPTIONAL_HEADERS.some(([re]) => re.test(f.title)) ? "an optional header that most sites do not need, and that can break fonts, images or sign-in pop-ups" : undefined);
   return { findings: all.filter((f) => !why(f)), dismissed: all.flatMap((f) => { const falsePositive = why(f); return falsePositive ? [{ ...f, falsePositive }] : []; }) };
 }
+/** Cookies that the Shopify platform sets and that hold no sign-in. Its sign-in cookies (_shopify_essential, _secure_...) are not here on purpose. */
+const SHOPIFY_COOKIE = /^(_shopify_(cmp|y|s|sa_p|sa_t|tm|tw|m|ga|fs|evids|analytics|marketing)|_tracking_consent)$/, SHOPIFY_PLAIN_COOKIE = /^(localization|cart_currency)$/;
+/** An address of the platform's own sign-in, served on the shop's domain. */
+const PLATFORM_SIGN_IN = /\/services\/login_with_shop(\/|$)/;
 /** Optional isolation headers: ZAP rates them Low on every site, whether or not they would help. Stated as information, with what they do and may break. */
 const OPTIONAL_HEADERS: [RegExp, string, string][] = [
   [/^Cross-Origin-Embedder-Policy/i, "An opt-in header that only pages using shared memory or precise timers (SharedArrayBuffer) need. With \"require-corp\", files from other sites that do not opt in (fonts, analytics, images, videos) are blocked.", "Do not add it unless a page needs cross-origin isolation."],
@@ -123,7 +130,8 @@ export function trafficChecks(target: string, net: NetEntry[], notes: PageNotes)
     const mixed = net.filter((n) => n.url.startsWith("http:"));
     if (mixed.length) add("Medium", "Mixed content: resources loaded over plain HTTP", mixed.map((n) => n.url), "Parts of the HTTPS page load over HTTP and can be read or changed in transit.", "Load every resource over HTTPS.", "319");
   }
-  const secretUrl = net.filter((n) => /[?&](password|pass|pwd|token|access_token|secret)=/i.test(n.url));
+  // The platform's own sign-in step never hides or joins a real one: it is named only when it is all there is (and then dismissed with its reason).
+  const inUrl = net.filter((n) => /[?&](password|pass|pwd|token|access_token|secret)=/i.test(n.url)), real = inUrl.filter((n) => !(own(n.url) && PLATFORM_SIGN_IN.test(pathOf(n.url)))), secretUrl = real.length ? real : inUrl;
   if (secretUrl.length) add("High", "Secrets sent in the URL", secretUrl.map((n) => `${n.method} ${pathOf(n.url)}`), "Passwords or tokens in URLs end up in browser history, server logs and Referer headers.", "Send them in the request body or headers.", "598");
   if (notes.loginPostUrl && notes.loginPostUrl.startsWith("http:") && !isPrivateHost(new URL(notes.loginPostUrl).hostname)) add("High", "Login sent over plain HTTP", [pathOf(notes.loginPostUrl)], "The password is sent unencrypted.", "Serve the login API over HTTPS only.", "319");
   if (notes.tokenKeys.length) add("Low", "Session token stored in localStorage", notes.tokenKeys.map((k) => `localStorage["${k}"]`), "Any script on the page (including one injected through an XSS bug or a compromised third-party script) can read the token and take over the session.", "Prefer an HttpOnly, Secure, SameSite cookie for the session; if a token must stay in storage, keep it short-lived and add a CSP.", "922");

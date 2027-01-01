@@ -1,6 +1,7 @@
 # Shops: browsing, search, cart and checkout.
 name: ecommerce
 title: Online shop
+identifiedBy: [add_to_cart, cart, checkout] # a search and a list of products alone are also in a stock or billing tool
 capabilities:
   - id: browse_products
     description: A way to open a product or a product listing

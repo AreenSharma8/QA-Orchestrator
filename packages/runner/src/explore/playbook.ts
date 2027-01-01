@@ -27,7 +27,7 @@ export type Expect =
   | { counter_increases: string }      // a number next to text matching this pattern went up (a cart count)
   | { any: Expect[] };                 // at least one of these (sign-up may move on, show a form, or say so)
 export interface Check { id: string; description?: string; when: string; name?: string; expect: Expect[] }
-export interface Playbook { name: string; title?: string; capabilities: Capability[]; checks: Check[]; file: string }
+export interface Playbook { name: string; title?: string; /** Capabilities only this kind of site has: without one of them the site is not detected as this kind. */ identifiedBy?: string[]; capabilities: Capability[]; checks: Check[]; file: string }
 
 export const PLAYBOOK_DIR = fileURLToPath(new URL("../../../../playbooks/", import.meta.url));
 const EXPECT_KINDS = ["url_changes", "url_matches", "text_appears", "element_appears", "counter_increases", "any"];
@@ -43,7 +43,7 @@ export function readPlaybook(file: string): Playbook {
   try { raw = parse(fs.readFileSync(file, "utf8")); } catch (e) { throw new PlaybookError(`${where}: ${(e as Error).message}`); }
   const p = raw as Partial<Playbook> & Record<string, unknown>;
   if (!p || typeof p !== "object" || typeof p.name !== "string" || !/^[a-z0-9_-]+$/.test(p.name)) throw new PlaybookError(`${where}: needs a "name" (lowercase letters, digits, - or _)`);
-  for (const k of Object.keys(p)) if (!["name", "title", "capabilities", "checks"].includes(k)) throw new PlaybookError(`${where}: unknown key "${k}"`);
+  for (const k of Object.keys(p)) if (!["name", "title", "identifiedBy", "capabilities", "checks"].includes(k)) throw new PlaybookError(`${where}: unknown key "${k}"`);
   const caps = (p.capabilities ?? []) as Capability[], checks = (p.checks ?? []) as Check[];
   if (!Array.isArray(caps) || !Array.isArray(checks)) throw new PlaybookError(`${where}: capabilities and checks must be lists`);
   const ids = new Set<string>();
@@ -83,7 +83,9 @@ export function readPlaybook(file: string): Playbook {
     };
     for (const e of c.expect) checkExpect(e, false);
   }
-  return { name: p.name, title: typeof p.title === "string" ? p.title : undefined, capabilities: caps, checks, file };
+  const by = p.identifiedBy;
+  if (by !== undefined && (!Array.isArray(by) || !by.length || by.some((x) => !caps.some((c) => c.id === x)))) throw new PlaybookError(`${where}: identifiedBy must list ids of its capabilities`);
+  return { name: p.name, title: typeof p.title === "string" ? p.title : undefined, ...(by ? { identifiedBy: by } : {}), capabilities: caps, checks, file };
 }
 
 /** Every playbook in the directory, by name. */
@@ -175,7 +177,7 @@ export async function suggestPlaybooks(all: Playbook[], page: { url: string; tit
   } catch { return undefined; }
 }
 
-/** Detection from what was found: a playbook applies when at least half of its capabilities are present. */
+/** Detection from what was found: a playbook applies when at least half of its capabilities are present, one of them its own (identifiedBy). */
 export function detectPlaybooks(all: Playbook[], states: { id: string; elements: Labelled[] }[]): string[] {
-  return all.filter((p) => { const r = capabilities([p], states); return r.length > 0 && r.filter((c) => c.status === "present").length * 2 >= r.length; }).map((p) => p.name);
+  return all.filter((p) => { const r = capabilities([p], states); return r.length > 0 && r.filter((c) => c.status === "present").length * 2 >= r.length && (!p.identifiedBy || r.some((c) => c.status === "present" && p.identifiedBy!.includes(c.id))); }).map((p) => p.name);
 }
