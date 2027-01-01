@@ -47,7 +47,7 @@ export async function createRun(opts: { sessionId: string; kind?: RunKind; creat
   });
 }
 
-type Patch = Partial<Pick<RunRow, "outcome" | "error" | "error_kind">> & { attempt?: number; recoveries?: number; started?: boolean; finished?: boolean };
+type Patch = Partial<Pick<RunRow, "outcome" | "error" | "error_kind">> & { attempt?: number; recoveries?: number; started?: boolean; /** picked up again from the beginning: its time counts from now */ restarted?: boolean; finished?: boolean };
 /**
  * Moves a run to `to` if the lifecycle allows it (InvalidTransition otherwise), writes the event, and keeps the session's
  * state in step. Returns the run after the change and the event's sequence number.
@@ -60,12 +60,12 @@ export async function transition(runId: string, to: RunState, patch: Patch = {},
     const run = (await c.query(`UPDATE app_runs SET state=$2,
         outcome = COALESCE($3, outcome), error = CASE WHEN $4::boolean THEN $5 ELSE error END, error_kind = CASE WHEN $4::boolean THEN $6 ELSE error_kind END,
         attempt = COALESCE($7, attempt), recoveries = COALESCE($8, recoveries),
-        started_at = CASE WHEN $9::boolean AND started_at IS NULL THEN now() ELSE started_at END,
+        started_at = CASE WHEN $11::boolean THEN now() WHEN $9::boolean AND started_at IS NULL THEN now() ELSE started_at END,
         heartbeat_at = CASE WHEN $2 = 'running' THEN now() ELSE heartbeat_at END,
         finished_at = CASE WHEN $10::boolean THEN now() ELSE finished_at END
       WHERE id=$1 RETURNING *`,
       [runId, to, patch.outcome ?? null, "error" in patch || "error_kind" in patch, patch.error ?? null, patch.error_kind ?? null,
-        patch.attempt ?? null, patch.recoveries ?? null, !!patch.started, !!patch.finished])).rows[0] as RunRow;
+        patch.attempt ?? null, patch.recoveries ?? null, !!patch.started, !!patch.finished, !!patch.restarted])).rows[0] as RunRow;
     const seq = await event(c, runId, "transition", cur.state, to, { ...data, ...(patch.error ? { error: patch.error, errorKind: patch.error_kind } : {}), ...(patch.attempt ? { attempt: patch.attempt } : {}) });
     // The session mirrors its latest run (an older run finishing late must not overwrite a newer one's state).
     // The results go in with the final state, so nobody sees (and no crash leaves) a finished run without them.

@@ -89,11 +89,19 @@ async function endIfActive(runId: string, to: "failed" | "interrupted", error: s
 }
 
 /**
+ * How long a run was really worked on: from its start to its last heartbeat. The hours in which the computer slept, or
+ * Docker or the app was closed, do not count: such a run is started again, not given up (QA_RUN_MAX_RECOVERIES still ends one that keeps stopping).
+ * After a day without a sign of life nobody expects it to start by itself any more: it ends as interrupted.
+ */
+const IDLE_MAX_MS = 24 * 3600_000;
+export const workedMs = (r: Pick<RunRow, "started_at" | "heartbeat_at">) => r.started_at && r.heartbeat_at ? Math.max(0, new Date(r.heartbeat_at).getTime() - new Date(r.started_at).getTime()) : 0;
+
+/**
  * Finds runs that nothing is executing and gets them moving again, or ends them:
  * - a queued or retrying run whose job is gone (no Redis job, or the in-memory queue died with its process) is delivered again;
  * - a running run whose worker stopped sending heartbeats is delivered again (processRun counts the recovery and ends it as
  *   interrupted after QA_RUN_MAX_RECOVERIES), unless Redis still shows its job active (BullMQ's stall check handles that)
- *   or the run is older than the longest a run may take, which ends it as interrupted;
+ *   or the run was already worked on for longer than a run may take, or stopped more than a day ago, which ends it as interrupted;
  * - a session left "queued"/"running" from before run records existed is marked failed.
  */
 export async function recoverRuns({ startup }: { startup: boolean }) {
@@ -106,7 +114,9 @@ export async function recoverRuns({ startup }: { startup: boolean }) {
     if (jobState && ["waiting", "delayed", "prioritized", "waiting-children"].includes(jobState)) continue; // still queued
     if (jobState === "active") continue; // a worker holds it; BullMQ re-delivers it if that worker died
     if (!process.env.REDIS_URL && !startup) continue; // in-memory: only a fresh process can know its queue was lost
-    if (Date.now() - new Date(r.created_at).getTime() > RUN_MAX_MS) { await endIfActive(r.id, "interrupted", "the run was abandoned (its worker stopped) and is too old to restart", "stalled"); continue; }
+    const idle = r.state === "queued" ? 0 : Date.now() - new Date(r.heartbeat_at ?? r.created_at).getTime();
+    if (idle > IDLE_MAX_MS) { await endIfActive(r.id, "interrupted", "the run stopped more than a day ago", "stalled"); continue; }
+    if (workedMs(r) > RUN_MAX_MS) { await endIfActive(r.id, "interrupted", "the run was abandoned (its worker stopped) and had already used all its time", "stalled"); continue; }
     console.log(`[recover] ${r.id} (${r.state}) has no worker: delivering it again`);
     await deliver(r);
   }
@@ -166,7 +176,7 @@ export async function processRun(runId: string): Promise<RunSummary | undefined>
   }
   if (run.state === "running") { // picked up again after the worker that had it stopped
     if (run.recoveries >= MAX_RECOVERIES()) { await endIfActive(runId, "interrupted", "the run stalled too often", "stalled"); return undefined; }
-    run = (await transition(runId, "running", { recoveries: run.recoveries + 1 }, { recovered: true })).run;
+    run = (await transition(runId, "running", { recoveries: run.recoveries + 1, restarted: true }, { recovered: true })).run;
     await say(sid, "The worker running this test stopped; another worker picked it up and starts it again.");
   } else {
     run = (await transition(runId, "running", { attempt: run.attempt + 1, started: true })).run;

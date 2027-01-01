@@ -8,8 +8,20 @@ import type { Locator, Page, Response } from "playwright";
  */
 
 /** Errors worth another try: the network or the server, not the request itself. */
-const TRANSIENT = /ERR_CONNECTION_(REFUSED|RESET|CLOSED|ABORTED|TIMED_OUT)|ERR_TIMED_OUT|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_HTTP2|ERR_QUIC|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|NS_ERROR_(NET|CONNECTION|UNKNOWN_HOST|PROXY)|Could not connect|Connection refused|Timeout \d+ms exceeded|timed out|net::ERR_FAILED/i;
+const TRANSIENT = /ERR_CONNECTION_(REFUSED|RESET|CLOSED|ABORTED|TIMED_OUT)|ERR_TIMED_OUT|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_HTTP2|ERR_QUIC|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|NS_ERROR_(NET|CONNECTION|UNKNOWN_HOST|PROXY)|Could not connect|Connection refused|Timeout \d+ms exceeded|timed out|net::ERR_FAILED/i;
 const SLEEPY = new Set([502, 503, 504, 520, 521, 522, 523, 524]); // gateways while a host wakes up
+
+/**
+ * Tells when the computer slept (a closed lid): a timer that should fire every few seconds comes back far too late.
+ * The gap must be a minute or more, so a busy computer is never taken for one that slept. Returns how to stop it.
+ */
+export function watchSleep(onSlept: (ms: number) => void, o: { everyMs?: number; atLeastMs?: number; now?: () => number } = {}): () => void {
+  const every = o.everyMs ?? 5000, atLeast = o.atLeastMs ?? 60_000, now = o.now ?? Date.now;
+  let last = now();
+  const t = setInterval(() => { const at = now(), gap = at - last - every; last = at; if (gap >= atLeast) onSlept(gap); }, every);
+  t.unref();
+  return () => clearInterval(t);
+}
 
 export interface GotoOutcome { response: Response | null; attempts: number; partial: boolean; error?: string; notes: string[] }
 

@@ -164,12 +164,30 @@ test("recovery: a stalled run is picked up again, then ends as interrupted after
   assert.equal(await mods.jobs.processRun(run.id), undefined);
   const r = (await mods.store.getRun(run.id))!;
   assert.equal(r.state, "interrupted"); assert.equal(r.error_kind, "stalled"); assert.equal(await sessionState(sid), "failed");
-  // Too old to restart: ends as interrupted instead of being delivered.
-  const sid2 = await session(), old = await mods.store.createRun({ sessionId: sid2 });
-  await mods.store.transition(old.id, "running", { attempt: 1 });
-  await mods.db.db().query("UPDATE app_runs SET created_at = now() - interval '2 hours', heartbeat_at = now() - interval '2 hours' WHERE id=$1", [old.id]);
+  // All its time used, or stopped more than a day ago: ends as interrupted instead of being delivered.
+  for (const [start, beat] of [["3 hours", "1 hour"], ["26 hours", "25 hours"]]) {
+    const old = await mods.store.createRun({ sessionId: await session() });
+    await mods.store.transition(old.id, "running", { attempt: 1, started: true });
+    await mods.db.db().query("UPDATE app_runs SET created_at = now() - $2::interval, started_at = now() - $2::interval, heartbeat_at = now() - $3::interval WHERE id=$1", [old.id, start, beat]);
+    await mods.jobs.recoverRuns({ startup: true });
+    assert.equal((await mods.store.getRun(old.id))!.state, "interrupted", start);
+  }
+  // Docker and the app were closed overnight, 7 minutes into the test: it is started again.
+  const night = await mods.store.createRun({ sessionId: await session() });
+  await mods.store.transition(night.id, "running", { attempt: 1, started: true });
+  await mods.db.db().query("UPDATE app_runs SET created_at = now() - interval '16 hours', started_at = now() - interval '16 hours', heartbeat_at = now() - interval '16 hours' + interval '7 minutes' WHERE id=$1", [night.id]);
   await mods.jobs.recoverRuns({ startup: true });
-  assert.equal((await mods.store.getRun(old.id))!.state, "interrupted");
+  assert.ok(mods.runs.memoryQueued().includes(night.id), "the hours the computer was off do not count");
+  const again = (await mods.store.transition(night.id, "running", { recoveries: 1, restarted: true })).run;
+  assert.ok(mods.jobs.workedMs(again) < 60_000, "started again from the beginning: yesterday's start no longer counts");
+  // Hours in the queue do not count: one that started just before the restart, and one that never started, both go on.
+  for (const started of [true, false]) {
+    const q = await mods.store.createRun({ sessionId: await session() });
+    if (started) await mods.store.transition(q.id, "running", { attempt: 1, started: true });
+    await mods.db.db().query("UPDATE app_runs SET created_at = now() - interval '3 hours', heartbeat_at = now() - interval '10 minutes' WHERE id=$1", [q.id]);
+    await mods.jobs.recoverRuns({ startup: true });
+    assert.ok(mods.runs.memoryQueued().includes(q.id), started ? "started recently: delivered again" : "never started: still delivered");
+  }
   // A session left "running" from before run records existed is marked failed.
   const legacy = await session("running");
   await mods.jobs.recoverRuns({ startup: true });
