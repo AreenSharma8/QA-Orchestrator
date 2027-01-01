@@ -1,4 +1,5 @@
 import type { Browser, BrowserContext } from "playwright";
+import { gotoResilient } from "./resilient.ts";
 
 /**
  * Access control (Security module): pages meant for signed-in people must not open for anyone else.
@@ -9,6 +10,9 @@ import type { Browser, BrowserContext } from "playwright";
  *  - Between two accounts (needs two test accounts): account A's session requests the account pages and the body is
  *    searched for account B's e-mail address. B's details shown to A are reported.
  *
+ * A page that answers is then opened in the browser and judged as the visitor sees it: a site drawn by JavaScript sends
+ * the same empty page to everyone, and its own script sends the visitor to sign in.
+ *
  * Only GET requests are made, to the site's own pages. Nothing is written, nothing is purchased, no form is submitted.
  * Credentials are used only to sign in through the sign-in form and are never written to a report.
  */
@@ -17,14 +21,23 @@ import type { Browser, BrowserContext } from "playwright";
 export const ACCOUNT_PAGE = /\/(account|accounts|profile|profiles|settings|admin|dashboard|orders|order-history|billing|checkout|cart|my-account|me)(?=\/|$|\?)/i;
 const SIGN_IN_PATH = /\/(login|log-in|signin|sign-in|auth|sign_in)(?=\/|$|\?)/i;
 
-export interface AccessProbe { path: string; status: number; finalPath: string; body: string }
-export interface AccessProblem { path: string; kind: "signed_out_open" | "other_account_visible" | "session_after_logout" | "admin_for_regular"; title: string; detail: string; severity: "high" | "medium" }
+export interface AccessProbe { path: string; status: number; finalPath: string; body: string; /** What the visitor reads on the page, when it was opened in the browser. */ text?: string }
+export interface AccessProblem { path: string; kind: "signed_out_open" | "other_account_visible" | "session_after_logout" | "admin_for_regular" | "business_open"; title: string; detail: string; severity: "high" | "medium" }
 
-/** A page that serves its content (not a sign-in redirect or form). Pure. */
+/** The page opened but says no: it asks for a sign-in in words, refuses, or does not exist. */
+const REFUSED = /\b(please|you (must|need to|have to)( be)?) (log(ged)?|sign(ed)?)[ -]?in\b|\b(log|sign) in to (view|see|continue|access)\b|\b(access denied|not authori[sz]ed|unauthori[sz]ed|forbidden|permission denied|you (do not|don't) have (permission|access))\b|\bpage (was )?(not found|does not exist|doesn't exist|could not be found|couldn't be found)\b/i;
+/** Sent somewhere that is neither the page asked for nor another page of the same kind (to the home page, for example). */
+const sentAway = (p: AccessProbe) => {
+  const plain = (s: string) => s.split("?")[0].replace(/\/+$/, "").toLowerCase();
+  return plain(p.finalPath) !== plain(p.path) && ![ACCOUNT_PAGE, ADMIN_PAGE, BUSINESS_PAGE].some((r) => r.test(p.finalPath));
+};
+
+/** A page that serves its content (not a sign-in redirect or form, a refusal, or an empty page). Pure. */
 export function isServingContent(p: AccessProbe): boolean {
   if (p.status >= 400 || p.status === 0) return false;
-  if (SIGN_IN_PATH.test(p.finalPath)) return false;
-  return !/<input[^>]+type=["']?password/i.test(p.body);
+  if (SIGN_IN_PATH.test(p.finalPath) || sentAway(p)) return false;
+  if (p.text !== undefined && (!p.text.trim() || REFUSED.test(p.text))) return false;
+  return !/<input[^>]+type=["']?password/i.test(p.body.replace(/<script\b[\s\S]*?<\/script>/gi, " ")); // a field on the page, not in its code
 }
 
 /** After a log-out, an old session must no longer open account pages. Pure. */
@@ -41,18 +54,37 @@ export function candidatePaths(origin: string, urls: string[], max = 30): string
   for (const u of urls) {
     let x: URL; try { x = new URL(u, origin); } catch { continue; }
     if (x.hostname.replace(/^www\./, "") !== host) continue;
-    if (/log-?out|sign-?out/i.test(x.pathname)) continue;
+    if (/log-?out|sign-?out/i.test(x.pathname) || OPEN_BY_DESIGN.test(x.pathname)) continue;
     if (ACCOUNT_PAGE.test(x.pathname) && !SIGN_IN_PATH.test(x.pathname)) out.add(x.pathname + x.search);
     if (out.size >= max) break;
   }
   return [...out];
 }
 
+/** Open to visitors on purpose: a guest's cart and checkout, and pages that explain accounts (documentation, help, a blog). */
+const OPEN_BY_DESIGN = /^\/(cart|checkout)(?=\/|$|\?)|\/(docs?|documentation|help|support|guides?|learn|blog|articles?|faq|examples?)\//i;
+/** Pages of the tool a business runs itself on. A shop or a brochure site has none of them. */
+const BUSINESS_PAGE = /^\/(?:[^/]+\/)?(crm|leads|clients|customers|inventory|stock|vendors|suppliers|quotations|quotes|invoices|billings?|purchase-orders|expenses|payroll|employees|ledger|accounting)\/?$/i;
+const BACK_OFFICE = /\b(dashboard|admin|owner|ops|operations|back[ -]?office|erp|console|control panel)\b/i;
+/**
+ * A business tool (its title says dashboard, admin, ops…) whose record pages open for anyone: three or more of them
+ * answered without a sign-in. It may be a demo, so a person has to confirm it. Pure.
+ */
+export function judgeBusinessOpen(home: AccessProbe, probes: AccessProbe[]): AccessProblem | undefined {
+  const title = (/<title[^>]*>([^<]*)/i.exec(home.body)?.[1] ?? "").trim(), open = probes.filter(isServingContent).map((p) => p.path);
+  if (!BACK_OFFICE.test(title) || open.length < 3) return undefined;
+  return { path: "/", kind: "business_open", severity: "high",
+    title: `Business pages open without signing in: ${open.slice(0, 6).join(", ")}`,
+    detail: `"${title}" opens ${open.length} record pages (${open.join(", ")}) for a visitor who is not signed in.\nExpected: only the team can open them (a sign-in first), unless this is a demo with made-up data\nGot: anyone with the link can read them` };
+}
+const samePaths = (origin: string, urls: string[], want: RegExp, max = 8) => {
+  const host = new URL(origin).hostname.replace(/^www\./, "");
+  return [...new Set(urls.flatMap((u) => { try { const x = new URL(u, origin); return x.hostname.replace(/^www\./, "") === host && want.test(x.pathname) ? [x.pathname] : []; } catch { return []; } }))].slice(0, max);
+};
+
 /** Judges one signed-out request. Pure. */
 export function judgeSignedOut(p: AccessProbe): AccessProblem | undefined {
-  if (p.status >= 400 || p.status === 0) return undefined;
-  if (SIGN_IN_PATH.test(p.finalPath)) return undefined; // sent to the sign-in page
-  if (/<input[^>]+type=["']?password/i.test(p.body)) return undefined; // the page itself shows a sign-in form
+  if (!isServingContent(p)) return undefined;
   return { path: p.path, kind: "signed_out_open", severity: "high",
     title: `Account page open without signing in: ${p.path}`,
     detail: `${p.path} answered HTTP ${p.status} to a visitor with no session and did not send them to a sign-in page or show a sign-in form.\nExpected: the page asks the visitor to sign in (a redirect to sign-in or a sign-in form)\nGot: its content is served to a signed-out visitor` };
@@ -83,19 +115,40 @@ export async function linksOf(browser: Browser, urls: string[], opts: { deadline
 }
 
 /** GET requests with no cookies (a visitor who is not signed in). */
-export async function fetchSignedOut(browser: Browser, origin: string, paths: string[], opts: { timeoutMs?: number; deadline?: number } = {}): Promise<AccessProbe[]> {
+export async function fetchSignedOut(browser: Browser, origin: string, paths: string[], opts: FetchOptions = {}): Promise<AccessProbe[]> {
   const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   try { return await fetchWith(ctx, origin, paths, opts); } finally { await ctx.close().catch(() => {}); }
 }
 
-async function fetchWith(ctx: BrowserContext, origin: string, paths: string[], opts: { timeoutMs?: number; deadline?: number }): Promise<AccessProbe[]> {
+/** `raw`: only the server's answer is read, the page is not opened in the browser (for checks about the session cookies). */
+interface FetchOptions { timeoutMs?: number; deadline?: number; raw?: boolean }
+
+/** The page as its visitor sees it, after its scripts have run and its own requests were answered. */
+async function seen(ctx: BrowserContext, origin: string, p: AccessProbe): Promise<AccessProbe> {
+  const page = await ctx.newPage();
+  try {
+    const went = await gotoResilient(page, new URL(p.path, origin).toString(), { attempts: 2, timeout: 15_000 });
+    if (went.error) return { ...p, status: 0 }; // not opened: not judged
+    await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    const read = () => Promise.all([page.content(), page.locator("body").innerText({ timeout: 5000 })]);
+    // The page can move on (to sign in) while it is being read: read it again where it arrived.
+    const [dom, text] = await read().catch(async () => { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}); return read(); });
+    return { ...p, finalPath: new URL(page.url()).pathname, body: p.body + "\n" + dom.slice(0, 600_000), text: text.slice(0, 100_000) };
+  } catch { return { ...p, status: 0 }; } finally { await page.close().catch(() => {}); }
+}
+
+async function fetchWith(ctx: BrowserContext, origin: string, paths: string[], opts: FetchOptions): Promise<AccessProbe[]> {
   const out: AccessProbe[] = [];
-  for (const p of paths) {
-    if (opts.deadline && Date.now() > opts.deadline) break;
+  const one = async (p: string): Promise<AccessProbe> => {
     const r = await ctx.request.get(new URL(p, origin).toString(), { maxRedirects: 5, timeout: opts.timeoutMs ?? 15_000, failOnStatusCode: false }).catch(() => undefined);
-    if (!r) { out.push({ path: p, status: 0, finalPath: p, body: "" }); continue; }
-    const body = (await r.text().catch(() => "")).slice(0, 300_000);
-    out.push({ path: p, status: r.status(), finalPath: new URL(r.url()).pathname, body });
+    if (!r) return { path: p, status: 0, finalPath: p, body: "" };
+    const answer: AccessProbe = { path: p, status: r.status(), finalPath: new URL(r.url()).pathname, body: (await r.text().catch(() => "")).slice(0, 300_000) };
+    return !opts.raw && isServingContent(answer) && /html/i.test(r.headers()["content-type"] ?? "") ? seen(ctx, origin, answer) : answer;
+  };
+  for (let i = 0; i < paths.length; i += 3) { // three at a time, in order
+    if (opts.deadline && Date.now() > opts.deadline) break;
+    out.push(...await Promise.all(paths.slice(i, i + 3).map(one)));
   }
   return out;
 }
@@ -120,7 +173,7 @@ export async function signInFor(browser: Browser, origin: string, creds: { email
 }
 
 /** Account A's session requests the account pages; B's e-mail in any of them is a problem. */
-export async function fetchAsAccount(browser: Browser, origin: string, storageState: Awaited<ReturnType<BrowserContext["storageState"]>>, paths: string[], opts: { deadline?: number } = {}): Promise<AccessProbe[]> {
+export async function fetchAsAccount(browser: Browser, origin: string, storageState: Awaited<ReturnType<BrowserContext["storageState"]>>, paths: string[], opts: FetchOptions = {}): Promise<AccessProbe[]> {
   const ctx = await browser.newContext({ storageState });
   try { return await fetchWith(ctx, origin, paths, opts); } finally { await ctx.close().catch(() => {}); }
 }
@@ -128,11 +181,13 @@ export async function fetchAsAccount(browser: Browser, origin: string, storageSt
 export interface AccessResult { ran: boolean; note: string; paths: string[]; problems: AccessProblem[] }
 
 export async function checkSignedOut(browser: Browser, origin: string, urls: string[], opts: { deadline?: number } = {}): Promise<AccessResult> {
-  const paths = candidatePaths(origin, urls);
-  if (!paths.length) return { ran: true, note: "no account pages found on the site", paths, problems: [] };
+  const business = samePaths(origin, urls, BUSINESS_PAGE), paths = candidatePaths(origin, urls);
+  const open = business.length < 3 ? undefined : await fetchSignedOut(browser, origin, ["/", ...business], opts).then(([home, ...rest]) => home && judgeBusinessOpen(home, rest));
+  if (!paths.length) return { ran: true, note: open ? `no account pages found; ${business.length} business page(s) open without signing in` : "no account pages found on the site", paths, problems: open ? [open] : [] };
   const probes = await fetchSignedOut(browser, origin, paths, opts);
-  const problems = probes.map(judgeSignedOut).filter((x): x is AccessProblem => !!x);
-  return { ran: true, note: `${paths.length} account page(s) requested without a session; ${problems.length} open to a signed-out visitor`, paths, problems };
+  const problems = [...probes.map(judgeSignedOut), open].filter((x): x is AccessProblem => !!x);
+  const unread = paths.length - probes.filter((p) => p.status !== 0).length;
+  return { ran: true, note: `${paths.length} account page(s) opened without a session; ${problems.length} open to a signed-out visitor${unread ? `; ${unread} could not be read and not judged` : ""}`, paths, problems };
 }
 
 /** Administrator areas: a regular account must not open these. */
@@ -154,7 +209,7 @@ export async function checkRegularAccount(browser: Browser, origin: string, a: {
   const sa = await signInFor(browser, origin, a);
   if (!sa) return { ran: false, note: "not run: the regular account could not sign in through the site's form", paths, problems: [] };
   const probes = await fetchAsAccount(browser, origin, sa.storageState, paths, opts);
-  const problems: AccessProblem[] = probes.filter(isServingContent).map((p) => ({ path: p.path, kind: "admin_for_regular" as const, severity: "high" as const,
+  const problems: AccessProblem[] = probes.filter((p) => isServingContent(p) && ADMIN_PAGE.test(p.finalPath)).map((p) => ({ path: p.path, kind: "admin_for_regular" as const, severity: "high" as const,
     title: `Administrator page open to a regular account: ${p.path}`,
     detail: `Signed in as a regular (non-administrator) account, the page ${p.path} answered HTTP ${p.status} with its content.\nExpected: the page refuses a regular account (403, or a redirect)\nGot: the administrator page is served` }));
   return { ran: true, note: `${paths.length} administrator page(s) requested as a regular account; ${problems.length} served to it`, paths, problems };
@@ -164,7 +219,8 @@ export async function checkRegularAccount(browser: Browser, origin: string, a: {
  * Log-out: signs in, checks an account page opens, signs out through the site's own log-out link (a GET), then asks the
  * account pages again with the same session cookies. If they still open, the log-out did not end the session.
  */
-export async function checkLogout(browser: Browser, origin: string, a: { email: string; password: string }, urls: string[], opts: { deadline?: number } = {}): Promise<AccessResult> {
+export async function checkLogout(browser: Browser, origin: string, a: { email: string; password: string }, urls: string[], limits: { deadline?: number } = {}): Promise<AccessResult> {
+  const opts = { ...limits, raw: true }; // about the session cookies: a token the browser still holds is not the server's session
   const host = new URL(origin).hostname.replace(/^www\./, "");
   const logout = [...new Set(urls)].map((u) => { try { return new URL(u, origin); } catch { return undefined; } })
     .filter((x): x is URL => !!x && x.hostname.replace(/^www\./, "") === host && /log-?out|sign-?out/i.test(x.pathname))

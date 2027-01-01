@@ -32,7 +32,7 @@ export async function crossAccountWrite(browser: Browser, origin: string, urls: 
   if (!sa || !sb) return { ran: false, note: `not run: ${!sa ? "account A" : "account B"} could not sign in through the site's form`, problems: [] };
   // The page that shows B's address, as A sees it.
   const paths = candidatePaths(origin, urls).slice(0, 12);
-  const asA = await fetchAsAccount(browser, origin, sa.storageState, paths, opts);
+  const asA = await fetchAsAccount(browser, origin, sa.storageState, paths, { ...opts, raw: true });
   const bPage = asA.find((p) => p.body.toLowerCase().includes(b.email.toLowerCase()));
   if (!bPage) return { ran: false, note: "not run: no page showed account B's address to account A", problems: [] };
   const ctx = await browser.newContext({ storageState: sa.storageState });
