@@ -5,7 +5,9 @@
  *
  * - NEEDS_VERIFICATION: seen once, not re-checked. OPEN: reproduced in a fresh browser, or seen in two runs in a row.
  * - REOPENED: seen again after RESOLVED. INTERMITTENT: comes and goes (at least 3 changes in the last 10 runs that
- *   checked it, or a re-check that does not reproduce what other runs saw).
+ *   checked it, or a re-check that does not reproduce what was confirmed before, or was seen in at least 3 runs).
+ * - NOT_REPRODUCED: seen, but the re-check in a fresh browser worked. Not counted as a defect, also when a second run
+ *   sees it once more: the re-check says both times that the site works.
  * - RESOLVED: only when a run re-checked the same place with the same kind of check and did not see it. A run that did
  *   not check it changes nothing.
  * - FALSE_POSITIVE, WONT_FIX: set by a person; runs never change them. A FALSE_POSITIVE that a rule set (`auto`) is judged
@@ -26,6 +28,8 @@ export function isIntermittent(h: HistoryEntry[]): boolean {
   let changes = 0; for (let i = 1; i < s.length; i++) if (s[i] !== s[i - 1]) changes++;
   return changes >= 3;
 }
+/** Real although a re-check did not reproduce it: confirmed at some time, or seen in at least 3 of the last 10 runs that checked it. */
+const comesAndGoes = (h: HistoryEntry[]) => h.some((x) => x.confidence === "confirmed") || h.filter((x) => x.covered).slice(-10).filter((x) => x.seen).length >= 3;
 /**
  * The next lifecycle status. `seen`: this run observed it (with `confidence`). `covered`: this run re-checked the place
  * where it was (same page and same kind of check), so not seeing it there means it is gone. Not covered: unchanged.
@@ -49,13 +53,15 @@ export function nextStatus(prev: Lifecycle | undefined, o: { seen: boolean; conf
       // Not re-checked in this run: confirmed by repetition when the previous covered run saw it too.
       const last = h.filter((x) => x.covered).slice(0, -1).at(-1); // the previous covered run (the history ends with this one)
       if (prev && ACTIVE.includes(prev)) return { status: prev, reason: "seen again" };
+      // Back again after a re-check could not reproduce it: a defect only when it was confirmed once or keeps coming back.
+      if (h.some((x) => x.confidence === "not_reproduced") || prev === "NOT_REPRODUCED") return comesAndGoes(h)
+        ? { status: "INTERMITTENT", reason: "seen again in a later run; a re-check in a fresh browser did not reproduce it: it comes and goes" }
+        : { status: "NEEDS_VERIFICATION", reason: "seen again, but an earlier re-check in a fresh browser did not reproduce it: not confirmed" };
       if (prev === "RESOLVED") return { status: "REOPENED", reason: "seen again after it was resolved" };
-      // Back again after a re-check could not reproduce it: it comes and goes (the same verdict as when this run re-checks it).
-      if (prev === "NOT_REPRODUCED") return { status: "INTERMITTENT", reason: "seen again in a later run; a re-check in a fresh browser did not reproduce it: it comes and goes" };
       if (last?.seen) return { status: "OPEN", reason: "seen in two runs in a row" };
       return { status: "NEEDS_VERIFICATION", reason: "seen once, not re-checked yet (a temporary error is possible)" };
     }
-    if (o.confidence === "not_reproduced") return prev && (ACTIVE.includes(prev) || prev === "NOT_REPRODUCED" || prev === "RESOLVED")
+    if (o.confidence === "not_reproduced") return prev === "OPEN" || prev === "REOPENED" || comesAndGoes(h)
       ? { status: "INTERMITTENT", reason: "seen in more than one run, but a re-check in a fresh browser does not reproduce it: it comes and goes" }
       : { status: "NOT_REPRODUCED", reason: "seen, but did not happen again in a fresh browser" };
     return { status: prev && ACTIVE.includes(prev) ? prev : "SUSPECTED", reason: "a judgment (layout, AI, missing content): needs a person to look" };

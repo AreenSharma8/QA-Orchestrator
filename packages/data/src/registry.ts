@@ -1,3 +1,4 @@
+import { releaseOf, tierOf, type Release } from "@qa/core/release.ts";
 import fs from "node:fs";
 import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
@@ -36,6 +37,8 @@ export interface RegistryCounts {
   /** Informational: third-party errors, suggestions, AI checks, performance measurements. */
   informational: number; total: number;
   thisRun: { seen: number; new: number; reopened: number; resolved: number; persistent: number };
+  /** Can the site launch? (core/release.ts) Missing in runs from before it existed: sessionRegistry adds it. */
+  release?: Release;
 }
 export const bugId = (n: number) => `BUG-${String(n).padStart(4, "0")}`;
 
@@ -54,10 +57,11 @@ export function coverageOf(outDir: string): RunCoverage {
   const ex = path.join(outDir, "explore");
   const map = readJson<{ pages?: { path: string; a11y?: { error?: string } }[] }>(path.join(ex, "site-map.json"), {});
   for (const p of map.pages ?? []) { c.visited.add(routeTemplate(p.path)); if (p.a11y && !p.a11y.error) c.a11y.add(routeTemplate(p.path)); }
-  const g = readJson<{ survey?: { results?: { name: string; result: string; step?: string }[]; signUp?: { name: string; result: string }[] }; site?: { journey?: { name: string; result: string }[]; loginGate?: { name: string; result: string }[] }; states?: unknown[] } | null>(path.join(ex, "graph.json"), null);
+  const g = readJson<{ survey?: { results?: { name: string; result: string; step?: string; details?: string[] }[]; signUp?: { name: string; result: string }[] }; site?: { journey?: { name: string; result: string }[]; loginGate?: { name: string; result: string }[] }; states?: unknown[] } | null>(path.join(ex, "graph.json"), null);
   if (g) {
     c.explore = true;
-    for (const r of g.survey?.results ?? []) if (r.result === "pass") c.passedCases.add(normalizeText(r.name.replace(/^TC-\d+\s+/, "")));
+    // A page that opened and only logged errors did open: an older "does not open" finding about it is answered.
+    for (const r of g.survey?.results ?? []) if (r.result === "pass" || (r.step === "page_opens" && /^console errors: /.test(r.details?.[0] ?? ""))) c.passedCases.add(normalizeText(r.name.replace(/^TC-\d+\s+/, "")));
     for (const r of g.survey?.signUp ?? []) if (r.result === "pass") c.passedJourney.add(`signup:${normalizeText(r.name)}`);
     for (const r of g.site?.journey ?? []) if (r.result === "pass") c.passedJourney.add(normalizeText(r.name));
     for (const r of g.site?.loginGate ?? []) if (r.result === "pass") c.gateClosed.add(routeTemplate(r.name.replace(/^Signed out:\s*/, "")));
@@ -77,6 +81,9 @@ export function coverageOf(outDir: string): RunCoverage {
   // Off-site links the link check got a definite answer for (a broken link that now opens is gone).
   const lk = readJson<{ ran?: boolean; results?: { url: string; result: string }[] } | null>(path.join(outDir, "links.json"), null);
   if (lk?.ran) c.links = new Set((lk.results ?? []).filter((r) => ["ok", "restricted", "broken"].includes(r.result)).map((r) => normalizeText(r.url)));
+  // Pages opened again the way a refresh does (a page that now opens is fixed).
+  const rf = readJson<{ ran?: boolean; checked?: string[] } | null>(path.join(outDir, "refresh.json"), null);
+  if (rf?.ran) c.refreshed = new Set((rf.checked ?? []).map(routeTemplate));
   // API operations the contract check judged in this run (a contract defect not seen again there is gone).
   const ctr = readJson<{ ran?: boolean; results?: { operation: string }[] } | null>(path.join(outDir, "contract.json"), null);
   if (ctr?.ran) c.contract = new Set((ctr.results ?? []).map((r) => r.operation));
@@ -162,7 +169,31 @@ export function candidatesOf(outDir: string, host: string): Candidate[] {
   const pages = new Map<string, number>(); // the worst status each page (route template) answered in this run
   for (const n of log) if (n.type === "document" && n.status) { const r = routeTemplate(n.url); pages.set(r, Math.max(pages.get(r) ?? 0, n.status)); }
   const siteHosts = runBackendHosts(outDir, host); // the site's backend on other addresses is first-party too
-  return groupRun(defects.map((d) => triage(d, { host, siteHosts, request: (id) => net.get(id), pageStatus: (r) => pages.get(r) })));
+  const out = groupRun(defects.map((d) => triage(d, { host, siteHosts, request: (id) => net.get(id), pageStatus: (r) => pages.get(r) })));
+  // Pages that break on a refresh are one defect for the site (refresh-check.ts): their separate 404 answers are the same thing.
+  const rf = readJson<{ broken?: string[]; linked?: string[] } | null>(path.join(outDir, "refresh.json"), null);
+  const same = new Set(rf?.broken?.length ? [...rf.broken, ...(rf.linked ?? [])].map(routeTemplate) : []);
+  return out.map((c) => (c.check === "http_404" && c.firstParty && same.has(c.route) ? { ...c, falsePositive: 'the same problem as "Pages break when refreshed or opened from a link", counted there' } : c));
+}
+
+/**
+ * A known defect this run did not see, judged by today's rules. Rules improve, and a finding kept from an earlier run must
+ * not hold up a launch by a rule that no longer exists. The raw finding is read again from the run that last saw it:
+ * - same defect today: its severity of today, or the reason it is now known to be a false alarm;
+ * - read as something else that is not counted, or that the registry has on its own: no longer a defect here;
+ * - read as something else that is real and not listed: it stays, with that severity.
+ * Undefined when that run's files are gone or nothing changed: the row stays as it is.
+ */
+export function rejudge(outDir: string, project: string, p: Pick<RegistryRow, "fingerprint" | "fingerprint_v2" | "severity">, defectIds: string[], known: (c: Candidate) => boolean): { falsePositive?: string; severity?: Severity; reason?: string } | undefined {
+  if (!defectIds.length || !fs.existsSync(path.join(outDir, "defects.json"))) return undefined;
+  const mine = candidatesOf(outDir, project).filter((c) => c.defectIds.some((id) => defectIds.includes(id)));
+  if (!mine.length) return undefined;
+  const same = mine.find((c) => c.fingerprint === (p.fingerprint_v2 ?? p.fingerprint) || c.legacyFingerprint === p.fingerprint);
+  if (same && !same.falsePositive) return same.severity === p.severity ? undefined : { severity: same.severity, reason: same.severityReason };
+  const left = same ? [same] : mine.filter((c) => !known(c));
+  const real = left.find((c) => !c.falsePositive && c.firstParty && c.severity !== "INFO"); // the most severe first
+  if (!real) { const c = left[0] ?? mine[0]!; return { falsePositive: c.falsePositive ?? `today's rules read it as "${c.title}": ${c.severityReason}` }; }
+  return real.severity === p.severity ? undefined : { severity: real.severity, reason: real.severityReason };
 }
 
 /** Counts every screen and report uses: computed here only, from registry rows. */
@@ -203,6 +234,11 @@ export function scopedCoverage(cov: RunCoverage, modules?: string[]): RunCoverag
 /** One testing module's result in one run (the run's snapshot carries these; screens and reports read them). */
 export interface ModuleResult { id: ModuleId; label: string; support: Support; selected: boolean; ran: boolean; status: ModuleStatus; active: number; unconfirmed: number; detail: string; /** Execution accounting (results.json), when the run has it. */ tests?: CoverageSummary }
 const counted = (r: RegistryRow) => ACTIVE.includes(r.status) && r.first_party && r.severity !== "INFO" && !["content", "ai", "performance"].includes(r.category);
+/** The launch decision of the run in `outDir` (core/release.ts), with what only its files know: whether it could sign in. */
+export function runRelease(outDir: string, rows: (Pick<RegistryRow, "status" | "first_party" | "severity" | "category" | "check_id"> & { seenThisRun?: boolean })[], modules?: ModuleResult[]): Release {
+  const s = readJson<{ signIn?: { ok?: boolean; note?: string } } | null>(path.join(outDir, "explore", "graph.json"), null)?.signIn;
+  return releaseOf(rows, modules, { signInFailed: !!s && !s.ok && !/^no sign-up or sign-in form/.test(s.note ?? "") });
+}
 /** What each module did in the run in `outDir`, from the run's own files: a module that did not run is never PASSED. */
 export function moduleResults(outDir: string, rows: RunDefect[], modules?: string[]): ModuleResult[] {
   const sel = selectedModules(modules ? { modules } : undefined), cov = coverageOf(outDir), results = readResults(outDir);
@@ -224,6 +260,8 @@ export function moduleResults(outDir: string, rows: RunDefect[], modules?: strin
   return MODULES.map((m) => {
     const mine = rows.filter((r) => r.first_party && moduleOf({ category: r.category, check: r.check_id, route: r.route, request: r.request }) === m.id);
     const active = mine.filter(counted).length;
+    // FAILED is for problems users meet; a module with only small improvements for later is a WARNING (core/release.ts).
+    const failing = mine.filter((r) => counted(r) && tierOf(r) !== "later").length, small = active - failing;
     // Only what this run saw: a single sighting in an old run is not work for today's reader.
     const unconfirmed = mine.filter((r) => r.seenThisRun && !counted(r) && (r.status === "NEEDS_VERIFICATION" || (ACTIVE.includes(r.status) && r.category === "performance"))).length;
     // A module that produced a finding in this run evidently ran, whatever its files say.
@@ -240,13 +278,13 @@ export function moduleResults(outDir: string, rows: RunDefect[], modules?: strin
       // below the defect threshold, still to verify). A failed check without a confirmed defect makes the module WARNING.
       const c = summarize(acc), failedChecks = acc.filter((t) => t.status === "FAILED").length;
       const soft = acc.filter((t) => t.status === "INCONCLUSIVE" || t.status === "FLAKY").length;
-      const verdict = evaluateModule({ selected, accessAvailable: true, supported: true, planned: c.planned, complete: c.executed + c.carriedOver, mandatoryFailures: 0, unresolvedFindings: active, inconclusive: (active ? 0 : failedChecks) + soft + unconfirmed });
+      const verdict = evaluateModule({ selected, accessAvailable: true, supported: true, planned: c.planned, complete: c.executed + c.carriedOver, mandatoryFailures: 0, unresolvedFindings: failing, inconclusive: (active ? 0 : failedChecks) + soft + unconfirmed + small });
       const notRun = acc.filter((t) => (t.status === "SKIPPED" && !t.carriedOver) || t.status === "BLOCKED");
       const detail = verdict === "NOT_TESTED" ? (notRun[0]?.reason ?? how)
         : `${c.executed} of ${c.planned} test(s) run in this run${c.carriedOver ? `, ${c.carriedOver} reused from an earlier run (page unchanged, not re-tested)` : ""}${notRun.length ? `, ${notRun.length} not run` : ""}: ${c.passed} passed, ${c.failed} failed${c.failed && !active ? " (none confirmed as a defect)" : ""}${c.inconclusive ? `, ${c.inconclusive} inconclusive` : ""}${c.flaky ? `, ${c.flaky} flaky` : ""}; ${active} confirmed defect(s)${unconfirmed ? `, ${unconfirmed} to verify or measured as poor` : ""}`;
       return { id: m.id, label: m.label, support: m.support, selected, ran: verdict !== "NOT_TESTED", status: verdict, active, unconfirmed, detail, tests: c };
     }
-    const status = moduleStatus(m, { selected, ran: selected && didRun, active, unconfirmed });
+    const status = moduleStatus(m, { selected, ran: selected && didRun, active: failing, unconfirmed: unconfirmed + small });
     const detail = !selected ? "not selected for this run" : m.support === "requires_access" || m.support === "not_available" ? `needs ${m.needs}` : !didRun ? how : `${ranFiles ? how : "findings in this run"}; ${active} confirmed defect(s)${unconfirmed ? `, ${unconfirmed} to verify or measured as poor` : ""}`;
     return { id: m.id, label: m.label, support: m.support, selected, ran: selected && didRun, status, active, unconfirmed, detail };
   });
@@ -307,9 +345,17 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
       const covered = coveredBy({ category: p.category, check: p.check_id, element: p.element, route: p.route, pages: p.pages, request: p.request ?? undefined }, cov);
       const history = [...p.history, { run: o.sessionId, at, seen: false, covered } as HistoryEntry].slice(-20);
       const ns = nextStatus(p.status, { seen: false, covered, auto: !p.manual }, history);
-      if (ns.status === "FALSE_POSITIVE" && p.status_reason) ns.reason = p.status_reason; // keep why, in words
-      const row = (await c.query(`UPDATE app_defect_registry SET status=CASE WHEN manual THEN status ELSE $4 END, status_reason=CASE WHEN manual THEN status_reason ELSE $5 END, history=$6, updated_at=now()
-        WHERE workspace_id=$1 AND project=$2 AND fingerprint=$3 RETURNING *`, [o.workspaceId, project, p.fingerprint, ns.status, ns.reason, JSON.stringify(history)])).rows[0] as RegistryRow;
+      // Still counted from an earlier run only: judged again by today's rules, from that run's own files.
+      let severity = p.severity, severityReason = p.severity_reason;
+      if (!p.manual && [...ACTIVE, "NEEDS_VERIFICATION", "SUSPECTED"].includes(ns.status) && p.last_session && p.last_session !== o.sessionId) {
+        const ids = (await c.query("SELECT defect_ids FROM app_defect_observations WHERE workspace_id=$1 AND project=$2 AND fingerprint=$3 AND session_id=$4", [o.workspaceId, project, p.fingerprint, p.last_session])).rows[0]?.defect_ids as string[] | undefined;
+        const now = rejudge(path.join(path.dirname(o.outDir), p.last_session), project, p, ids ?? [], (k) => [k.fingerprint, k.legacyFingerprint].some((f) => byV2.has(f) || prev.has(f)) || candidates.some((x) => x.fingerprint === k.fingerprint));
+        if (now?.falsePositive) { ns.status = "FALSE_POSITIVE"; ns.reason = now.falsePositive; }
+        else if (now?.severity) { severity = now.severity; severityReason = now.reason ?? severityReason; }
+      }
+      if (p.status === "FALSE_POSITIVE" && p.status_reason) ns.reason = p.status_reason; // keep why, in words
+      const row = (await c.query(`UPDATE app_defect_registry SET status=CASE WHEN manual THEN status ELSE $4 END, status_reason=CASE WHEN manual THEN status_reason ELSE $5 END, history=$6, severity=$7, severity_reason=$8, updated_at=now()
+        WHERE workspace_id=$1 AND project=$2 AND fingerprint=$3 RETURNING *`, [o.workspaceId, project, p.fingerprint, ns.status, ns.reason, JSON.stringify(history), severity, severityReason])).rows[0] as RegistryRow;
       // Evidence of the retest that closed it: which place the run re-checked without seeing it (so a RESOLVED is auditable).
       const retestEvidence = covered ? [`re-checked ${p.pages.length ? p.pages.slice(0, 5).join(", ") : p.route || p.element || "the same place"} with the ${p.category}/${p.check_id} check; not seen`] : [];
       for (const e of eventsFor(p.status, { status: row.status, reason: row.status_reason }, o.sessionId, at, retestEvidence)) await event(p.fingerprint, e);
@@ -321,7 +367,7 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
     out.sort((a, b) => a.bug_no - b.bug_no);
     // Execution accounting first (results.json), so the module verdicts below read it.
     writeResults(o.outDir, buildResults(o.outDir, o.sessionId, project, o.modules));
-    const counts = countsOf(out), modules = moduleResults(o.outDir, out, o.modules);
+    const modules = moduleResults(o.outDir, out, o.modules), counts = { ...countsOf(out), release: runRelease(o.outDir, out, modules) };
     writeSteady(path.join(o.outDir, "registry.json"), JSON.stringify({ sessionId: o.sessionId, project, generatedAt: new Date().toISOString(), triageVersion: TRIAGE_VERSION, scanProfile: o.scanProfile ?? null, modulesSelected: o.modules ?? null, modules, counts, defects: out }, null, 2));
     return { rows: out, counts, modules };
   } catch (e) { await c.query("ROLLBACK").catch(() => {}); throw e; } finally { c.release(); }
@@ -330,12 +376,24 @@ export async function reconcileRun(o: { workspaceId: string; project: string; se
 /** The registry as one run left it (its snapshot), or rebuilt from the database when the snapshot is missing. */
 export async function sessionRegistry(workspaceId: string, sessionId: string, outDir: string): Promise<{ counts: RegistryCounts; defects: RunDefect[]; project: string; modules: ModuleResult[]; scanProfile?: string | null } | undefined> {
   const snap = readJson<{ counts: RegistryCounts; defects: RunDefect[]; project: string; modules?: ModuleResult[]; modulesSelected?: string[] | null; scanProfile?: string | null } | null>(path.join(outDir, "registry.json"), null);
-  if (snap) return { ...snap, modules: snap.modules ?? moduleResults(outDir, snap.defects, snap.modulesSelected ?? undefined) };
+  if (snap) { const modules = snap.modules ?? moduleResults(outDir, snap.defects, snap.modulesSelected ?? undefined); return { ...snap, modules, counts: { ...snap.counts, release: runRelease(outDir, snap.defects, modules) } }; }
   const rows = (await db().query(`SELECT r.*, o.seen, o.defect_ids FROM app_defect_observations o JOIN app_defect_registry r USING (workspace_id, project, fingerprint)
     WHERE o.workspace_id=$1 AND o.session_id=$2 ORDER BY r.bug_no`, [workspaceId, sessionId])).rows as (RegistryRow & { seen: boolean; defect_ids: string[] })[];
   if (!rows.length) return undefined;
   const defects: RunDefect[] = rows.map((r) => ({ ...r, bug: bugId(r.bug_no), seenThisRun: r.seen, change: "unchanged", defectIds: r.defect_ids }));
-  return { counts: countsOf(defects), defects, project: rows[0].project, modules: moduleResults(outDir, defects) };
+  const modules = moduleResults(outDir, defects);
+  return { counts: { ...countsOf(defects), release: runRelease(outDir, defects, modules) }, defects, project: rows[0].project, modules };
+}
+
+const verdicts = new Map<string, Release["verdict"]>();
+/** The launch decision of a finished run, from its local snapshot (null: none here). Kept until a person changes a defect of it. */
+export function snapshotVerdict(outDir: string): Release["verdict"] | null {
+  const had = verdicts.get(outDir);
+  if (had !== undefined) return had;
+  const s = readJson<{ defects?: RunDefect[]; modules?: ModuleResult[]; modulesSelected?: string[] | null } | null>(path.join(outDir, "registry.json"), null);
+  const v = s?.defects ? runRelease(outDir, s.defects, s.modules ?? moduleResults(outDir, s.defects, s.modulesSelected ?? undefined)).verdict : null;
+  if (v) verdicts.set(outDir, v);
+  return v;
 }
 
 /** The whole registry of a project (current state). */
@@ -355,9 +413,9 @@ export async function setManualStatus(workspaceId: string, project: string, bugN
   return row;
 }
 /** The chat's closing message of a run. Only confirmed defects are named: the number every screen and report shows. */
-export function finishedText(pages: number, requests: number, c: Pick<RegistryCounts, "active" | "bySeverity">): string {
+export function finishedText(pages: number, requests: number, c: Pick<RegistryCounts, "active" | "bySeverity" | "release">): string {
   const by = (["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const).filter((x) => c.bySeverity[x]).map((x) => `${c.bySeverity[x]} ${x.toLowerCase()}`).join(", ");
-  return `Run finished across ${pages} page(s) and ${requests} requests: ${c.active ? `${c.active} confirmed defect${c.active === 1 ? "" : "s"} (${by})` : "no confirmed defects"}.`;
+  return `Run finished across ${pages} page(s) and ${requests} requests: ${c.active ? `${c.active} confirmed defect${c.active === 1 ? "" : "s"} (${by})` : "no confirmed defects"}.${c.release ? ` ${c.release.headline}.` : ""}`;
 }
 /**
  * Puts a defect's new status into the latest run's report (its snapshot, module results and summary), so the report,
@@ -369,7 +427,8 @@ export async function syncSnapshot(sessionId: string, outDir: string, rows: Regi
   let hit = false;
   for (const row of rows) { const d = reg.defects.find((x) => x.bug_no === row.bug_no); if (d) { Object.assign(d, { status: row.status, status_reason: row.status_reason, severity: row.severity, severity_reason: row.severity_reason, manual: row.manual }); hit = true; } }
   if (!hit) return false;
-  reg.counts = countsOf(reg.defects); reg.modules = moduleResults(outDir, reg.defects, reg.modulesSelected ?? undefined);
+  verdicts.delete(outDir);
+  reg.modules = moduleResults(outDir, reg.defects, reg.modulesSelected ?? undefined); reg.counts = { ...countsOf(reg.defects), release: runRelease(outDir, reg.defects, reg.modules) };
   writeSteady(file, JSON.stringify(reg, null, 2));
   const sum = readJson<Record<string, unknown> | null>(path.join(outDir, "summary.json"), null);
   if (sum) writeSteady(path.join(outDir, "summary.json"), JSON.stringify({ ...sum, registry: reg.counts }, null, 2));

@@ -198,7 +198,8 @@ test("testing modules: the run's snapshot gives each module a status; unselected
   const { checkConsistency } = await import("@qa/data/consistency.ts");
   const r = await run("s9", [contrast("D1", "/about")], { a11y: ["/about", "/contact"] }, ["accessibility", "seo", "load"]);
   const st = Object.fromEntries(r.modules.map((m) => [m.id, m.status]));
-  assert.equal(st.accessibility, "FAILED", "axe-core ran and the contrast defect is confirmed");
+  assert.equal(st.accessibility, "WARNING", "a confirmed defect, but a small one: only problems users meet make a module FAILED");
+  assert.equal(r.modules.find((m) => m.id === "accessibility")!.active, 1, "it is still counted"); assert.equal(r.counts.release!.verdict, "not_enough_tested", "without functional tests there is no launch decision");
   assert.equal(st.seo, "NOT_TESTED", "selected, but the SEO checks did not run");
   assert.equal(st.load, "NOT_TESTED", "not available in this version");
   assert.equal(st.functional, "NOT_SELECTED"); assert.equal(st.infrastructure, "NOT_SELECTED");
@@ -211,11 +212,15 @@ test("testing modules: the run's snapshot gives each module a status; unselected
   assert.equal(r.modules.reduce((n, m) => n + m.active, 0), r.counts.active);
 });
 
-test("intermittent: back in a later run but never reproduced on re-check — the same verdict whether or not that run re-checked", () => {
+test("never reproduced on re-check: not a defect after a second sighting; intermittent once confirmed before or seen in three runs", () => {
   const h = (...seen: boolean[]) => seen.map((s, i) => ({ run: `r${i}`, at: "", seen: s, covered: true }) as HistoryEntry);
   assert.equal(nextStatus(undefined, { seen: true, confidence: "not_reproduced", covered: true }, h(true)).status, "NOT_REPRODUCED", "first time: not reproduced, not counted");
-  assert.equal(nextStatus("NOT_REPRODUCED", { seen: true, confidence: "not_reproduced", covered: true }, h(true, true)).status, "INTERMITTENT", "seen again, re-checked, still not reproducible");
-  assert.equal(nextStatus("NOT_REPRODUCED", { seen: true, confidence: "observed", covered: true }, h(true, true)).status, "INTERMITTENT", "seen again without a re-check: same verdict, not OPEN");
+  assert.equal(nextStatus("NOT_REPRODUCED", { seen: true, confidence: "not_reproduced", covered: true }, h(true, true)).status, "NOT_REPRODUCED", "seen again, and the re-check worked again (amon-sharma's blog card)");
+  assert.equal(nextStatus("NOT_REPRODUCED", { seen: true, confidence: "not_reproduced", covered: true }, h(true, true, true)).status, "INTERMITTENT", "a third run sees it: it keeps coming back");
+  assert.equal(nextStatus("INTERMITTENT", { seen: true, confidence: "not_reproduced", covered: true }, h(true, true)).status, "NOT_REPRODUCED", "counted by the old rule: corrected");
+  assert.equal(nextStatus("RESOLVED", { seen: true, confidence: "not_reproduced", covered: true }, [{ run: "r0", at: "", seen: true, covered: true, confidence: "confirmed" }, ...h(false, true)]).status, "INTERMITTENT", "confirmed once before");
+  assert.equal(nextStatus("OPEN", { seen: true, confidence: "not_reproduced", covered: true }, h(true, true)).status, "INTERMITTENT");
+  assert.equal(nextStatus("NOT_REPRODUCED", { seen: true, confidence: "observed", covered: true }, h(true, true)).status, "NEEDS_VERIFICATION", "seen again without a re-check: not counted, not OPEN");
   assert.equal(nextStatus("INTERMITTENT", { seen: true, confidence: "observed", covered: true }, h(true, true, true)).status, "INTERMITTENT");
   assert.equal(nextStatus("NOT_REPRODUCED", { seen: false, covered: true }, h(true, false)).status, "RESOLVED", "checked and gone");
 });

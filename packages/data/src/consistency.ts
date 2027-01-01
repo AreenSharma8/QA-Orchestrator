@@ -48,7 +48,8 @@ export function checkConsistency(outDir: string): ConsistencyResult {
       const r = again.find((x) => x.id === m.id);
       check(!!r && r.status === m.status && r.active === m.active, `module ${m.id}: stored ${m.status} (${m.active} active), recomputed ${r?.status} (${r?.active} active)`);
       check(m.status !== "PASSED" || (m.selected && m.ran), `module ${m.id} is PASSED but did not run`);
-      check((m.status === "FAILED") === (m.active > 0 && m.selected && m.ran), `module ${m.id} is ${m.status} with ${m.active} active defect(s): FAILED must mean confirmed defects`);
+      check(m.status !== "FAILED" || (m.active > 0 && m.selected && m.ran), `module ${m.id} is FAILED with ${m.active} active defect(s): FAILED must mean confirmed defects`);
+      check(m.status !== "PASSED" || m.active === 0, `module ${m.id} is PASSED with ${m.active} active defect(s)`);
     }
     const byMod = reg.modules.reduce((n, m) => n + m.active, 0);
     check(byMod === reg.counts.active, `active defects by module add up to ${byMod}, the registry says ${reg.counts.active}`);

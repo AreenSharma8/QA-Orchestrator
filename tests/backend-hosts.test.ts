@@ -37,3 +37,9 @@ test("a backend 5xx counts against the site; the contract judges backend calls",
   assert.equal(evaluate(spec, "x", call, "lotusfrontend-demo.example.com").results.length, 0);
   assert.equal(evaluate(spec, "x", call, "lotusfrontend-demo.example.com", ["lotusbackend-demo.example.com"]).results.length, 1);
 });
+
+test("backend hosts: an app of its own on a hosting service counts when one name starts with the other", () => {
+  const call = (h: string) => [{ url: `https://${h}/api/services`, type: "xhr" }];
+  assert.deepEqual(backendHosts("pearl-professional-app.vercel.app", call("pearlsalonapp.onrender.com")), ["pearlsalonapp.onrender.com"]);
+  for (const h of ["pearlsalon.example.com", "weather.onrender.com", "pear.onrender.com"]) assert.deepEqual(backendHosts("pearl-professional-app.vercel.app", call(h)), [], h);
+});

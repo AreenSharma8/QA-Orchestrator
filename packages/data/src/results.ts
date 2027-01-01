@@ -92,6 +92,16 @@ export function buildResults(outDir: string, runId: string, host: string, module
     }
   }
 
+  // ---------------- functional: pages opened again as a refresh does (runner/refresh-check.ts) ----------------
+  if (sel.has("functional")) {
+    const rf = readJson<{ checked?: string[]; broken?: string[] } | null>(path.join(outDir, "refresh.json"), null);
+    for (const p of rf?.checked ?? []) {
+      const ok = !rf!.broken?.includes(p);
+      add({ moduleId: "functional", ruleId: "routing:refresh_404", routeTemplate: routeTemplate(p), target: p, title: `${p} opens again after a refresh`, status: ok ? "PASSED" : "FAILED", source: "rule",
+        assertions: [{ id: "opens_after_refresh", expected: "the same page", actual: ok ? "the page opened" : "HTTP 404", passed: ok }] });
+    }
+  }
+
   // ---------------- functional: the AI's quests for this site (agent.ts planQuests; run in the fixed loop) ----------------
   if (sel.has("functional")) {
     const qs = readJson<{ agent?: { quests?: { id: string; goal: string; kind: string; startPath: string; successCriteria: string; outcome: string; reason: string; bugs: string[] }[] } }>(path.join(outDir, "summary.json"), {}).agent?.quests ?? [];

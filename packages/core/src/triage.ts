@@ -57,7 +57,7 @@ export function routeTemplate(url: string | undefined): string {
 
 // Third parties: payment, analytics, ads, social, monitoring. Their failures are recorded, not counted against the site.
 const THIRD = /(razorpay|rzp\.io|stripe|paypal|paytm|phonepe|cashfree|payu|google-analytics|googletagmanager|doubleclick|googlesyndication|facebook|fbcdn|connect\.facebook|twitter|linkedin|hotjar|clarity\.ms|cloudflareinsights|segment\.io|sentry\.io|intercom|hubspot|mixpanel|amplitude|youtube|vimeo|gstatic|recaptcha)/i;
-const CONSOLE_THIRD = /(x-rtb-fingerprint|razorpay|rzp|stripe|paypal|googletag|gtag|facebook|fbevents|hotjar|clarity|cloudflareinsights|recaptcha|permissions policy violation)/i;
+const CONSOLE_THIRD = /(x-rtb-fingerprint|razorpay|rzp|stripe|paypal|googletag|gtag|facebook|fbevents|hotjar|clarity|cloudflareinsights|\/cdn-cgi\/|recaptcha|permissions policy violation)/i;
 export function isFirstParty(host: string, ctx: TriageContext): boolean {
   if (!host) return true;
   if (THIRD.test(host)) return false;
@@ -74,6 +74,7 @@ export function isFirstParty(host: string, ctx: TriageContext): boolean {
  * A host only the stem links must be called by the site's pages (fetch/XHR), so a link to a namesake is never one.
  */
 const ROLE = /(frontend|front|backend|back|webapp|web|app|client|server|api|svc|service|site|ui|www|admin|dashboard|portal|store|shop)$/;
+const APP_HOSTING = /\.(onrender\.com|vercel\.app|netlify\.app|herokuapp\.com|railway\.app|fly\.dev|azurewebsites\.net|web\.app|run\.app|workers\.dev|pages\.dev|deno\.dev|koyeb\.app|cyclic\.app|pythonanywhere\.com)$/i;
 export function siteStem(host: string): string | undefined {
   const first = host.toLowerCase().replace(/^www\./, "").split(".")[0].split(/[-_]/)[0];
   let s = first; for (let i = 0; i < 2; i++) s = s.replace(ROLE, "");
@@ -86,7 +87,11 @@ export function backendHosts(siteHost: string, calls: { url: string; type?: stri
     if (c.type !== "xhr" && c.type !== "fetch") continue;
     let h = ""; try { h = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
     if (!h || h === site || h.endsWith(`.${site}`) || THIRD.test(h)) continue;
-    if (stem && siteStem(h) === stem) out.add(h);
+    const other = siteStem(h);
+    if (stem && other === stem) out.add(h);
+    // An app of its own on a hosting service ("pearlsalonapp.onrender.com" for "pearl-professional-app.vercel.app"):
+    // one name starts with the other, at least 5 letters.
+    else if (stem && other && APP_HOSTING.test(h) && Math.min(stem.length, other.length) >= 5 && (other.startsWith(stem) || stem.startsWith(other))) out.add(h);
   }
   return [...out].sort();
 }
@@ -147,6 +152,16 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
       }
     }
   }
+  // A page that opened and only logged errors did open: what the console said is the finding, not "the page does not open".
+  // The errors are judged together, so one echo of a failed request never hides another error beside it.
+  if (d.kind === "check_failed" && d.origin?.check === "page_opens") {
+    const said = /Got:\s*console errors:\s*([^\n]+)/.exec(d.detail ?? "")?.[1]?.trim();
+    if (said) {
+      const parts = said.split(" | "), own = parts.filter((x) => !CONSOLE_THIRD.test(x)), real = own.filter((x) => !/failed to load resource/i.test(x));
+      const msg = real[0] ?? own[0] ?? parts[0];
+      return { ...triage({ ...d, kind: "console_error", title: `Console error: ${msg}`, detail: msg, origin: undefined }, ctx), defectId: d.id };
+    }
+  }
   // The browser's own console line for a failed resource repeats an HTTP error that is reported on its own. Its identity
   // is the status alone: the run keeps the first page that logged it, and parallel tabs race, so a page in the key would
   // make the same site give different defects from run to run.
@@ -166,7 +181,8 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
     const req = d.requestId !== undefined ? ctx.request?.(d.requestId) : undefined;
     const method = req?.method ?? m?.[1] ?? "GET", reqUrl = req?.url ?? (m?.[2] ? new URL(m[2], d.url || `https://${ctx.host}`).toString() : d.url);
     let host = ""; try { host = new URL(reqUrl).hostname; } catch { /* relative */ }
-    const first = isFirstParty(host, ctx), path = routeTemplate(reqUrl), status = /HTTP (\d{3})/.exec(d.title)?.[1] ?? "";
+    // /cdn-cgi/ is Cloudflare's own (its analytics beacon, its checks), served under the site's address.
+    const path = routeTemplate(reqUrl), first = isFirstParty(host, ctx) && !path.startsWith("/cdn-cgi/"), status = /HTTP (\d{3})/.exec(d.title)?.[1] ?? "";
     const isDoc = path === pageRoute, core = CORE_PATH.test(path);
     const check = d.kind === "request_failed" ? "request_failed" : `http_${status || d.kind.slice(5)}`;
     const key = [method, host || "self", path, d.kind === "request_failed" ? normalizeText(d.detail ?? "") : status];
@@ -305,6 +321,21 @@ export function triage(d: Defect & { origin?: DefectOrigin }, ctx: TriageContext
     const [sev, why] = sevOf[type] ?? sevOf[guessed] ?? ["MEDIUM", "a generated test case failed"];
     return out("functional", type, [title], pageRoute, title, sev, why, true, { title: `${stripCaseId(d.title.replace(/^Test case\s+/, ""))}` });
   }
+  // Pages that answer 404 on a refresh (runner/refresh-check.ts): one missing rule on the host, so one defect for the site.
+  if (playbook === "routing") return out("functional", `routing/${check}`, [check], pageRoute, "", "HIGH", "pages that work inside the app answer 404 on a refresh, a bookmark or a shared link", true, { title: d.title });
+  // Who can open what (runner/access-checks.ts). An account page that answers a visitor may still send them to sign in with
+  // JavaScript, so it is medium; what one account sees of another is not a matter of opinion.
+  if (playbook === "access") {
+    const sevOf: Record<string, [Severity, string]> = {
+      signed_out_open: ["MEDIUM", "an account page answers a visitor who is not signed in"],
+      other_account_visible: ["CRITICAL", "one account sees another account's details: a privacy breach"],
+      session_after_logout: ["HIGH", "the old session still opens account pages after signing out"],
+      admin_for_regular: ["HIGH", "an ordinary account opens an administrator page"],
+      business_open: ["HIGH", "business records open to anyone with the link; a person has to say whether that is intended"],
+    };
+    const el = normalizeText(o?.element ?? ""), [sev, why] = sevOf[check] ?? ["MEDIUM", `the access check "${check}" failed`];
+    return out("functional", `access/${check}`, [pageRoute, el], pageRoute, el, sev, why, true);
+  }
   // core checks after a click (no_http_error, no_uncaught_error, …) and other playbooks (auth, ecommerce, …)
   const element = normalizeText(o?.element ?? pe?.[3] ?? "");
   const sev: Severity = /http|server|5\d\d/.test(check) ? "MEDIUM" : /uncaught|error/.test(check) ? "LOW" : /signup|login|cart|checkout|order/.test(check) ? "HIGH" : "MEDIUM";
@@ -320,7 +351,15 @@ export interface Candidate {
 const CONF_RANK: Record<Confidence, number> = { confirmed: 3, observed: 2, suspected: 1, not_reproduced: 0 };
 const SEV_RANK: Record<Severity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
 /** Groups a run's triaged defects into one candidate per fingerprint (pages, environments and raw ids collected). */
-export function groupRun(items: Triaged[]): Candidate[] {
+export function groupRun(raw: Triaged[]): Candidate[] {
+  // An HTTP error seen once, whose console echo came back when the page was opened again in a fresh browser, was
+  // reproduced: confirmed, when it is the only request of that page that answered with this status.
+  const items = raw.map((t) => {
+    if (t.confidence !== "observed" || !t.firstParty || !/^http_[45]\d\d$/.test(t.check)) return t;
+    const page = routeTemplate(t.url), same = new Set(raw.filter((x) => x.check === t.check && routeTemplate(x.url) === page).map((x) => x.fingerprint));
+    const again = raw.some((x) => x.check === "resource_status_echo" && x.confidence === "confirmed" && routeTemplate(x.url) === page && x.title.endsWith(t.check.slice(5)));
+    return again && same.size === 1 ? { ...t, confidence: "confirmed" as Confidence } : t;
+  });
   const by = new Map<string, Candidate>();
   for (const t of items) {
     const c = by.get(t.fingerprint);
@@ -394,6 +433,8 @@ export interface RunCoverage {
   interactions?: Set<string>;
   /** Off-site link targets (normalized) the link check got a definite answer for. */
   links?: Set<string>;
+  /** Addresses opened again as a refresh does (refresh.json). */
+  refreshed?: Set<string>;
   /** SEO checks that ran, and the route templates of the pages they read. */
   seo?: Set<string>; seoPages?: Set<string>;
 }
@@ -418,6 +459,7 @@ export function coveredBy(r: RegistryRef, c: RunCoverage): boolean {
     case "functional":
       if (r.check === "journey" || r.check === "unpaid_order") return c.passedJourney.has(r.element) || (r.check === "unpaid_order" && c.passedJourney.size > 0 && [...c.passedJourney].some((j) => /checkout/.test(j)));
       if (r.check === "signup") return c.passedJourney.has(`signup:${r.element}`);
+      if (r.check.startsWith("routing/")) return any(c.refreshed ?? new Set());
       if (r.check === "offsite_link") return !!c.links?.has(r.element);
       if (r.check.startsWith("environment/")) return any(c.environments ?? new Set());
       return c.passedCases.has(r.element) || (r.check.includes("/") && any(c.visited) && c.explore);
