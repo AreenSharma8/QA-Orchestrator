@@ -13,7 +13,7 @@ export function SiteCheck({ session }: { session: TestSession }) {
     <aside className="min-h-0 space-y-4 overflow-y-auto bg-canvas p-4">
       <section className="rounded-xl border border-line bg-surface p-4">
         <h2 className="text-[13px] font-semibold text-fg">Site check</h2>
-        <p className="mt-0.5 text-[12px] text-subtle">One page load, before anything is tested.</p>
+        <p className="mt-0.5 text-[12px] text-subtle">One page load, before anything is tested. {p.hasLogin || p.hasSignup ? "This site has a login: choose Sign in and add a test account to test the pages behind it." : "No login was found, so the test can run without signing in. The browser looks again when the run starts."}</p>
         {p.error ? <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-700">Could not load the site: {p.error}</p> : (<>
           <dl className="mt-3 grid grid-cols-2 gap-2">
             <div className="rounded-lg bg-sunken px-3 py-2"><dt className="text-[11.5px] text-subtle">Status</dt><dd className={`font-mono text-[15px] font-semibold ${p.status >= 400 ? "text-red-700" : "text-emerald-700"}`}>HTTP {p.status}</dd></div>

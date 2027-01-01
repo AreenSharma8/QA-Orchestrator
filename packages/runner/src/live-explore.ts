@@ -25,7 +25,7 @@ export async function exploreSite(live: Pick<LiveState, "inp" | "stage" | "step"
     let stopped = false;
     const poll = setInterval(() => { void inp.isCancelled().then((c) => { if (c) stopped = true; }, () => {}); }, 2000);
     try {
-      step(`Explore · signing in ${inp.credentials ? "with the test account" : "with a new test account it creates"}, then acting on every control once, with checks after each action`);
+      step(`Explore · ${inp.credentials ? "signing in with the test account" : inp.plan.flows.includes("auth") ? "signing in with a new test account it creates" : "testing signed out (no login or sign-up page)"}, then acting on every control once, with checks after each action`);
       // The knowledge store (Postgres, as the app's database): what earlier runs learnt about this site, reused here,
       // and this run's verified results saved afterwards.
       const L = await import("./explore/learn.ts");

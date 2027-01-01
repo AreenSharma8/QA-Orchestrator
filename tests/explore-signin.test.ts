@@ -83,3 +83,22 @@ test("qa explore --sign-in account: needs the email and an environment variable 
   await assert.rejects(cli(["--sign-in", "account", "--login-email", "a@b.test", "--login-password-env", "QA_TEST_PW_UNSET"]), /QA_TEST_PW_UNSET is not set/);
   await assert.rejects(cli(["--sign-in", "maybe"]), /--sign-in is signup or account/);
 });
+
+test("a 'Sign up instead' button switches the form: the run creates its account and gets in", async () => {
+  const http = await import("node:http");
+  const html = `<!doctype html><title>HR</title><body><div id=a></div><script>
+    let up=false, users=[];
+    const draw=()=>{ if (sessionStorage.in){ document.getElementById('a').innerHTML='<h1>Dashboard</h1><button>Log out</button>'; return; }
+      document.getElementById('a').innerHTML='<form><input type=email name=email placeholder=Email required><input type=password name=password placeholder=Password required><button type=submit>'+(up?'Sign up':'Sign in')+'</button></form><button id=t>'+(up?'Sign in instead':'Sign up instead')+'</button><p id=m></p>';
+      document.getElementById('t').onclick=()=>{up=!up;draw()};
+      document.querySelector('form').onsubmit=(e)=>{e.preventDefault(); if(up){sessionStorage.in=1;draw()} else document.getElementById('m').textContent='Invalid account'}; };
+    draw();</script>`;
+  const srv = http.createServer((_q, r) => { r.writeHead(200, { "content-type": "text/html" }); r.end(html); });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const p = await browser.newPage();
+  try {
+    const g = await exploreGraph(p, `http://127.0.0.1:${(srv.address() as { port: number }).port}/`, { classifier: new Classifier({ model: false }), data: new TestData({ seed: 5 }), playbooks: ["auth"], signIn: { mode: "signup" }, maxSteps: 4 });
+    assert.equal(g.signIn!.ok, true, JSON.stringify(g.signIn!.steps));
+    assert.match(g.signIn!.steps[0], /^opened the sign-up page: "Sign up instead"/);
+  } finally { await p.close(); srv.close(); }
+});

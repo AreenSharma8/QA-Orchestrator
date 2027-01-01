@@ -1,7 +1,11 @@
+import path from "node:path";
+import { runsDir } from "@qa/data/runs.ts";
+import { snapshotVerdict } from "@qa/data/registry.ts";
 import { pageOf, readCursor } from "@qa/data/page.ts";
 import { SCAN_PROFILES } from "@qa/core/scan-profile.ts";
 import { checksFor, DEFAULT_MODULES, MODULE_IDS, MODULES, moduleById, moduleReadiness, type ReadinessEnv } from "@qa/core/modules.ts";
 import { gridSettings } from "@qa/data/grid-settings.ts";
+import { accountFormsIn, accountSetup } from "@qa/core/account-forms.ts";
 import { loadPlanFrom, LoadPlanError } from "@qa/core/load-plan.ts";
 import { listVault } from "@qa/data/vault.ts";
 import dns from "node:dns/promises";
@@ -44,6 +48,20 @@ async function assertPublicDns(host: string) {
   const addrs = await dns.lookup(host, { all: true }).catch(() => { throw err(400, `Cannot resolve ${host}`); });
   if (addrs.some((a) => isPrivateHost(a.address))) throw err(400, `${host} resolves to a private address; blocked`);
 }
+/** The page's own scripts (same site only, a few, size-limited): an app drawn by JavaScript has its login form there. */
+async function ownScripts(html: string, page: URL): Promise<string[]> {
+  const urls = [...html.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\brel=["']?modulepreload["']?[^>]*\bhref)\s*=\s*["']?([^"'\s>]+)/gi)]
+    .flatMap((m) => { try { return [new URL(m[1], page)]; } catch { return []; } }).filter((u) => u.origin === page.origin);
+  return Promise.all([...new Map(urls.map((u) => [u.href, u])).values()].slice(0, 8).map(async (u) => {
+    try {
+      const r = await fetch(u, { redirect: "manual", headers: { "user-agent": "AgenticQA-Probe/1.0" }, signal: AbortSignal.timeout(8000) });
+      const rd = r.ok ? r.body?.getReader() : undefined, dec = new TextDecoder(); let t = "";
+      while (rd && t.length < 3_000_000) { const { done, value } = await rd.read(); if (done) break; t += dec.decode(value, { stream: true }); }
+      await rd?.cancel().catch(() => {});
+      return t;
+    } catch { return ""; } // one script that does not answer: the browser looks again when the run starts
+  }));
+}
 export async function probe(target: URL): Promise<Probe> {
   const t0 = Date.now();
   const base: Probe = { url: target.toString(), finalUrl: target.toString(), status: 0, ms: 0, title: "", spa: false, hasLogin: false, hasSignup: false, hasCart: false, hasCheckout: false, payments: [] };
@@ -60,13 +78,12 @@ export async function probe(target: URL): Promise<Probe> {
     while (reader && html.length < 1_500_000) { const { done, value } = await reader.read(); if (done) break; html += dec.decode(value, { stream: true }); }
     await reader?.cancel().catch(() => {});
     const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    const all = html.toLowerCase();
+    const all = html.toLowerCase(), spa = text.length < 400 && /<div id="(root|app|__next)"/i.test(html);
+    const account = accountFormsIn(html, spa ? await ownScripts(html, url) : []);
     return {
       ...base, finalUrl: url.toString(), status: res!.status, ms: Date.now() - t0,
       title: (html.match(/<title[^>]*>([^<]{0,200})/i)?.[1] ?? "").trim(),
-      spa: text.length < 400 && /<div id="(root|app|__next)"/i.test(html),
-      hasLogin: /type=["']?password|\b(log ?in|sign ?in)\b/.test(all),
-      hasSignup: /\b(sign ?up|register|create account)\b/.test(all),
+      spa, hasLogin: account.login, hasSignup: account.signup,
       hasCart: /\b(cart|basket|bag)\b/.test(all), hasCheckout: /\b(checkout|place order|buy now)\b/.test(all),
       payments: ["razorpay", "stripe", "paypal", "paytm"].filter((p) => all.includes(p)),
     };
@@ -81,9 +98,9 @@ export async function probe(target: URL): Promise<Probe> {
 export const DATA_SECRET = "data.connection";
 export function buildQuestions(p: Probe, env?: ReadinessEnv): Question[] {
   const host = new URL(p.finalUrl).host;
-  const auth = p.hasLogin || p.hasSignup || p.spa, shop = p.hasCart || p.hasCheckout || p.spa;
+  const auth = p.hasLogin || p.hasSignup, maybe = auth || p.spa, shop = p.hasCart || p.hasCheckout || p.spa;
   const flows: Option[] = [{ value: "public", label: "Public pages (load, links, console, network, layout)" }];
-  flows.push({ value: "auth", label: `Sign-up and login forms${auth ? "" : " (not detected on the first page)"}` });
+  flows.push({ value: "auth", label: `Sign-up and login forms${auth ? "" : " (not found on this site)"}` });
   flows.push({ value: "security", label: "Security check (OWASP ZAP baseline, passive, about 2 min, plus security headers and cookies)" });
   flows.push({ value: "journey", label: `Shopping journey (product, cart; stops before checkout)${shop ? "" : " (not detected on the first page)"}` });
   flows.push({ value: "explore", label: "Explore every control (AI QA engine): signs in, clicks each link, button and menu once, fills forms with test data, checks each result, and lists what is missing" });
@@ -92,13 +109,13 @@ export function buildQuestions(p: Probe, env?: ReadinessEnv): Question[] {
     { id: "flows", kind: "multi", prompt: "Which parts should I test?", options: flows, required: true, default: ["public", ...(auth ? ["auth"] : []), ...(shop ? ["journey"] : [])] },
   ];
   q.push({ id: "credentials", kind: "credential", prompt: "Login and logged-in pages need a test account. Pick one from the vault, add one (stored encrypted), or skip logged-in testing.", required: true });
-  if (auth) q.push({ id: "secondAccount", kind: "credential", prompt: "Optional: a second test account, to check that one account cannot see another's details. Skip if you have only one.", required: false });
-  if (shop || auth || flows.length) q.push({ id: "uploadApproval", kind: "confirm", prompt: "Optional: I approve test uploads to this site for 7 days. The run sends a small test file through the site's upload forms; the file stays on the site.", required: false });
+  if (maybe) q.push({ id: "secondAccount", kind: "credential", prompt: "Optional: a second test account, to check that one account cannot see another's details. Skip if you have only one.", required: false });
+  if (shop || maybe || flows.length) q.push({ id: "uploadApproval", kind: "confirm", prompt: "Optional: I approve test uploads to this site for 7 days. The run sends a small test file through the site's upload forms; the file stays on the site.", required: false });
   q.push({ id: "activeSecurity", kind: "confirm", prompt: "Optional: I authorise active security checks on this site for 7 days. The run sends harmless test values in the site's own link parameters (a marker to see if it is echoed unescaped, and one quote to see if a database error appears). Nothing is written and no data is read.", required: false });
-  if (auth) q.push({ id: "crossAccountWrites", kind: "confirm", prompt: "Optional: I approve the run changing account B's details as account A, for 7 days (a test value is written into one free-text field of B's page, then put back). Only with a second test account.", required: false });
-  if (auth) q.push({ id: "regularAccount", kind: "confirm", prompt: "Optional: the first test account is a regular user, not an administrator. If so, the run checks that it cannot open the site's administrator pages.", required: false });
+  if (maybe) q.push({ id: "crossAccountWrites", kind: "confirm", prompt: "Optional: I approve the run changing account B's details as account A, for 7 days (a test value is written into one free-text field of B's page, then put back). Only with a second test account.", required: false });
+  if (maybe) q.push({ id: "regularAccount", kind: "confirm", prompt: "Optional: the first test account is a regular user, not an administrator. If so, the run checks that it cannot open the site's administrator pages.", required: false });
   q.push({ id: "activeForms", kind: "confirm", prompt: "Optional: I also authorise the run to SUBMIT the site's forms with test values, for 7 days. Each form is submitted up to three times, so the test values are saved on the site if it stores them. Payment, account, upload, checkout and delete forms are never submitted.", required: false });
-  if (auth) q.push({ id: "emailInbox", kind: "text", prompt: "Optional: a test inbox the site sends mail to (a Mailpit API URL), to check sign-up, password reset and order e-mails. Point the site's SMTP at it first.", required: false, placeholder: "http://127.0.0.1:8025" });
+  if (maybe) q.push({ id: "emailInbox", kind: "text", prompt: "Optional: a test inbox the site sends mail to (a Mailpit API URL), to check sign-up, password reset and order e-mails. Point the site's SMTP at it first.", required: false, placeholder: "http://127.0.0.1:8025" });
   q.push({ id: "signup", kind: "choice", prompt: "How should I use the test account with sign-up?", required: false, default: "no",
     options: [{ value: "no", label: "Only log in" }, { value: "yes", label: "Log in; sign up first only if the site says the account does not exist" },
       { value: "first", label: "Create the account first (Create account / sign-up page), then log in" }] });
@@ -137,20 +154,23 @@ async function load(u: AuthUser, sid: string) {
 async function save(sid: string, state: SessionState, intake: Intake) {
   await db().query("UPDATE app_test_sessions SET state=$2, intake=$3, updated_at=now() WHERE id=$1", [sid, state, JSON.stringify(intake)]);
 }
+/** The decision from the run's own snapshot, as its report page works it out, so the list and the report always agree; the stored one when the files are not here. */
+const withVerdict = <T extends { id: string; state: string; verdict: string | null }>(rows: T[]): T[] =>
+  rows.map((r) => !/^(completed|defect_detected)$/.test(r.state) ? r : { ...r, verdict: snapshotVerdict(path.join(runsDir(), r.id)) ?? r.verdict });
 export async function listSessions(ws: string) {
-  return (await db().query(
-    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by
-       FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by WHERE s.workspace_id=$1 ORDER BY s.created_at DESC LIMIT 200`, [ws])).rows;
+  return withVerdict((await db().query(
+    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by, s.run->'registry'->'release'->>'verdict' AS verdict
+       FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by WHERE s.workspace_id=$1 ORDER BY s.created_at DESC LIMIT 200`, [ws])).rows);
 }
 /** One page of the workspace's sessions, newest first. `next` is the cursor of the following page (null: that was all). */
 export async function pageSessions(ws: string, limit: number, cursor?: string) {
   const at = cursor ? readCursor(cursor) : undefined;
   const rows = (await db().query(
-    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by, s.created_at::text AS cur
+    `SELECT s.id, s.target_url, s.state, s.created_at, s.updated_at, u.email AS created_by, s.run->'registry'->'release'->>'verdict' AS verdict, s.created_at::text AS cur
        FROM app_test_sessions s LEFT JOIN app_users u ON u.id=s.created_by
       WHERE s.workspace_id=$1 AND ($2::timestamptz IS NULL OR (s.created_at, s.id) < ($2::timestamptz, $3))
       ORDER BY s.created_at DESC, s.id DESC LIMIT $4`, [ws, at?.at ?? null, at?.id ?? "", limit + 1])).rows;
-  return pageOf(rows, limit);
+  return pageOf(withVerdict(rows), limit);
 }
 export async function getSession(u: AuthUser, sid: string) {
   const s = await load(u, sid);
@@ -164,8 +184,9 @@ function probeSummary(p: Probe): string {
   if (p.error) return `I could not load ${p.url} (${p.error}). I can still prepare a plan, but checks will fail until the site responds.`;
   const found = [p.hasLogin && "a login form", p.hasSignup && "sign-up", p.hasCart && "a cart", p.hasCheckout && "checkout", p.payments.length && `payment scripts (${p.payments.join(", ")})`].filter(Boolean);
   const head = `I loaded ${p.finalUrl} (HTTP ${p.status}, ${p.ms} ms${p.title ? `, "${p.title}"` : ""}).`;
-  if (p.spa) return `${head} It is a client-rendered app, so most content appears only after JavaScript runs; I will confirm the flows in the browser.`;
-  return `${head} ${found.length ? `I found ${found.join(", ")}.` : "I found no login or shop features in the first page."}`;
+  const account = accountSetup([], { login: p.hasLogin, signup: p.hasSignup }, false).note;
+  if (p.spa) return `${head} It is a client-rendered app, so most content appears only after JavaScript runs; I will confirm the flows in the browser. ${account}`;
+  return `${head} ${found.length ? `I found ${found.join(", ")}.` : "I found no login or shop features in the first page."} ${account}`;
 }
 
 export async function createSession(u: AuthUser, rawUrl: string) {
@@ -324,7 +345,7 @@ export function describePlan(p: Plan): string {
   const notRun = mods.filter((m) => m.support === "not_available" || m.support === "requires_access");
   return [`Plan for ${p.host}: ${p.flows.map((f) => names[f] ?? f).join(", ")}.`,
     mods.length ? `Testing modules: ${mods.map((m) => m.label).join(", ")}.${notRun.length ? ` ${notRun.map((m) => m.label).join(", ")} cannot be run from a public URL in this version and will be reported as ${notRun.length === 1 ? "not tested" : "not tested or requires access"}.` : ""}${p.modules && !p.modules.includes("functional") ? " Without functional testing, pages are checked as a visitor: no account, no journey, no orders." : ""}` : "",
-    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") && (!p.modules || p.modules.includes("functional")) ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No test account: logged-in steps are skipped.",
+    p.credentials ? `Logged-in steps use the test account ${p.credentials.label}.` : p.flows.includes("explore") && (!p.modules || p.modules.includes("functional")) ? (p.flows.includes("auth") ? "No test account: the explore engine signs up with a new test account it creates, then logs in with it." : "No login or sign-up page is in the plan: the site is tested signed out, unless the browser finds one when the run starts.") : "No test account: logged-in steps are skipped.",
     p.secondAccount ? `A second test account (${p.secondAccount.label}) is used to check that the first account cannot see its details.` : "",
     p.credentials ? (p.signupFirst ?"I will create the account first (Create account), then log in with it and open the home page." : p.allowSignup ? "If the site says the account does not exist, I will sign up with it first, then log in and open the home page." : "I will only log in (no sign-up).") : "",
     p.testPayments ? "A test order may be placed: a payment gateway in test mode if the site's code proves it, else Cash on Delivery." : p.allowPlaceOrder ? "Cash on Delivery orders may be placed." : "I will stop before placing any order.",
@@ -384,8 +405,12 @@ async function rerunSession(u: AuthUser, s: { id: string; target_url: string; in
   const steps = [(plan.expected ?? "").replace(cod ? /\s*stop before placing (the|any) order\.?/gi : /$^/, "").trim().replace(/[.\s]+$/, ""), ...todo.filter((x) => !wantsOrder(x) || !/^(so\s+)?re-?run/i.test(x))].filter(Boolean);
   if (cod && !steps.some((x) => /place\s*(the\s*)?order/i.test(x))) steps.push("choose Cash on Delivery and click Place Order");
   const expected = steps.length ? `${steps.join(", then ")}.` : undefined;
-  const newPlan: Plan = { ...plan, allowPlaceOrder: cod, expected };
-  const intake: Intake = { probe: s.intake.probe, questions: s.intake.questions, answers: { ...s.intake.answers, ...(cod ? { placeOrder: "cod" } : {}), ...(expected ? { expected } : {}) }, plan: newPlan, queuedAt: new Date().toISOString() };
+  // The site may have changed since, or an older setup may have missed its login page: look again, and set the test up to fit.
+  const seen = await probe(normalizeTarget(s.target_url)).catch(() => s.intake.probe), now = seen.error ? s.intake.probe : seen;
+  const functional = !plan.modules || plan.modules.includes("functional");
+  const setup = accountSetup(plan.flows, { login: now.hasLogin, signup: now.hasSignup }, !!plan.credentials);
+  const newPlan: Plan = { ...plan, allowPlaceOrder: cod, expected, ...(functional ? { flows: setup.flows, allowSignup: plan.allowSignup || setup.signup === "yes" } : {}) };
+  const intake: Intake = { probe: now, questions: s.intake.questions, answers: { ...s.intake.answers, ...(cod ? { placeOrder: "cod" } : {}), ...(expected ? { expected } : {}) }, plan: newPlan, queuedAt: new Date().toISOString() };
   const nid = newId("ts");
   await db().query("INSERT INTO app_test_sessions(id, workspace_id, created_by, target_url, state, intake) VALUES ($1,$2,$3,$4,'queued',$5)", [nid, u.workspaceId, u.id, s.target_url, JSON.stringify(intake)]);
   await addMessage(nid, "system", { text: `New run of ${s.id}, started from the chat ("${t.slice(0, 80)}").` });

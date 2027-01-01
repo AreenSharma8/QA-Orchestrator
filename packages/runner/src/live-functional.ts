@@ -2,6 +2,7 @@ import { checkLinks, collectOffsite, type LinkReport } from "./external-links.ts
 import { writeSteady } from "@qa/core/files.ts";
 import path from "node:path";
 import { apiUrlsFor, checkApiBetweenAccounts, checkBetweenAccounts, checkLogout, checkRegularAccount, checkSignedOut, linksOf, type AccessResult } from "./access-checks.ts";
+import { checkRefresh, type InAppRoute } from "./refresh-check.ts";
 import { checkInputs, type InputPageResult } from "./input-checks.ts";
 import { checkFiles, type FilePageResult } from "./file-checks.ts";
 import { removeUploads, roundTrip, type RoundTripResult, uploadAllowed } from "./file-roundtrip.ts";
@@ -15,8 +16,16 @@ import { phaseLimits, scanProfile } from "@qa/core/scan-profile.ts";
 import type { LiveState } from "./live-context.ts";
 
 /** Functional testing after the walk-through: off-site links, inputs and files, access control, e-mail flows, requirements and the environment. */
-export async function functionalModule(live: Pick<LiveState, "inp" | "step" | "defect" | "context" | "browser" | "pages" | "onSite" | "net" | "backend">): Promise<void> {
+export async function functionalModule(live: Pick<LiveState, "inp" | "step" | "defect" | "context" | "browser" | "pages" | "onSite" | "net" | "backend">, routes: Map<string, InAppRoute> = new Map()): Promise<void> {
   const { inp, step, defect, browser, pages, onSite, net, backend } = live;
+  // Pages the app opens by itself (refresh-check.ts): each one opened again the way a refresh or a shared link does.
+  const refresh = await checkRefresh(browser, routes, { storageState: await live.context?.storageState().catch(() => undefined), deadline: Math.min(inp.deadline - 15_000, Date.now() + 45_000) })
+    .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, checked: [], broken: [], linked: [] }));
+  writeSteady(path.join(inp.outDir, "refresh.json"), JSON.stringify(refresh, null, 2));
+  step(`Refresh and shared links · ${refresh.note}`, refresh.broken.length ? "warn" : refresh.ran ? "pass" : "info");
+  if (refresh.broken.length) await defect({ kind: "check_failed", title: `Pages break when refreshed or opened from a link: ${[...refresh.broken, ...refresh.linked].slice(0, 6).join(", ")}`, url: new URL(refresh.broken[0]!, inp.target).toString(),
+    detail: `1. Use the site until the address is ${refresh.broken[0]}\n2. Refresh the page (or open that address in a new tab)\nExpected: the same page opens\nGot: HTTP 404, the host's "not found" page${refresh.linked.length ? `\nLinked from there, same answer: ${refresh.linked.join(", ")}` : ""}\nFix: make the host send every unknown address to the app's index.html (on Vercel: a rewrite in vercel.json)`,
+    verification: "confirmed", verificationNote: "the app opened the page itself; opened directly twice in a new window: 404 both times", origin: { playbook: "routing", check: "refresh_404", element: "site" } }, false);
   // Off-site links (external-links.ts): the explorer never follows a link to another site; each unique one is requested
   // once here (no clicking, no cookies), so a broken GitHub, docs or "Open in …" link is reported instead of skipped.
   const found = collectOffsite(inp.outDir, new URL(inp.target).hostname);
@@ -93,7 +102,7 @@ export async function functionalModule(live: Pick<LiveState, "inp" | "step" | "d
       .catch((e: Error) => ({ ran: false, note: `not run: ${e.message.split("\n")[0]}`, paths: [], problems: [] }));
     writeSteady(path.join(inp.outDir, "access.json"), JSON.stringify(acc, null, 2));
     step(`Access control · ${acc.note}`, acc.problems.length ? "warn" : "pass");
-    for (const p of acc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: "confirmed", verificationNote: "requested with no session; the response was read, nothing was submitted", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
+    for (const p of acc.problems) await defect({ kind: "check_failed", title: p.title, detail: p.detail, url: new URL(p.path, inp.target).toString(), verification: p.kind === "business_open" ? undefined : "confirmed", verificationNote: p.kind === "business_open" ? "a person has to say whether these pages are meant to be public" : "requested with no session; the response was read, nothing was submitted", origin: { playbook: "access", check: p.kind, element: p.path } }, false);
     // Between accounts (needs the plan's second account): account A's session must not show account B's details.
     if (inp.credentials && inp.secondCredentials) {
       const between: AccessResult = await checkBetweenAccounts(browser, inp.target, accessUrls, { email: inp.credentials.username, password: inp.credentials.password }, { email: inp.secondCredentials.username, password: inp.secondCredentials.password }, { deadline: Math.min(inp.deadline - 15_000, Date.now() + 90_000) })

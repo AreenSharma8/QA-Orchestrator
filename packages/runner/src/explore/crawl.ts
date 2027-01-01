@@ -15,7 +15,7 @@ import { fingerprint, normUrl, type Fingerprint } from "./fingerprint.ts";
 import type { Budget, Edge, ElementRecord, ExploreGraph, Finding, Outcome, StateNode } from "./graph.ts";
 import { BLOCKED_INTENTS, Classifier } from "./classify.ts";
 import { checkLoginGate, loadSiteProfile, runJourney, siteDir, type JourneyResult, type SiteProfile } from "./journey.ts";
-import { caseRunner, checkSignUp, loadCases, startTrace, walkthrough, type PreviousPage, type WalkResult } from "./survey.ts";
+import { caseRunner, checkSignUp, formAnswered, loadCases, loginLost, startTrace, walkthrough, watchSockets, type PreviousPage, type WalkResult } from "./survey.ts";
 import { controlKey, normalizeRoute, SiteCoverageGraph } from "@qa/core/coverage-graph.ts";
 import { runAxe } from "./a11y.ts";
 import { Manager, type ManagerStats } from "./manager.ts";
@@ -196,6 +196,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   const states = new Map<string, StateNode>(), edges: Edge[] = [], acted = new Map<string, string>(); // key -> state it was acted in
   let step = 0, here = "";
 
+  watchSockets(page); // before the page is opened: some sites send their forms over a connection opened at once
   // Side effects of an action, collected while it runs.
   const ev = { http: [] as Outcome["httpErrors"], console: [] as string[], dialog: undefined as string | undefined, tab: undefined as string | undefined, download: undefined as string | undefined };
   page.on("response", (r) => { if (r.status() >= 400 && onSite(r.url())) ev.http.push({ url: r.url(), status: r.status(), type: r.request().resourceType() }); });
@@ -356,20 +357,20 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     return here === id || lastResort();
   };
 
-  const pick = (): { node: StateNode; rec: ElementRecord } | undefined => {
   const triedNames = new Set<string>(), nameOf = (r: ElementRecord) => `${r.role}|${r.name.toLowerCase().replace(/\d+/g, "#").trim()}`;
+  const pick = (): { node: StateNode; rec: ElementRecord } | undefined => {
     const fresh = (n: StateNode, only?: (r: ElementRecord) => boolean) => { for (const r of n.elements) { if (r.status !== "untried") continue; if (o.lookOnly && wouldSend(r, n.elements)) { r.status = "blocked"; r.reason = "may send or save something: not pressed in this scan (a Standard scan tests it)"; continue; } if (only && !only(r)) continue; if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; continue; }
       // Tested already in the coverage graph: the same destination (a link) or the same site-wide control, by any engine.
       // (Another engine only: the explorer's own finer identities, above, decide among its own actions.)
       const cs = r.ckey ? cov.statusOf(r.ckey) : "UNVISITED"; if ((cs === "VISITED" || cs === "FAILED") && cov.testedBy(r.ckey!) !== "explorer") { r.status = "covered"; r.reason = `${r.ckey!.startsWith("link:") ? "the same destination" : "the same control"} was tested by the ${cov.testedBy(r.ckey!)}`; continue; }
       return r; } return undefined; };
-    const cur = states.get(here); const r0 = cur && fresh(cur); if (cur && r0) return { node: cur, rec: r0 };
     if (o.lookOnly) { // different controls first, page by page; the same button again and slideshows last
       const pages = [...states.values()].sort((a, b) => (a.id === here ? -1 : b.id === here ? 1 : a.depth - b.depth || a.firstSeenStep - b.firstSeenStep));
       for (const only of [(r: ElementRecord) => !triedNames.has(nameOf(r)) && !SLIDES.test(r.name.trim()), (r: ElementRecord) => !triedNames.has(nameOf(r)), undefined])
         for (const n of pages) { const r = fresh(n, only); if (r) { triedNames.add(nameOf(r)); return { node: n, rec: r }; } }
       return undefined;
     }
+    const cur = states.get(here); const r0 = cur && fresh(cur); if (cur && r0) return { node: cur, rec: r0 };
     for (const n of [...states.values()].sort((a, b) => a.depth - b.depth || a.firstSeenStep - b.firstSeenStep)) { const r = fresh(n); if (r) return { node: n, rec: r }; }
     return undefined;
   };
@@ -618,7 +619,12 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         else continue;
         acted.set(f.key, node.id); if (f.status === "untried") { f.status = "acted"; f.reason = why; }
       }
-      return go(r, why);
+      const tr = startTrace(page);
+      await go(r, why);
+      // The server's answer first: opening the next page too early would cancel the login or sign-up.
+      await formAnswered(page, tr.live, acct.email);
+      const ea = await eagerOf(); const q = await capture(true); here = (await register(q.e, q.fp, cur()?.depth ?? 0, undefined, ea.id)).node.id;
+      return tr.stop();
     };
     const signedIn = () => { const e = cur()?.elements ?? []; return !e.some((x) => x.intent === "field_password" || x.type === "password") && (e.some((x) => ["logout", "account_link"].includes(x.intent ?? "") || /log ?out|sign ?out|my account|profile/i.test(x.name)) || !/log-?in|sign-?in|auth/i.test(page.url())); };
     const toLoginForm = async () => { if (find(["login_submit"])) return true; const l = find(["login_link"]) ?? find(["account_link"]); return l ? (await go(l, "opened the sign-in page")) && !!find(["login_submit"]) : false; };
@@ -629,15 +635,17 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         let s = find(["signup_submit"]);
         if (!s) { const l = find(["signup_link"]); if (!l) await toLoginForm(); const l2 = find(["signup_link"]); if (l2 && (await go(l2, "opened the sign-up page"))) s = find(["signup_submit"]); }
         if (s) {
-          const tr = doSurvey ? startTrace(page) : undefined;
-          formFound = true; await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
-          if (tr) { await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); const c = checkSignUp(tr.stop(), acct, page.url()); signUpChecks = c.results;
+          formFound = true; const sent = await submit(s, "signed up with the run's test account"); note(`signed up as ${acct.email}`);
+          if (doSurvey) { const c = checkSignUp(sent, acct, page.url()); signUpChecks = c.results;
             // The page right after signing up, as the evidence for any sign-up network or console finding.
             if (c.findings.length && o.evidenceDir) { const f = path.join(o.evidenceDir, "signup.png"); await annotatedScreenshot(page, f, `After signing up: ${c.findings.map((x) => x.description ?? x.check).join("; ")}`.slice(0, 150)).catch(() => {}); if (fs.existsSync(f)) for (const x of c.findings) x.screenshot ??= f; }
             findings.push(...c.findings); for (const r of c.results) say(`sign-up (network and console) · ${r.name}: ${r.result} (${r.details.join("; ").slice(0, 160)})`); }
         } else note("no sign-up form was found");
       };
-      const logIn = async () => { if (await toLoginForm()) { formFound = true; await submit(find(["login_submit"])!, "logged in with the test account"); } else note("no sign-in form was found"); };
+      const logIn = async () => { if (await toLoginForm()) {
+        formFound = true; const sent = await submit(find(["login_submit"])!, "logged in with the test account");
+        if (!signedIn() && loginLost(sent, acct.email) && find(["login_submit"])) await submit(find(["login_submit"])!, "the login got no answer from the server: tried once more");
+      } else note("no sign-in form was found"); };
       if (o.signIn.mode === "signup" || given?.signup === "first") await signUp();
       if (!signedIn()) await logIn();
       if (!signedIn() && given?.signup === "if_missing") { note("logging in did not work: creating the account, then logging in"); await signUp(); if (!signedIn()) await logIn(); }
@@ -816,6 +824,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
         const pg = await page.context().newPage(); return { page: pg, close: () => pg.close() };
       },
       rerunCase: (pg: Page, c: import("./survey.ts").TestCase) => runner2.runOne(pg, c, true),
+      timeLeft: () => vDeadline - Date.now() > 15_000,
     };
     const todo = findings.filter((f) => f.kind === "fail" || f.oracle);
     say(`verification: re-running ${todo.filter((f) => f.recheck).length} finding(s) in fresh browsers (${todo.filter((f) => !f.recheck).length} cannot be re-run)`);
@@ -824,7 +833,6 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if (!f.recheck) { f.verification = await verifyFinding(f, vx); continue; }
       vm.submit({ id: `verify:${i}`, kind: "verify", label: `verify ${f.description?.slice(0, 60) ?? f.check}`, priority: f.oracle === "objective" ? 60 : 30, run: async () => { f.verification = await verifyFinding(f, vx); } });
     }
-      timeLeft: () => vDeadline - Date.now() > 15_000,
     await vm.drain(); await vm.close();
     for (const f of todo) f.verification ??= { label: "unverified", note: "the verification time ran out before it was re-run", at: new Date().toISOString(), ms: 0 };
     const count = (l: VerificationLabel) => todo.filter((f) => f.verification?.label === l).length;

@@ -10,6 +10,9 @@ import { apiChecks } from "./live-api.ts";
 import { exploreSite } from "./live-explore.ts";
 import { aiPhase } from "./live-ai.ts";
 import { functionalModule } from "./live-functional.ts";
+import { type InAppRoute, watchRoutes } from "./refresh-check.ts";
+import { accountSetup } from "@qa/core/account-forms.ts";
+import { lookForAccountForms } from "./account-forms.ts";
 import { performanceModule } from "./live-performance.ts";
 import { securityModule } from "./live-security.ts";
 import { saveEvidence } from "./live-evidence.ts";
@@ -186,6 +189,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
   step(sandbox ? "The browser runs in a sandbox: a locked-down container that can reach public addresses only" : `The browser runs on this computer, not in a sandbox: ${sandboxNote}`, sandboxNote?.startsWith("the sandbox could not start") ? "warn" : "info");
   const harTmp = path.join(inp.outDir, "network.raw.har");
   let context: BrowserContext | undefined, page: Page | undefined;
+  const routes = new Map<string, InAppRoute>(); // addresses the app opened by itself (refresh-check.ts)
   let ensurePage = async () => {};
   const checkpoint = async () => { if (Date.now() > inp.deadline) throw new TimeUp("the run's time limit was reached"); if (await inp.isCancelled()) throw new Cancelled("cancelled"); await ensurePage(); };
 
@@ -297,6 +301,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     page.on("console", (m) => { if (m.type() === "error" && !/ERR_BLOCKED_BY_CLIENT/.test(m.text()) && !(guessing && /Failed to load resource/.test(m.text()))) void defect({ kind: "console_error", title: `Console error: ${scrubText(m.text(), secrets)!.slice(0, 120)}`, detail: scrubText(m.text(), secrets)!.slice(0, 2000) }, true); }); // the page as it was when the error was logged
     page.on("pageerror", (err) => { if (consoleMsgs.length < 1000) consoleMsgs.push({ type: "exception", text: scrubText(`Uncaught ${err.stack ?? err.message}`, secrets)!.slice(0, 2000), at: new Date().toISOString(), source: /\((https?:[^)]+)\)/.exec(err.stack ?? "")?.[1] }); });
     page.on("pageerror", (err) => void defect({ kind: "page_error", title: `Uncaught exception: ${err.message.slice(0, 120)}`, detail: (err.stack ?? err.message).slice(0, 2000) }));
+    watchRoutes(page, onSite, routes);
     page.on("framenavigated", (f) => { if (f === page!.mainFrame()) { pages.add(f.url()); inp.emit({ type: "nav", url: scrubText(f.url(), secrets)! }); } });
 
     const cdp = await context!.newCDPSession(page);
@@ -558,6 +563,19 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       return bundle ? `not exposed by the site; front-end bundle ${bundle.split("/").pop()}` : "not exposed by the site";
     }).catch(() => "not exposed by the site");
 
+    // ---- SETUP: is there a login or sign-up page? The parts to test follow from what the site has ----
+    let accountPage: string | undefined; // where the login or sign-up form was found
+    if (chk.functional) {
+      stage("Check for a login or sign-up page");
+      try {
+        const found = await lookForAccountForms(page, inp.target, onSite, { isStopped: () => Date.now() > inp.deadline });
+        const setup = accountSetup(inp.plan.flows, found, !!inp.credentials);
+        inp.plan = { ...inp.plan, flows: setup.flows }; accountPage = found.url;
+        step(`${setup.note}${found.url ? ` Found at ${new URL(found.url).pathname}` : ""}`, "info");
+      } catch (e) { step(`The check for a login page could not finish (${(e as Error).message.split("\n")[0].slice(0, 120)}); the test goes on as it was set up`, "info"); }
+      if (page.url() !== inp.target) await open(inp.target, "Back to the start page");
+    }
+
     // ---- PLAN: the model proposes extra read-only checks for this site (guarded); fixed rules cover the rest ----
     const model = agentModel();
     agent = { used: false, model, calls: 0, dropped: [], plannedChecks: [], goals: [] };
@@ -678,9 +696,11 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       await open(inp.target, "Back to the start page");
       const loginLink = page.locator("a[href*='login' i], a[href*='signin' i], a:has-text('Login'), a:has-text('Log in'), a:has-text('Sign in')").first();
       if (!(await page.locator("input[type=password]").count()) && await loginLink.count()) await safeClick(loginLink, "login link").catch(() => {});
-      if (!(await page.locator("input[type=password]").count())) { guessing = true; await open(new URL("/login", target).toString(), "Tried /login (a guess)"); guessing = false; }
+      if (!(await page.locator("input[type=password]").count()) && accountPage && accountPage !== inp.target) await open(accountPage, "Opened the login page found at the start");
+      if (!(await page.locator("input[type=password]").count()) && !accountPage) { guessing = true; await open(new URL("/login", target).toString(), "Tried /login (a guess)"); guessing = false; }
       const pw = page.locator("input[type=password]").first();
-      if (!(await pw.count())) {
+      if (!(await pw.count()) && accountPage) step("The login form opens from a button on the page: signing in is tested while exploring", "info");
+      else if (!(await pw.count())) {
         loginGap = true; login = "failed";
         // With the agent available the defect waits until it has also looked (sites name login "Enter", "Account", ...).
         if (agentModel() && !(agent?.note ?? "").startsWith("AI agent unavailable")) step("No login form found by the fixed rules; the AI agent will look", "warn");
@@ -842,7 +862,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     const ok = outcome === "completed" || outcome === "defect_detected";
     if (ok) {
       await runModule("functional", async () => {
-      await functionalModule({ inp, step, defect, get context() { return context; }, browser, pages, onSite, net, backend });
+      await functionalModule({ inp, step, defect, get context() { return context; }, browser, pages, onSite, net, backend }, routes);
       });
       await runModule("performance", async () => {
       await performanceModule({ inp, sandbox, sitePages, get perfPlan() { return perfPlan; }, changedPages, ledgerPath, rotations, step, extendRun, moduleStat, coverage, defect, interactions });
@@ -928,6 +948,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       step(`Load · ${lr.note}`, lr.ran ? "info" : "warn");
       });
     }
+    stopSleepWatch();
     return saveEvidence({ rotations, inp, sitePages, changedPages, stage, coverage, zapStop, get context() { return context; }, get typedSecret() { return typedSecret; },
       browser, sandbox, consoleMsgs, uiPages, channel, defects, net, harTmp, secrets, pages, onSite, step, defect, moduleOrder, moduleLabel, modulesDone, steps,
       startedAt, t0, get login() { return login; }, get agent() { return agent; }, get browserVersion() { return browserVersion; },
@@ -935,4 +956,3 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       stages }, outcome, error);
   }
 }
-    stopSleepWatch();
