@@ -9,12 +9,14 @@ export interface ScanProfile {
   maxPages: number; workers: number;
   /** Explore engine: controls acted on and click depth (0 steps = walk-through and verification only). */
   maxSteps: number; maxDepth: number;
+  /** Different controls first, and nothing that sends, saves or confirms something (explore/crawl.ts lookOnly). */
+  lookOnly?: boolean;
   /** Lighthouse and the cross-browser grid: pages checked per run (changed first, then the longest unchecked:
    * core/page-rotation.ts), so every page is covered over a few runs. */
   lighthousePages: number; grid: boolean; gridPages: number;
 }
 export const SCAN_PROFILES: Record<ScanProfileName, ScanProfile> = {
-  quick: { name: "quick", label: "Quick scan", summary: "Every page in the site map inspected once with accessibility and page checks, findings re-checked; no control-by-control exploration, no Lighthouse, no grid. Aims at about 10 minutes: what does not fit is reported as not run. For fast regression checks.", maxPages: 1000, workers: 4, maxSteps: 0, maxDepth: 2, lighthousePages: 0, grid: false, gridPages: 0 },
+  quick: { name: "quick", label: "Quick scan", summary: "Every page in the site map inspected once with accessibility and page checks, findings re-checked, and up to 30 different buttons and menus tried without sending any form; no Lighthouse, no grid. Aims at about 10 minutes: what does not fit is reported as not run. For fast regression checks.", maxPages: 1000, workers: 4, maxSteps: 30, maxDepth: 3, lookOnly: true, lighthousePages: 0, grid: false, gridPages: 0 },
   standard: { name: "standard", label: "Standard scan", summary: "Every page in the site map (unchanged pages reuse their last result), up to 200 controls explored, Lighthouse on 10 and the cross-browser grid on 5 pages a run: changed pages first, then the longest unchecked.", maxPages: 1000, workers: 4, maxSteps: 200, maxDepth: 6, lighthousePages: 10, grid: true, gridPages: 5 },
   full: { name: "full", label: "Full scan", summary: "Every page in the site map, up to 600 controls explored at depth 8, Lighthouse on 25 and the cross-browser grid on 30 pages a run (changed first). Needs a long run limit.", maxPages: 1000, workers: 6, maxSteps: 600, maxDepth: 8, lighthousePages: 25, grid: true, gridPages: 30 },
 };
@@ -59,6 +61,14 @@ export interface PhaseLimits { zapWaitMs: number; zapRetryMs: number; seoMs: num
 export const phaseLimits = (profile: ScanProfileName): PhaseLimits => profile === "quick"
   ? { zapWaitMs: 30_000, zapRetryMs: 0, seoMs: 45_000, ideasMs: 45_000, environments: false, askForHints: false, trace: false }
   : { zapWaitMs: 900_000, zapRetryMs: 360_000, seoMs: 180_000, ideasMs: 300_000, environments: true, askForHints: true, trace: true };
+/**
+ * QA_TRACE: which runs keep their full Playwright trace (large: it holds every page state). "on-failure" (default): runs
+ * that failed or found a defect that is not only suspected; "always"; "off" (not recorded at all).
+ */
+export type TraceMode = "on-failure" | "always" | "off";
+export const traceMode = (env: Record<string, string | undefined> = process.env): TraceMode => { const v = (env.QA_TRACE ?? "").trim().toLowerCase(); return v === "always" || v === "off" ? v : "on-failure"; };
+export const keepTrace = (mode: TraceMode, outcome: string, defects: { verification?: string }[]) =>
+  mode === "always" || (mode === "on-failure" && (outcome === "failed" || defects.some((d) => !d.verification || d.verification === "confirmed")));
 /** Lighthouse runs per page (the median is reported): one in a Quick or Standard scan, three in a Full scan
  * (QA_LIGHTHOUSE_RUNS overrides). On layerscache.com three runs were within 6 points of each other. */
 export const lighthouseRuns = (profile: string) => (profile === "full" ? 3 : 1);

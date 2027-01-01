@@ -41,7 +41,7 @@ test("before the run: which selected modules will not run under a scan profile, 
   assert.deepEqual(moduleReadiness("crossBrowser", "quick", env), { runs: "no", reason: "a Quick scan does not include the cross-browser grid", fix: { profile: "standard" } });
   assert.equal(moduleReadiness("crossBrowser", "standard", env).runs, "yes");
   assert.match(moduleReadiness("crossBrowser", "full", { ...env, gridEnabled: false }).reason ?? "", /turned off in Settings/);
-  assert.equal(moduleReadiness("functional", "quick", env).runs, "limited", "no control-by-control exploration in a Quick scan");
+  assert.equal(moduleReadiness("functional", "quick", env).runs, "limited", "a Quick scan tries a few buttons and sends no form");
   assert.equal(moduleReadiness("functional", "standard", env).runs, "yes");
   assert.equal(moduleReadiness("performance", "quick", env).runs, "limited", "no Lighthouse in a Quick scan");
   assert.equal(moduleReadiness("load", "full", env).runs, "no", "never without an approval record");

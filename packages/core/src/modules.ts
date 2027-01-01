@@ -107,7 +107,7 @@ export function moduleReadiness(id: ModuleId, profileName: ScanProfileName, env:
       if (!p.grid) return { runs: "no", reason: `a ${p.label} does not include the cross-browser grid`, fix: withGrid ? { profile: withGrid } : undefined };
       return { runs: "yes" };
     case "functional":
-      return p.maxSteps === 0 ? { runs: "limited", reason: `in a ${p.label}, pages, links and forms are checked but controls are not clicked one by one`, fix: { profile: "standard" } } : { runs: "yes" };
+      return p.lookOnly ? { runs: "limited", reason: `in a ${p.label}, up to ${p.maxSteps} different buttons and menus are tried and no form is sent`, fix: { profile: "standard" } } : { runs: "yes" };
     case "performance":
       return p.lighthousePages === 0 ? { runs: "limited", reason: `in a ${p.label}, every page is timed but no Lighthouse audit runs`, fix: { profile: "standard" } } : { runs: "yes" };
     case "security":

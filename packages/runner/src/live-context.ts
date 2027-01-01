@@ -7,6 +7,7 @@ import type { ModuleChecks, ModuleId } from "@qa/core/modules.ts";
 import type { Rotation } from "@qa/core/page-rotation.ts";
 import type { AgentContext, AgentReport } from "./agent.ts";
 import type { RunInput, RunSummary, RunTiming } from "./live-types.ts";
+import type { RunSandbox } from "./isolation/run-browser.ts";
 import type { RepoResult } from "./repo-check.ts";
 import type { UiPage } from "./uireview.ts";
 import type { SecResult, ZapResult } from "./websec.ts";
@@ -26,6 +27,7 @@ export interface LiveState {
   open: (url: string, label: string) => Promise<Pick<Response, "status"> | null>;
   loginFormMissing: (aiTried: boolean) => Promise<void>;
 
+  /** The sandbox the browser runs in; undefined when it runs on this computer. */ sandbox: RunSandbox | undefined;
   browser: Browser; context: BrowserContext | undefined; page: Page | undefined; cdp: CDPSession; channel: string | undefined; browserVersion: string; harTmp: string;
   secrets: string[]; typedSecret: boolean; allowPrivate: boolean; onSite: (u: string) => boolean; backend: () => string[];
   modulesSel: Set<ModuleId>; chk: ModuleChecks; moduleOrder: string[]; moduleLabel: (id: string) => string; modulesDone: Set<string>;

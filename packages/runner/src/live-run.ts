@@ -4,7 +4,7 @@ import path from "node:path";
 import { httpFindingFor } from "./lane-http.ts";
 import { chromium,type BrowserContext,type ElementHandle,type Locator,type Page,type Request,type Response } from "playwright";
 import { annotatedScreenshot,findErrorUi } from "./annotate.ts";
-import { gotoResilient } from "./resilient.ts";
+import { watchSleep, gotoResilient } from "./resilient.ts";
 import { measureAgain,measurePage,roundTrips,trackRequests } from "./latency.ts";
 import { apiChecks } from "./live-api.ts";
 import { exploreSite } from "./live-explore.ts";
@@ -25,7 +25,8 @@ import { backendHosts } from "@qa/core/triage.ts";
 import { formatMetric,judgeSlowPage,latencyRules,rate,type InteractionEvent,type PageTiming } from "@qa/core/latency-rules.ts";
 import { reviewPage,type UiPage } from "./uireview.ts";
 import { zapBaseline,type SecResult,type ZapResult } from "./websec.ts";
-import { scanProfile, phaseLimits } from "@qa/core/scan-profile.ts";
+import { startRunBrowser } from "./isolation/run-browser.ts";
+import { scanProfile, phaseLimits, traceMode } from "@qa/core/scan-profile.ts";
 import { checksFor,moduleById,selectedModules,MODULES,type ModuleId } from "@qa/core/modules.ts";
 import { checkRepo,type RepoResult } from "./repo-check.ts";
 import { checkApiShapes } from "./api-shapes.ts";
@@ -75,7 +76,9 @@ const TEXTUAL = /json|text|xml|javascript|x-www-form-urlencoded|graphql/i;
 export async function liveRun(inp: RunInput): Promise<RunSummary> {
   const t0 = Date.now(), startedAt = new Date().toISOString();
   /** Moves the run's time limit later (time spent waiting for the tester, their instructions), never past RUN_MAX_MS. */
-  const extendRun = (until: number) => { inp.deadline = Math.max(inp.deadline, Math.min(t0 + RUN_MAX_MS, until)); };
+  const extendRun = (until: number) => { inp.deadline = Math.max(inp.deadline, Math.min(t0 + sleptMs + RUN_MAX_MS, until)); };
+  // The computer slept (its lid was closed): the clock moved on and the run did not, so its time limit moves too.
+  let sleptMs = 0; const stopSleepWatch = watchSleep((ms) => { sleptMs += ms; inp.deadline += ms; step(`The computer slept for ${Math.round(ms / 60_000)} min: the run goes on, and this time does not count against its limit`, "warn"); });
   fs.mkdirSync(path.join(inp.outDir, "shots"), { recursive: true });
   const secrets = [...(inp.credentials ? [inp.credentials.username, inp.credentials.password] : []), ...(inp.secondCredentials ? [inp.secondCredentials.username, inp.secondCredentials.password] : []), ...(inp.data ?? []).map((d) => d.value)];
   const target = new URL(inp.target), site = target.hostname.replace(/^www\./, "");
@@ -174,10 +177,13 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
 
   // The browser: QA_BROWSER_CHANNEL picks an installed Chromium-based browser ("msedge" = Microsoft Edge, "chrome");
   // a visible window when watching (QA_WEB_WATCH=1). It falls back to Playwright's own Chromium if that one cannot start.
-  const channel = process.env.QA_BROWSER_CHANNEL || (WATCH ? "chrome" : undefined);
+  // Sandboxed unless it must be on this computer (isolation/run-browser.ts, QA_RUN_SANDBOX).
+  const picked = process.env.QA_BROWSER_CHANNEL || (WATCH ? "chrome" : undefined);
   let channelNote = "";
-  const browser = await chromium.launch({ headless: !WATCH, ...(channel ? { channel } : {}), ...(WATCH ? { slowMo: 200, args: ["--start-maximized"] } : {}) })
-    .catch((e: Error) => { channelNote = channel ? ` (${channel} could not start: ${e.message.split("\n")[0].slice(0, 80)}; used Playwright's Chromium)` : ""; return chromium.launch({ headless: !WATCH, ...(WATCH ? { slowMo: 200, args: ["--start-maximized"] } : {}) }); });
+  const { browser, sandbox, note: sandboxNote } = await startRunBrowser({ runId: path.basename(inp.outDir), target: inp.target, watch: WATCH, channel: process.env.QA_BROWSER_CHANNEL }, () => chromium.launch({ headless: !WATCH, ...(picked ? { channel: picked } : {}), ...(WATCH ? { slowMo: 200, args: ["--start-maximized"] } : {}) })
+    .catch((e: Error) => { channelNote = picked ? ` (${picked} could not start: ${e.message.split("\n")[0].slice(0, 80)}; used Playwright's Chromium)` : ""; return chromium.launch({ headless: !WATCH, ...(WATCH ? { slowMo: 200, args: ["--start-maximized"] } : {}) }); })).catch((e: Error) => { zapStop.abort(); throw e; });
+  const channel = sandbox ? undefined : picked;
+  step(sandbox ? "The browser runs in a sandbox: a locked-down container that can reach public addresses only" : `The browser runs on this computer, not in a sandbox: ${sandboxNote}`, sandboxNote?.startsWith("the sandbox could not start") ? "warn" : "info");
   const harTmp = path.join(inp.outDir, "network.raw.har");
   let context: BrowserContext | undefined, page: Page | undefined;
   let ensurePage = async () => {};
@@ -228,8 +234,8 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       viewport: { width: inp.profile.width, height: inp.profile.height }, isMobile: inp.profile.mobile, hasTouch: inp.profile.mobile,
       locale: "en-US", timezoneId: "UTC", recordHar: { path: harTmp, content: "embed", mode: "full" },
     });
-    browserVersion = `${channel === "msedge" && !channelNote ? "Microsoft Edge" : channel === "chrome" && !channelNote ? "Google Chrome" : "Chromium"} ${browser.version()} (${WATCH ? "visible window" : "headless"})${channelNote}`;
-    if (phaseLimits(scanProfile(inp.plan.scanProfile).name).trace) await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
+    browserVersion = `${channel === "msedge" && !channelNote ? "Microsoft Edge" : channel === "chrome" && !channelNote ? "Google Chrome" : "Chromium"} ${browser.version()} (${sandbox ? "headless, in a sandbox" : WATCH ? "visible window" : "headless"})${channelNote}`;
+    if (phaseLimits(scanProfile(inp.plan.scanProfile).name).trace && traceMode() !== "off") await context.tracing.start({ screenshots: true, snapshots: true, sources: false }).catch(() => {});
     await context.addInitScript(NAME_SHIM);
     // INP: every page reports its interactions (Event Timing: clicks and key presses the run makes) to the run.
     // Only numbers and a short, scrubbed control name cross over; the page's content is untrusted.
@@ -627,7 +633,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
     phase("act");
 
     // ---------------- explore every control (the AI QA explore engine), on this same page ----------------
-    await exploreSite({ inp, stage, step, browser, allowPrivate, onSite, get reqId() { return reqId; }, set reqId(v) { reqId = v; }, secrets, net, defect, moduleStat,
+    await exploreSite({ inp, stage, step, browser, sandbox, allowPrivate, onSite, get reqId() { return reqId; }, set reqId(v) { reqId = v; }, secrets, net, defect, moduleStat,
       modulesSel, chk, get page() { return page; }, coverage, get perfPlan() { return perfPlan; }, set perfPlan(v) { perfPlan = v; }, sitePages,
       changedPages, get exploreSignedIn() { return exploreSignedIn; }, set exploreSignedIn(v) { exploreSignedIn = v; } });
 
@@ -839,7 +845,7 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       await functionalModule({ inp, step, defect, get context() { return context; }, browser, pages, onSite, net, backend });
       });
       await runModule("performance", async () => {
-      await performanceModule({ inp, sitePages, get perfPlan() { return perfPlan; }, changedPages, ledgerPath, rotations, step, extendRun, moduleStat, coverage, defect, interactions });
+      await performanceModule({ inp, sandbox, sitePages, get perfPlan() { return perfPlan; }, changedPages, ledgerPath, rotations, step, extendRun, moduleStat, coverage, defect, interactions });
       });
       await runModule("api", async () => {
         if (inp.plan.apiSpec) step("API & backend · your API description is tested as an additional input, after the other modules", "info");
@@ -923,9 +929,10 @@ export async function liveRun(inp: RunInput): Promise<RunSummary> {
       });
     }
     return saveEvidence({ rotations, inp, sitePages, changedPages, stage, coverage, zapStop, get context() { return context; }, get typedSecret() { return typedSecret; },
-      browser, consoleMsgs, uiPages, channel, defects, net, harTmp, secrets, pages, onSite, step, defect, moduleOrder, moduleLabel, modulesDone, steps,
+      browser, sandbox, consoleMsgs, uiPages, channel, defects, net, harTmp, secrets, pages, onSite, step, defect, moduleOrder, moduleLabel, modulesDone, steps,
       startedAt, t0, get login() { return login; }, get agent() { return agent; }, get browserVersion() { return browserVersion; },
       get appBuild() { return appBuild; }, backend, get unfollowed() { return unfollowed; }, get sec() { return sec; }, get warmUpMs() { return warmUpMs; },
       stages }, outcome, error);
   }
 }
+    stopSleepWatch();

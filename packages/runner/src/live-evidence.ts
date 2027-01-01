@@ -7,12 +7,12 @@ import { scrubHar, scrubText } from "@qa/core/scrub.ts";
 import { parseRequirements, trace as traceRequirements } from "@qa/core/traceability.ts";
 import { buildExploration } from "@qa/core/exploration.ts";
 import type { RunSummary } from "./live-types.ts";
-import { phaseLimits, scanProfile } from "@qa/core/scan-profile.ts";
+import { keepTrace, phaseLimits, scanProfile, traceMode } from "@qa/core/scan-profile.ts";
 import os from "node:os";
 import type { LiveState } from "./live-context.ts";
 
 /** The end of a run: closes the browser, writes the evidence files and the summary. */
-export async function saveEvidence(live: Pick<LiveState, "rotations" | "inp" | "sitePages" | "changedPages" | "stage" | "coverage" | "zapStop" | "context" | "typedSecret" | "browser" | "consoleMsgs" | "uiPages" | "channel" | "defects" | "net" | "harTmp" | "secrets" | "pages" | "onSite" | "step" | "defect" | "moduleOrder" | "moduleLabel" | "modulesDone" | "steps" | "startedAt" | "t0" | "login" | "agent" | "browserVersion" | "appBuild" | "backend" | "unfollowed" | "sec" | "warmUpMs" | "stages">, outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
+export async function saveEvidence(live: Pick<LiveState, "sandbox" | "rotations" | "inp" | "sitePages" | "changedPages" | "stage" | "coverage" | "zapStop" | "context" | "typedSecret" | "browser" | "consoleMsgs" | "uiPages" | "channel" | "defects" | "net" | "harTmp" | "secrets" | "pages" | "onSite" | "step" | "defect" | "moduleOrder" | "moduleLabel" | "modulesDone" | "steps" | "startedAt" | "t0" | "login" | "agent" | "browserVersion" | "appBuild" | "backend" | "unfollowed" | "sec" | "warmUpMs" | "stages">, outcome: RunSummary["outcome"], error?: string): Promise<RunSummary> {
   const { rotations, inp, sitePages, changedPages, stage, coverage, zapStop, browser, consoleMsgs, uiPages, channel, defects, net, harTmp, secrets, pages, onSite, step, defect, moduleOrder, moduleLabel, modulesDone, steps, startedAt, t0, backend, stages } = live;
   if (rotations.length) writeSteady(path.join(inp.outDir, "rotation.json"), JSON.stringify({ pages: sitePages.size, changed: changedPages.size, rotations }, null, 2));
   stage("Save evidence");
@@ -22,14 +22,17 @@ export async function saveEvidence(live: Pick<LiveState, "rotations" | "inp" | "
   // Playwright trace: kept only when no test-account or saved value was typed (the trace would store it in plain text).
   let trace: string | undefined, traceNote: string | undefined;
   if (!phaseLimits(scanProfile(inp.plan.scanProfile).name).trace) traceNote = "not recorded in a Quick scan, to keep it short (use the HAR, screenshots and step log)";
+  else if (traceMode() === "off") traceNote = "not recorded (QA_TRACE=off)";
   else if (live.context) {
-    if (live.typedSecret) { await live.context.tracing.stop().catch(() => {}); traceNote = "not kept: this run typed test-account values, which a Playwright trace stores in plain text (use the HAR, screenshots and step log)"; }
+    if (!keepTrace(traceMode(), outcome, defects)) { await live.context.tracing.stop().catch(() => {}); traceNote = "not kept: this run found no confirmed defect (QA_TRACE=always keeps every trace)"; }
+    else if (live.typedSecret) { await live.context.tracing.stop().catch(() => {}); traceNote = "not kept: this run typed test-account values, which a Playwright trace stores in plain text (use the HAR, screenshots and step log)"; }
     else if (await live.context.tracing.stop({ path: path.join(inp.outDir, "trace.zip") }).then(() => true, () => false)) trace = "trace.zip";
   }
   // Every module that uses the browser is done: the live browser closes now, and nothing browses the site after this
   // (the Console / Network images below are drawn in a separate, invisible browser).
   await live.context?.close().catch(() => {});
   await browser.close().catch(() => {});
+  await live.sandbox?.close().catch(() => {});
   inp.emit({ type: "browser", state: "closed" });
   // Console log file and DevTools-style Console / Network images for each defect.
   writeSteady(path.join(inp.outDir, "console.json"), JSON.stringify(consoleMsgs));

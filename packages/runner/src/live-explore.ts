@@ -14,7 +14,7 @@ import fs from "node:fs";
 import type { LiveState } from "./live-context.ts";
 
 /** Explore every control: the walk-through of the whole site, control by control within the scan profile, and what it learnt for the next run. */
-export async function exploreSite(live: Pick<LiveState, "inp" | "stage" | "step" | "browser" | "allowPrivate" | "onSite" | "reqId" | "secrets" | "net" | "defect" | "moduleStat" | "modulesSel" | "chk" | "page" | "coverage" | "perfPlan" | "sitePages" | "changedPages" | "exploreSignedIn">): Promise<void> {
+export async function exploreSite(live: Pick<LiveState, "inp" | "stage" | "step" | "browser" | "sandbox" | "allowPrivate" | "onSite" | "reqId" | "secrets" | "net" | "defect" | "moduleStat" | "modulesSel" | "chk" | "page" | "coverage" | "perfPlan" | "sitePages" | "changedPages" | "exploreSignedIn">): Promise<void> {
   const { inp, stage, step, browser, allowPrivate, onSite, secrets, net, defect, moduleStat, modulesSel, chk, coverage, sitePages, changedPages } = live;
   if (inp.plan.flows.includes("explore")) {
     stage("Explore every control");
@@ -90,8 +90,8 @@ export async function exploreSite(live: Pick<LiveState, "inp" | "stage" | "step"
       // Full retest keeps enough time for Lighthouse on more pages (up to 20); otherwise the profile's few key pages.
       const lhPages = !chk.lighthouse || process.env.QA_LIGHTHOUSE === "0" ? 0 : Math.max(0, Math.min(inp.plan.fullRetest ? 20 : 10, Number(process.env.QA_LIGHTHOUSE_PAGES ?? (inp.plan.fullRetest ? 20 : prof.lighthousePages)))), lhReserve = lhPages * (15_000 + 20_000 * Math.max(1, Math.min(5, Number(process.env.QA_LIGHTHOUSE_RUNS ?? 3))));
       const g = await exploreGraph(live.page!, inp.target, {
-        coverage, auditNewStates: chk.a11y, openContext, workers: Number(process.env.QA_WORKERS ?? prof.workers), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? prof.maxPages), regressionDir: path.join(dir, "regression"),
-        maxSteps: chk.functional ? prof.maxSteps : 0, maxDepth: prof.maxDepth, checks: { a11y: chk.a11y, functional: chk.functional },
+        coverage, auditNewStates: chk.a11y, openContext, sandbox: live.sandbox, workers: Number(process.env.QA_WORKERS ?? prof.workers), previousPages, maxPages: Number(process.env.QA_SURVEY_MAX_PAGES ?? prof.maxPages), regressionDir: path.join(dir, "regression"),
+        maxSteps: chk.functional ? prof.maxSteps : 0, maxDepth: prof.maxDepth, lookOnly: prof.lookOnly, checks: { a11y: chk.a11y, functional: chk.functional },
         // Without functional testing: pages are checked as a visitor (no account, no journey, no orders).
         ...(chk.functional ? {} : { site: false as const }),
         onAgents: (a) => inp.emit({ type: "agents", agents: a }),

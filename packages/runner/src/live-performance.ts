@@ -9,7 +9,7 @@ import { interactionSummary, latencyRules } from "@qa/core/latency-rules.ts";
 import type { LiveState } from "./live-context.ts";
 
 /** Performance: Lighthouse on the pages whose turn it is, and the response to the run's own clicks (INP). */
-export async function performanceModule(live: Pick<LiveState, "inp" | "sitePages" | "perfPlan" | "changedPages" | "ledgerPath" | "rotations" | "step" | "extendRun" | "moduleStat" | "coverage" | "defect" | "interactions">): Promise<void> {
+export async function performanceModule(live: Pick<LiveState, "inp" | "sandbox" | "sitePages" | "perfPlan" | "changedPages" | "ledgerPath" | "rotations" | "step" | "extendRun" | "moduleStat" | "coverage" | "defect" | "interactions">): Promise<void> {
   const { inp, sitePages, changedPages, ledgerPath, rotations, step, extendRun, moduleStat, coverage, defect, interactions } = live;
     // Full retest: Lighthouse covers every site page this run (bounded to 20 so it fits the time); else the profile's key pages.
     const lhCap = process.env.QA_LIGHTHOUSE_PAGES ? Math.max(0, Number(process.env.QA_LIGHTHOUSE_PAGES)) : inp.plan.fullRetest ? Math.min(sitePages.size, 20) : Math.max(0, scanProfile(inp.plan.scanProfile).lighthousePages);
@@ -24,7 +24,7 @@ export async function performanceModule(live: Pick<LiveState, "inp" | "sitePages
       const tl = Date.now(), evid = path.join(inp.outDir, "explore", "evidence");
       extendRun(Date.now() + live.perfPlan.urls.length * 70_000);
       let audited = 0; moduleStat("performance", { "Lighthouse pages": `0 of ${live.perfPlan.urls.length}` });
-      const perf = await lighthouseAudit(live.perfPlan.urls, { outDir: evid, storageState: live.perfPlan.storageState as never, deadline: inp.deadline - 30_000, say: (m) => { step(`Performance · ${m}`); if (/^Lighthouse · \//.test(m)) moduleStat("performance", { "Lighthouse pages": `${++audited} of ${live.perfPlan!.urls.length}` }); }, runs: lighthouseRuns(scanProfile(inp.plan.scanProfile).name) });
+      const perf = await lighthouseAudit(live.perfPlan.urls, { cdp: live.sandbox?.cdp, outDir: evid, storageState: live.perfPlan.storageState as never, deadline: inp.deadline - 30_000, say: (m) => { step(`Performance · ${m}`); if (/^Lighthouse · \//.test(m)) moduleStat("performance", { "Lighthouse pages": `${++audited} of ${live.perfPlan!.urls.length}` }); }, runs: lighthouseRuns(scanProfile(inp.plan.scanProfile).name) });
       fs.mkdirSync(path.join(inp.outDir, "explore"), { recursive: true });
       writeSteady(path.join(inp.outDir, "explore", "lighthouse.json"), JSON.stringify(perf, null, 2));
       for (const pg of perf) if (!pg.error) coverage.auditRoute(normalizeRoute(pg.url), "lighthouse", "page");

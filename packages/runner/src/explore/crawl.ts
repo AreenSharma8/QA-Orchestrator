@@ -22,6 +22,7 @@ import { Manager, type ManagerStats } from "./manager.ts";
 import { verifyFinding, type VerificationLabel } from "./verify.ts";
 import { writeRegressionTests, type RegressionResult } from "./regress.ts";
 import { laneAvailable } from "./lane.ts";
+import type { RunSandbox } from "../isolation/run-browser.ts";
 import { parsePlan, type PlanItem } from "./plan.ts";
 import { TestData, kindOf } from "./data.ts";
 import { capabilities, checksFor, detectPlaybooks, evaluate, listPlaybooks, loadPlaybooks, suggestPlaybooks, textPatterns, type AssertionResult, type Counter, type Playbook } from "./playbook.ts";
@@ -60,6 +61,11 @@ export interface ExploreOptions {
   coverage?: SiteCoverageGraph;
   /** Run axe-core once on each new state opened inside a page (a drawer, modal or tab the walk-through never saw). */
   auditNewStates?: boolean;
+  /**
+   * Look, do not send: controls that submit, save, send, confirm or book something are not pressed (a search is), and
+   * controls with different names are tried first, so a small step budget is not spent on the same button 16 times.
+   */
+  lookOnly?: boolean;
   maxSteps?: number; maxDepth?: number; maxMinutes?: number; /** time limit of one step (core/scan-profile.ts exploreStepMs) */ stepMs?: number;
   /** Whether a URL belongs to the site under test. Default: same host or a subdomain of the start URL's host. */
   onSite?: (url: string) => boolean;
@@ -109,6 +115,8 @@ export interface ExploreOptions {
    * scope blocking as the run's own (signed in when given the run's storage state). Without it the run uses one lane.
    */
   openContext?: (o: { storageState?: unknown }) => Promise<{ page: Page; close: () => Promise<void> }>;
+  /** The sandbox the run's browser is in: browsers started by other tools (Lighthouse, Browser Use, the regression tests) open there too. */
+  sandbox?: Pick<RunSandbox, "wsEndpoint" | "cdp">;
   /** Lighthouse audits of a few key pages before logging out (pages: how many; deadline: when to stop). */
   lighthouse?: { pages: number; deadline?: number; /** pick the pages and keep the signed-in state, but leave the audits to the caller (its Performance phase) */ defer?: boolean };
   /** Worker lanes (concurrent browsers), default 4 when openContext is given. */
@@ -144,6 +152,13 @@ const SUBMIT_INTENTS = new Set(["login_submit", "signup_submit", "form_submit", 
 const isFieldEl = (e: Pick<Interactable, "role" | "tag">) => TEXT_ROLES.has(e.role) || (e.role === "combobox" && e.tag !== "select");
 /** A control that submits its form: a submit button (a <button> without a type is one), or a control labelled as a submit. */
 const isSubmit = (r: ElementRecord) => !r.field && ((!!r.form && (r.type === "submit" || r.type === "image" || (r.tag === "button" && !r.type))) || SUBMIT_INTENTS.has(r.intent ?? ""));
+const SENDS = /^(\W*)(submit|send|save|confirm|post|publish|subscribe|apply|request|create|update|finish|complete|register|join|donate|reserve|like|follow|vote|rate|enrol|enroll|upload|import)\b|\bconfirm\b/i, BOOKS = /\b(book|schedule|reserve|appointment)\b/i;
+const SLIDES = /^(next|prev(ious)?|go to (page|slide)|slide|pause|play)\b/i;
+/** A drop-down that only changes what is shown; any other (a bill's status in a table) may save its new value at once. */
+const VIEW_SELECT = /^all\b|sort|filter|show|per page|language|currency|size|colou?r|categor/i;
+/** Whether pressing it could send or save something: its form, what it says, or a "Book" button beside the booking's own fields. */
+export const wouldSend = (r: ElementRecord, page: ElementRecord[]) => !r.href && !r.field && r.intent !== "search_submit" && !/^search$/i.test(r.name.trim())
+  && (isSubmit(r) || (r.tag === "select" && !VIEW_SELECT.test(r.name.trim())) || SENDS.test(r.name.trim()) || (BOOKS.test(r.name) && page.filter((x) => x.field || x.tag === "select").length >= 2));
 const CONSENT = /terms|privacy|consent|agree|accept/i;
 
 /** Numbers shown next to words (cart counts, totals, results): the before/after of a counter check. */
@@ -342,12 +357,19 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   };
 
   const pick = (): { node: StateNode; rec: ElementRecord } | undefined => {
-    const fresh = (n: StateNode) => { for (const r of n.elements) { if (r.status !== "untried") continue; if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; continue; }
+  const triedNames = new Set<string>(), nameOf = (r: ElementRecord) => `${r.role}|${r.name.toLowerCase().replace(/\d+/g, "#").trim()}`;
+    const fresh = (n: StateNode, only?: (r: ElementRecord) => boolean) => { for (const r of n.elements) { if (r.status !== "untried") continue; if (o.lookOnly && wouldSend(r, n.elements)) { r.status = "blocked"; r.reason = "may send or save something: not pressed in this scan (a Standard scan tests it)"; continue; } if (only && !only(r)) continue; if (acted.has(r.key)) { r.status = "covered"; r.reason = `acted on in ${acted.get(r.key)}`; continue; }
       // Tested already in the coverage graph: the same destination (a link) or the same site-wide control, by any engine.
       // (Another engine only: the explorer's own finer identities, above, decide among its own actions.)
       const cs = r.ckey ? cov.statusOf(r.ckey) : "UNVISITED"; if ((cs === "VISITED" || cs === "FAILED") && cov.testedBy(r.ckey!) !== "explorer") { r.status = "covered"; r.reason = `${r.ckey!.startsWith("link:") ? "the same destination" : "the same control"} was tested by the ${cov.testedBy(r.ckey!)}`; continue; }
       return r; } return undefined; };
     const cur = states.get(here); const r0 = cur && fresh(cur); if (cur && r0) return { node: cur, rec: r0 };
+    if (o.lookOnly) { // different controls first, page by page; the same button again and slideshows last
+      const pages = [...states.values()].sort((a, b) => (a.id === here ? -1 : b.id === here ? 1 : a.depth - b.depth || a.firstSeenStep - b.firstSeenStep));
+      for (const only of [(r: ElementRecord) => !triedNames.has(nameOf(r)) && !SLIDES.test(r.name.trim()), (r: ElementRecord) => !triedNames.has(nameOf(r)), undefined])
+        for (const n of pages) { const r = fresh(n, only); if (r) { triedNames.add(nameOf(r)); return { node: n, rec: r }; } }
+      return undefined;
+    }
     for (const n of [...states.values()].sort((a, b) => a.depth - b.depth || a.firstSeenStep - b.firstSeenStep)) { const r = fresh(n); if (r) return { node: n, rec: r }; }
     return undefined;
   };
@@ -667,7 +689,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     const sitePlan = planFile ? parsePlan(planFile) : [];
     if (planFile) say(`test plan: ${sitePlan.length} item(s) from ${path.basename(planFile)}`);
     const plan = [...(o.plan ?? []), ...sitePlan, ...(reviewed ?? []).map((c) => ({ title: c.title, page: c.page, steps: c.steps, expected: c.expected, type: c.type, target: c.target, priority: c.priority }))];
-    const runner = caseRunner({ origin, data, account: journeyAccount, evidenceDir: o.evidenceDir, say, deadline, isStopped: o.isStopped, onStep: (res) => { if (surveyOut) surveyOut.results = res; progress(); } });
+    const runner = caseRunner({ cdp: o.sandbox?.cdp, origin, data, account: journeyAccount, evidenceDir: o.evidenceDir, say, deadline, isStopped: o.isStopped, onStep: (res) => { if (surveyOut) surveyOut.results = res; progress(); } });
     surveyOut = { signUp: signUpChecks, cases: [], caseSource: reviewed ? `generated from the site map, plus ${host}.cases.json (reviewed)` : o.plan?.length ? "generated from the site map, plus the supplied test plan" : "generated from the site map", results: [] };
     const so = surveyOut;
     const mgr = new Manager({ main: page, lanes, deadline, openLane, say, isStopped: o.isStopped, maxTasks: 2000, onChange: (s) => { managerStats = s; o.onAgents?.(s); } });
@@ -786,7 +808,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       }
       f.oracle = "subjective"; f.verifyNote = "a check of what the page should show after an action: a judgment, not a measured fact";
     }
-    const runner2 = caseRunner({ origin: new URL(startUrl).origin, data, account: journeyAccount, say: () => {}, deadline: vDeadline });
+    const runner2 = caseRunner({ cdp: o.sandbox?.cdp, origin: new URL(startUrl).origin, data, account: journeyAccount, say: () => {}, deadline: vDeadline });
     const vx = {
       openContext: async (signedIn: boolean) => {
         if (o.openContext) return o.openContext({ storageState: signedIn ? await stateNow() : undefined });
@@ -802,6 +824,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
       if (!f.recheck) { f.verification = await verifyFinding(f, vx); continue; }
       vm.submit({ id: `verify:${i}`, kind: "verify", label: `verify ${f.description?.slice(0, 60) ?? f.check}`, priority: f.oracle === "objective" ? 60 : 30, run: async () => { f.verification = await verifyFinding(f, vx); } });
     }
+      timeLeft: () => vDeadline - Date.now() > 15_000,
     await vm.drain(); await vm.close();
     for (const f of todo) f.verification ??= { label: "unverified", note: "the verification time ran out before it was re-run", at: new Date().toISOString(), ms: 0 };
     const count = (l: VerificationLabel) => todo.filter((f) => f.verification?.label === l).length;
@@ -812,7 +835,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
     if (confirmed.length && Date.now() < vDeadline + 120_000) {
       const tr = Date.now(), origin = new URL(startUrl).origin;
       const bugs = confirmed.map((f, i) => ({ id: f.recheck!.kind === "case" ? f.recheck!.case.id : `${f.playbook}-${f.check}-${i + 1}`.replace(/[^\w-]+/g, "_"), title: f.description ?? f.check, origin, signedIn: !!signIn?.ok && f.recheck!.kind !== "gate", recheck: f.recheck! }));
-      regression = await writeRegressionTests(bugs, { outDir: o.regressionDir ?? path.join(path.dirname(o.evidenceDir ?? path.join(process.cwd(), "runs", "x")), "regression"), storageState: signIn?.ok ? await stateNow() : undefined });
+      regression = await writeRegressionTests(bugs, { outDir: o.regressionDir ?? path.join(path.dirname(o.evidenceDir ?? path.join(process.cwd(), "runs", "x")), "regression"), wsEndpoint: o.sandbox?.wsEndpoint, storageState: signIn?.ok ? await stateNow() : undefined });
       for (const [i, f] of confirmed.entries()) { const r = regression.find((x) => x.id === bugs[i].id); if (r) f.regression = { file: r.file, note: r.note }; }
       say(`regression tests: ${regression.filter((r) => r.kept).length} of ${bugs.length} written (each fails now, for its bug's reason) in ${Math.round((Date.now() - tr) / 1000)} s`);
     }
@@ -831,7 +854,7 @@ export async function exploreGraph(page: Page, startUrl: string, o: ExploreOptio
   if (o.lighthouse && !o.lighthouse.defer && !recorded && o.evidenceDir) {
     const urls = perfUrls();
     const tl = Date.now();
-    perf = await lighthouseAudit(urls, { outDir: o.evidenceDir, storageState: signIn?.ok ? await stateNow() : undefined, deadline: o.lighthouse.deadline, say: (m) => say(m) });
+    perf = await lighthouseAudit(urls, { cdp: o.sandbox?.cdp, outDir: o.evidenceDir, storageState: signIn?.ok ? await stateNow() : undefined, deadline: o.lighthouse.deadline, say: (m) => say(m) });
     for (const { page: p, problems } of perfFindings(perf)) findings.push({ kind: "fail", playbook: "perf", check: "lighthouse", description: `Lighthouse (desktop) on ${p.path}: ${problems.join("; ")}`, expected: "performance, SEO and best practices at least 50; LCP under 4 s, CLS under 0.25, TBT under 600 ms",
       actual: problems.join("; "), url: p.url, elementName: p.path, ...(p.screenshot ? { screenshot: p.screenshot } : {}), oracle: "subjective",
       verification: { label: "suspected", note: `${p.runs && p.runs > 1 ? `median of ${p.runs} Lighthouse runs (performance scores ${p.spread} points apart)` : "measured once"}${p.benchmarkIndex ? `, host CPU benchmark ${p.benchmarkIndex}` : ""}: lab measurements vary with the network, the server and the machine's load`, at: new Date().toISOString(), ms: 0 } });
