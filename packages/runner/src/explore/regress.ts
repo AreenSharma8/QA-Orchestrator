@@ -78,8 +78,7 @@ export function specFor(b: RegressionInput): string | undefined {
         `  const hrefs = await page.locator(${q(/^tel:/i.test(t.href ?? "") ? 'a[href^="tel:"]' : 'a[href^="mailto:"]')}).evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""));`,
         `  for (const h of hrefs) expect(h, ${tag("a malformed contact link")}).toMatch(${/^tel:/i.test(t.href ?? "") ? "/^tel:\\+?[\\d\\s()-]{8,16}$/" : "/^mailto:[^@\\s]+@[^@\\s]+\\.[a-z]{2,}/i"});`, `});`].join("\n"); break;
       case "card_opens": body = [`test(${q(`${c.id}: ${c.title}`)}, async ({ page }) => {`, open.replace("const res = ", ""), `  const before = page.url();`,
-        `  await page.locator(${q(`a[href$="${pathOf(t.href ?? "")}"]`)}).first().click();`, `  await page.waitForLoadState("domcontentloaded");`,
-        `  expect(page.url(), ${tag("the card did not open a page")}).not.toBe(before);`, `});`].join("\n"); break;
+        `  await page.locator(${q(`a[href$="${pathOf(t.href ?? "")}"]`)}).first().click();`, `  await expect.poll(() => page.url(), { message: ${tag("the card did not open a page")}, timeout: 10_000 }).not.toBe(before);`, `});`].join("\n"); break;
       case "form_validation": case "email_validation": body = [`test(${q(`${c.id}: ${c.title}`)}, async ({ page }) => {`, open.replace("const res = ", ""), `  const before = page.url();`,
         ...(c.type === "email_validation" && t.field ? [`  await page.locator(${q(`input${t.field}, textarea${t.field}`)}).first().fill("not-an-email");`] : []),
         `  await page.getByRole("button", { name: new RegExp(${q(`^\\s*${rx(t.submit ?? "")}\\s*$`)}, "i") }).first().click();`, `  await page.waitForTimeout(1500);`,
@@ -99,7 +98,7 @@ const require = createRequire(import.meta.url);
  * Writes each bug's test, runs them all once against the site, and keeps those that fail for the bug's own reason.
  * `storageState` (the run's signed-in session) is written to a temporary file for that run only, then deleted.
  */
-export async function writeRegressionTests(bugs: RegressionInput[], o: { outDir: string; storageState?: unknown; timeoutMs?: number }): Promise<RegressionResult[]> {
+export async function writeRegressionTests(bugs: RegressionInput[], o: { outDir: string; storageState?: unknown; timeoutMs?: number; /** the run's sandboxed browser */ wsEndpoint?: string }): Promise<RegressionResult[]> {
   const out: RegressionResult[] = [], specs: { b: RegressionInput; name: string; code: string }[] = [];
   for (const b of bugs) { const code = specFor(b); if (!code) { out.push({ id: b.id, kept: false, note: "no standalone test for this kind of check (it needs the run's own account data)" }); continue; } specs.push({ b, name: `bug-${b.id.replace(/[^\w-]+/g, "_")}.spec.ts`, code }); }
   if (!specs.length) return out;
@@ -111,7 +110,7 @@ export async function writeRegressionTests(bugs: RegressionInput[], o: { outDir:
     for (const s of specs) writeSteady(path.join(work, s.name), s.code);
     if (state) writeSteady(state, JSON.stringify(o.storageState));
     const report = path.join(work, "report.json");
-    writeSteady(path.join(work, "playwright.config.ts"), `export default { testDir: ".", timeout: 30000, workers: 4, reporter: [["json", { outputFile: ${q(report)} }]], use: { headless: true } };\n`);
+    writeSteady(path.join(work, "playwright.config.ts"), `export default { testDir: ".", timeout: 30000, workers: 4, reporter: [["json", { outputFile: ${q(report)} }]], use: { headless: true${o.wsEndpoint ? `, connectOptions: { wsEndpoint: ${q(o.wsEndpoint)} }` : ""} } };\n`);
     const cli = require.resolve("@playwright/test/cli");
     await new Promise<void>((resolve) => {
       const child = spawn(process.execPath, [cli, "test", "--config", path.join(work, "playwright.config.ts")], { cwd: work, env: { ...process.env, ...(state ? { QA_STORAGE_STATE: state } : {}) }, windowsHide: true });

@@ -15,7 +15,7 @@ export interface SandboxSpec {
   /** Used in names and labels (letters, digits, dashes). */
   runId: string;
   image?: string;
-  limits?: { memoryMb?: number; cpus?: number; pids?: number; maxRuntimeS?: number };
+  limits?: { memoryMb?: number; cpus?: number; pids?: number; maxRuntimeS?: number; /** open files */ nofile?: number; /** shared memory (/dev/shm) */ shmMb?: number };
   egress: EgressPolicy;
   /** Plain settings for the job (written nowhere but the process environment). */
   env?: Record<string, string>;

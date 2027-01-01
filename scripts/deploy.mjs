@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 
 const FILE = process.env.QA_COMPOSE_FILE ?? "docker-compose.prod.yml", ENV = process.env.QA_ENV_FILE ?? ".env.production", STATE = process.env.QA_DEPLOY_STATE ?? ".deploy/versions.json";
-const APP = ["api", "worker", "web"], WAIT_S = Number(process.env.QA_DEPLOY_WAIT_S ?? 240);
+const APP = ["egress", "browser", "api", "worker", "web"], WAIT_S = Number(process.env.QA_DEPLOY_WAIT_S ?? 240);
 const say = (m) => console.log(`[deploy] ${m}`);
 const die = (m) => { console.error(`[deploy] ${m}`); process.exit(1); };
 const out = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();

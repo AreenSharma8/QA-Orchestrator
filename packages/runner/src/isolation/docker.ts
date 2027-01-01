@@ -53,7 +53,7 @@ export class DockerRunner implements Runner {
     const avail = await this.available();
     if (!avail.ok) throw new RunnerUnavailable("docker", avail.reason ?? "unknown");
     const id = `${slug(spec.runId)}-${crypto.randomBytes(3).toString("hex")}`;
-    const lim = { memoryMb: 2048, cpus: 2, pids: 512, maxRuntimeS: 1800, ...spec.limits };
+    const lim = { memoryMb: 2048, cpus: 2, pids: 512, maxRuntimeS: 1800, nofile: 2048, shmMb: 64, ...spec.limits };
     const labels = ["--label", `${MANAGED}=1`, "--label", `qa.run=${slug(spec.runId)}`, "--label", `qa.created=${Math.floor(Date.now() / 1000)}`, "--label", `qa.max_runtime_s=${lim.maxRuntimeS}`];
     const net = `qa-net-${id}`, proxy = `qa-proxy-${id}`, box = `qa-run-${id}`, outVol = `qa-out-${id}`, workVol = spec.input ? `qa-work-${id}` : undefined;
     const created: { kind: "container" | "network" | "volume"; name: string }[] = [];
@@ -63,7 +63,7 @@ export class DockerRunner implements Runner {
       for (const c of created.filter((x) => x.kind === "volume")) await docker(["volume", "rm", "-f", c.name], { timeoutMs: 60_000 });
     };
     const hardening = ["--user", "pwuser", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777", "--cap-drop", "ALL",
-      "--security-opt", "no-new-privileges", "--ulimit", "nofile=1024:2048"];
+      "--security-opt", "no-new-privileges", "--ulimit", `nofile=${Math.max(1024, lim.nofile / 2)}:${lim.nofile}`];
     try {
       await must(["network", "create", "--internal", ...labels, net], "creating the run network"); created.push({ kind: "network", name: net });
       await must(["volume", "create", ...labels, outVol], "creating the output volume"); created.push({ kind: "volume", name: outVol });
@@ -76,7 +76,7 @@ export class DockerRunner implements Runner {
       await must(["network", "connect", "bridge", proxy], "connecting the egress proxy");
       const proxyUrl = `http://${proxy}:${PROXY_PORT}`;
       await must(["run", "-d", "--name", box, ...labels, "--network", net, ...hardening,
-        "--memory", `${lim.memoryMb}m`, "--memory-swap", `${lim.memoryMb}m`, "--cpus", String(lim.cpus), "--pids-limit", String(lim.pids),
+        "--memory", `${lim.memoryMb}m`, "--memory-swap", `${lim.memoryMb}m`, "--cpus", String(lim.cpus), "--pids-limit", String(lim.pids), "--shm-size", `${lim.shmMb}m`, "--init",
         "-v", `${outVol}:/out`, ...(workVol ? ["-v", `${workVol}:/work`] : []),
         "-e", `HTTP_PROXY=${proxyUrl}`, "-e", `HTTPS_PROXY=${proxyUrl}`, "-e", "NO_PROXY=", "-e", "NODE_USE_ENV_PROXY=1", "-e", `QA_EGRESS_PROXY_URL=${proxyUrl}`,
         ...Object.entries(spec.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]), ...(spec.passEnv ?? []).flatMap((n) => ["-e", n]),

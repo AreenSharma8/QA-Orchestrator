@@ -1,8 +1,7 @@
 import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { chromium, type BrowserContext } from "playwright";
+import type { CdpBrowser } from "../isolation/run-browser.ts";
+import { sessionBrowser, type SessionState } from "./cdp-browser.ts";
 import { annotatedScreenshot } from "../annotate.ts";
 
 /**
@@ -25,25 +24,17 @@ export interface PerfPage {
 /** Core Web Vitals "poor" thresholds (web.dev) and the Lighthouse score below which a category is called poor. */
 export const POOR = { lcpMs: 4000, cls: 0.25, tbtMs: 600, score: 0.5 };
 
-type State = { cookies?: Parameters<BrowserContext["addCookies"]>[0]; origins?: { origin: string; localStorage: { name: string; value: string }[] }[] };
-const freePort = () => new Promise<number>((res, rej) => { const s = net.createServer(); s.on("error", rej); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => res(p)); }); });
-
 /** Audits each URL in turn; never throws (a page that cannot be audited gets `error`). */
-export async function lighthouseAudit(urls: string[], o: { outDir: string; storageState?: unknown; deadline?: number; say?: (s: string) => void; /** runs per page (median); default QA_LIGHTHOUSE_RUNS or 3 */ runs?: number }): Promise<PerfPage[]> {
+export async function lighthouseAudit(urls: string[], o: { outDir: string; storageState?: unknown; deadline?: number; say?: (s: string) => void; /** runs per page (median); default QA_LIGHTHOUSE_RUNS or 3 */ runs?: number; /** the run's sandbox */ cdp?: () => Promise<CdpBrowser> }): Promise<PerfPage[]> {
   const out: PerfPage[] = [];
   if (!urls.length) return out;
   const { default: lighthouse } = await import("lighthouse");
   const { default: desktop } = await import("lighthouse/core/config/desktop-config.js");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-lh-")), port = await freePort();
-  const ctx = await chromium.launchPersistentContext(dir, { headless: true, viewport: { width: 1350, height: 940 }, args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1"] });
+  let session: Awaited<ReturnType<typeof sessionBrowser>>;
+  try { session = await sessionBrowser({ state: o.storageState as SessionState | undefined, viewport: { width: 1350, height: 940 }, cdp: o.cdp }); }
+  catch (e) { return urls.map((url) => ({ url, path: new URL(url).pathname, ms: 0, error: `the browser for Lighthouse did not start: ${(e as Error).message.split("\n")[0].slice(0, 160)}` })); }
+  const { ctx, port } = session;
   try {
-    const st = (o.storageState ?? {}) as State;
-    if (st.cookies?.length) await ctx.addCookies(st.cookies).catch(() => {});
-    const ls = (st.origins ?? []).filter((x) => x.localStorage?.length);
-    if (ls.length) await ctx.addInitScript((all: NonNullable<State["origins"]>) => {
-      const mine = all.find((x) => x.origin === location.origin);
-      if (mine) for (const { name, value } of mine.localStorage) { try { if (localStorage.getItem(name) === null) localStorage.setItem(name, value); } catch { /* storage blocked */ } }
-    }, ls);
     fs.mkdirSync(o.outDir, { recursive: true });
     for (const [i, url] of urls.entries()) {
       if (o.deadline && Date.now() > o.deadline - 45_000) { out.push({ url, path: new URL(url).pathname, ms: 0, error: "skipped: the run's time is nearly up" }); continue; }
@@ -68,7 +59,7 @@ export async function lighthouseAudit(urls: string[], o: { outDir: string; stora
         p.failed = Object.values(a).filter((x) => ids.has(x.id) && x.score !== null && x.score < 0.5 && x.scoreDisplayMode !== "informative" && x.scoreDisplayMode !== "manual")
           .sort((x, y) => (x.score ?? 0) - (y.score ?? 0)).slice(0, 12).map((x) => ({ id: x.id, title: x.title, ...(x.displayValue ? { value: x.displayValue } : {}) }));
         // A screenshot of the page as loaded, with the scores written on it (the evidence for the PDF and the bug report).
-        const page = await ctx.newPage();
+        const page = await ctx.newPage(); await page.setViewportSize({ width: 1350, height: 940 }).catch(() => {});
         try {
           await page.goto(url, { waitUntil: "load", timeout: 30_000 }).catch(() => {});
           const f = path.join(o.outDir, `perf-${i + 1}.png`), s = p.scores, m = p.metrics;
@@ -80,12 +71,7 @@ export async function lighthouseAudit(urls: string[], o: { outDir: string; stora
       o.say?.(p.error ? `Lighthouse · ${p.path}: could not be audited (${p.error})` : `Lighthouse · ${p.path}: performance ${Math.round(p.scores!.performance * 100)}, accessibility ${Math.round(p.scores!.accessibility * 100)}, best practices ${Math.round(p.scores!.bestPractices * 100)}, SEO ${Math.round(p.scores!.seo * 100)}; LCP ${(p.metrics!.lcpMs / 1000).toFixed(1)} s (${(p.ms / 1000).toFixed(0)} s)`);
       out.push(p);
     }
-  } finally {
-    await ctx.close().catch(() => {});
-    // On Windows the browser can hold its profile files a moment after closing (EPERM): retry, and never let the
-    // clean-up of a temporary folder throw away the audits already measured.
-    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); } catch { /* left for the OS to clear */ }
-  }
+  } finally { await session.close(); }
   return out;
 }
 

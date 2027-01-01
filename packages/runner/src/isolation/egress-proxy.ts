@@ -11,12 +11,13 @@ import { decideHost, decideIp, type EgressPolicy } from "@qa/core/egress.ts";
  */
 export interface EgressLog { at: string; decision: "allow" | "block"; host: string; port: number; ip?: string; reason: string; method: string }
 
+const NO_NAME = "name does not resolve";
 async function check(host: string, port: number, policy: EgressPolicy): Promise<{ ip: string } | { reason: string; ip?: string }> {
   const d = decideHost(host, port, policy);
   if (!d.allow) return { reason: d.reason };
   let ips: string[];
-  try { ips = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).map((a) => a.address); }
-  catch { return { reason: "name does not resolve" }; }
+  try { ips = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).sort((a, b) => a.family - b.family).map((a) => a.address); } // IPv4 first: a container often has no IPv6 route
+  catch { return { reason: NO_NAME }; }
   for (const ip of ips) { const r = decideIp(ip, policy); if (!r.allow) return { reason: r.reason, ip }; }
   return { ip: ips[0] };
 }
@@ -33,7 +34,7 @@ export function startEgressProxy(opts: { port?: number; host?: string; policy: E
     let u: URL;
     try { u = new URL(req.url ?? ""); } catch { res.writeHead(400).end("absolute URL required"); return; }
     const port = Number(u.port || 80), r = await check(u.hostname, port, opts.policy);
-    if (!("ip" in r) || "reason" in r) { note("block", u.hostname, port, req.method ?? "GET", (r as { reason: string }).reason, r.ip); res.writeHead(403, { "x-qa-egress": "blocked" }).end(`blocked by the run's egress policy: ${(r as { reason: string }).reason}`); return; }
+    if (!("ip" in r) || "reason" in r) { note("block", u.hostname, port, req.method ?? "GET", (r as { reason: string }).reason, r.ip); res.writeHead((r as { reason: string }).reason === NO_NAME ? 502 : 403, { "x-qa-egress": "blocked" }).end(`blocked by the run's egress policy: ${(r as { reason: string }).reason}`); return; }
     note("allow", u.hostname, port, req.method ?? "GET", "in scope", r.ip);
     const up = http.request({ host: r.ip, port, method: req.method, path: `${u.pathname}${u.search}`, headers: { ...req.headers, host: u.host } }, (ur) => { res.writeHead(ur.statusCode ?? 502, ur.headers); ur.pipe(res); });
     up.on("error", () => { if (!res.headersSent) res.writeHead(502).end("upstream error"); else res.destroy(); });
@@ -58,6 +59,8 @@ export function startEgressProxy(opts: { port?: number; host?: string; policy: E
 // The proxy container runs this file with QA_EGRESS_PROXY_MAIN=1: policy from QA_EGRESS_POLICY (JSON), logs to stdout.
 if (process.env.QA_EGRESS_PROXY_MAIN === "1") {
   const policy = JSON.parse(process.env.QA_EGRESS_POLICY ?? "{}") as EgressPolicy;
-  await startEgressProxy({ port: Number(process.env.QA_EGRESS_PORT ?? 3128), policy: { allowHosts: policy.allowHosts ?? [], allowPrivate: !!policy.allowPrivate, ports: policy.ports } });
+  const server = await startEgressProxy({ port: Number(process.env.QA_EGRESS_PORT ?? 3128), policy: { allowHosts: policy.allowHosts ?? [], allowPrivate: !!policy.allowPrivate, ports: policy.ports } });
   console.log(JSON.stringify({ at: new Date().toISOString(), ready: true, policy }));
+  // Asked to stop (an update): the browsers' open connections finish first; the container's stop time is the limit.
+  process.on("SIGTERM", () => { server.close(() => process.exit(0)); setInterval(() => server.getConnections((_e, n) => { if (!n) process.exit(0); }), 500); });
 }

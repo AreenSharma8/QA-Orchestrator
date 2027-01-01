@@ -21,6 +21,9 @@ x-app-env: &app-env
   QA_MAIL_FROM: ${QA_MAIL_FROM:-}
   QA_WEB_WORKER: "0"            # runs belong to the worker container
   QA_GRID: "0"                  # the cross-browser grid starts Docker containers, which these containers must not do
+  QA_RUN_SANDBOX: required      # every run's browser opens in the "browser" container below, never in the worker
+  QA_BROWSER_BOX_URL: http://browser:3200
+  QA_BROWSER_BOX_TOKEN: ${QA_BROWSER_BOX_TOKEN:?set it in .env.production}
   QA_TRUST_PROXY: uniquelocal   # the proxy below is the only way in
 services:
   proxy:
@@ -52,7 +55,43 @@ services:
     shm_size: 1gb                # Chromium
     stop_grace_period: 20m       # an update waits for the running test instead of cutting it off
     healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, start_period: 60s, retries: 6 }
-    depends_on: { api: { condition: service_healthy } } # the API brings the database up to date first
+    networks: [default, browsers]
+    depends_on: { api: { condition: service_healthy }, browser: { condition: service_healthy } } # the API brings the database up to date first
+  # The runs' browsers: no settings, passwords, data or app folder in here, and no way out but the egress proxy, which
+  # lets them reach public addresses only (not the database, the server's own network or cloud metadata). Each run gets
+  # its own browser process with an empty profile.
+  browser:
+    image: qa-app:${VERSION}
+    command: ["node", "--import", "tsx", "packages/runner/src/isolation/browser-box.ts"]
+    environment: { QA_BROWSER_BOX_MAIN: "1", QA_BROWSER_BOX_HOST: 0.0.0.0, QA_BROWSER_BOX_TOKEN: "${QA_BROWSER_BOX_TOKEN}", QA_EGRESS_PROXY_URL: "http://egress:3128" }
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=2g,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    shm_size: 1gb
+    mem_limit: ${QA_BROWSER_MEMORY:-4g}
+    pids_limit: 2048
+    stop_grace_period: 20m       # as the worker's: an update waits for the running test
+    networks: [browsers]
+    logging: *logs
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/').then(r=>process.exit(r.status===401?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, start_period: 30s, retries: 6 }
+    depends_on: [egress]
+  egress:
+    image: qa-app:${VERSION}
+    command: ["node", "--import", "tsx", "packages/runner/src/isolation/egress-proxy.ts"]
+    environment: { QA_EGRESS_PROXY_MAIN: "1", QA_EGRESS_POLICY: '{"allowHosts":["*"],"allowPrivate":false,"ports":[80,443,8080,8443]}' }
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=64m,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    stop_grace_period: 20m
+    networks: [browsers, outside]
+    logging: *logs
   postgres:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
@@ -85,3 +124,7 @@ volumes:
   redisdata: {}
   appdata: {}
   caddy: {}
+networks:
+  default: {}
+  browsers: { internal: true }  # the worker, the browsers and their proxy: no way out
+  outside: {}                   # the proxy's way to the internet; the database is not on it

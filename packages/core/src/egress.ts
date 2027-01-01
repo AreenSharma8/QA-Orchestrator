@@ -6,7 +6,7 @@ import net from "node:net";
  * private address, DNS rebinding, is still refused).
  */
 export interface EgressPolicy {
-  /** Host names allowed: exact ("shop.com") or a wildcard for subdomains ("*.shop.com" also allows "shop.com"). */
+  /** Host names allowed: exact ("shop.com") or a wildcard for subdomains ("*.shop.com" also allows "shop.com"), or "*" for any (public) host. */
   allowHosts: string[];
   /** Allow private / loopback addresses for allowed hosts (a local demo app). The metadata address is never allowed. */
   allowPrivate: boolean;
@@ -33,7 +33,7 @@ export function isNonPublicIp(ip: string): boolean {
 const norm = (h: string) => h.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 export function hostAllowed(host: string, allowHosts: string[]): boolean {
   const h = norm(host);
-  return allowHosts.map(norm).some((a) => (a.startsWith("*.") ? h === a.slice(2) || h.endsWith(a.slice(1)) : h === a));
+  return allowHosts.map(norm).some((a) => a === "*" || (a.startsWith("*.") ? h === a.slice(2) || h.endsWith(a.slice(1)) : h === a));
 }
 
 /** Decision on the requested host name and port (before resolving it). */
