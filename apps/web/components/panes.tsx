@@ -1,4 +1,5 @@
 "use client";
+import { VERDICT } from "@/components/shell";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentReport, Defect, NetEntry, RunTiming, TestSession } from "@/lib/api";
 import { clock, fmtMs } from "@/lib/format";
@@ -126,7 +127,8 @@ export function ViewportPane({ session, live, visual, review = 0 }: { session?: 
           )}
           {run && !running && (
             <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-surface/95 px-3 py-2 text-xs text-fg-2 shadow-[var(--shadow-pop)]">
-              <span className={`badge ${run.outcome === "completed" ? "bg-emerald-50 text-emerald-700" : "bg-crimson/80 text-white"}`}>{run.outcome.replace("_", " ")}</span>
+              {run.registry?.release ? <span className={`badge ${VERDICT[run.registry.release.verdict].badge}`}>{VERDICT[run.registry.release.verdict].label}</span>
+                : <span className={`badge ${["completed", "defect_detected"].includes(run.outcome) ? "bg-emerald-50 text-emerald-700" : "bg-crimson/80 text-white"}`}>{run.outcome === "defect_detected" ? "finished" : run.outcome.replace("_", " ")}</span>}
               <span>{run.pages.length} pages · {run.requests} requests · {run.registry ? `${run.registry.active} confirmed defect${run.registry.active === 1 ? "" : "s"}` : `${run.defects} findings`} · {(run.durationMs / 1000).toFixed(0)} s · {run.profile}</span>
               <a className="relative ml-auto pr-1 text-blue-700 hover:text-blue-700" href={`/api/sessions/${session.id}/report.pdf`} onClick={markPdf} title={pdfReady ? "The report is ready to download" : undefined}>
                 Full report (PDF){pdfReady && <span className={PDF_DOT} role="status" aria-label="The report is ready to download" />}

@@ -219,7 +219,7 @@ export const appRoutes: FastifyPluginAsync = async (app) => {
   // Execution history: run stage timings and AI reply timings, newest first, for comparing requests.
   r.get("/performance", auth(), async (req) => {
     const ws = req.user!.workspaceId;
-    const runs = (await db().query(`SELECT id, target_url, state, created_at, run->>'outcome' AS outcome, (run->>'durationMs')::bigint AS duration_ms, run->'timing' AS timing, (run->'agent'->>'calls')::int AS ai_calls
+    const runs = (await db().query(`SELECT id, target_url, state, created_at, run->'registry'->'release'->>'verdict' AS verdict, run->>'outcome' AS outcome, (run->>'durationMs')::bigint AS duration_ms, run->'timing' AS timing, (run->'agent'->>'calls')::int AS ai_calls
       FROM app_test_sessions WHERE workspace_id=$1 AND run IS NOT NULL ORDER BY created_at DESC LIMIT 30`, [ws])).rows;
     const replies = (await db().query(`SELECT m.id, m.session_id, s.target_url, m.created_at, m.body->'timing' AS timing, m.body->>'model' AS model, (m.body->>'cancelled')::boolean AS cancelled, m.body->>'error' AS error
       FROM app_messages m JOIN app_test_sessions s ON s.id=m.session_id WHERE s.workspace_id=$1 AND m.role='ai' AND m.body ? 'timing' AND NOT COALESCE((m.body->>'pending')::boolean, false) ORDER BY m.id DESC LIMIT 50`, [ws])).rows;

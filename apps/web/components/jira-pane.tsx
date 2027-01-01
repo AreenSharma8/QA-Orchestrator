@@ -1,4 +1,5 @@
 "use client";
+import { VERDICT } from "@/components/shell";
 import { ModuleProgress } from "@/components/module-progress";
 import { RunRegistry } from "@/components/registry";
 import { useCallback, useEffect, useState } from "react";
@@ -65,7 +66,7 @@ export function JiraPane({ session, live }: { session?: TestSession; live: Live 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="pane-title"><span className="flex items-center gap-2">Report and bug tickets</span>
-        {done && session?.run?.registry ? <span className={`badge normal-case tracking-normal ${session.run.registry.active ? "bg-crimson/80 text-white" : "bg-emerald-50 text-emerald-700"}`}>{session.run.registry.active} confirmed defect{session.run.registry.active === 1 ? "" : "s"}</span>
+        {done && session?.run?.registry ? <span className={`badge normal-case tracking-normal ${session.run.registry.release ? VERDICT[session.run.registry.release.verdict].badge : "bg-sunken text-fg-2"}`}>{session.run.registry.active} confirmed defect{session.run.registry.active === 1 ? "" : "s"}</span>
           : live.defects.length > 0 && <span className="badge bg-crimson/80 normal-case tracking-normal text-white" title="Not sorted yet: duplicates and false alarms are taken out when the run ends">{live.defects.length} found so far</span>}
       </div>
       {session && done && <RunRegistry sessionId={session.id} />}

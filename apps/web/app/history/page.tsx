@@ -43,7 +43,7 @@ export default function History() {
                   {rows?.map((r) => (
                     <tr key={r.id} className="border-b border-line last:border-0 hover:bg-sunken">
                       <td className="px-4 py-2 font-mono text-xs text-fg">{r.target_url}</td>
-                      <td className="px-4 py-2"><StateBadge state={r.state} /></td>
+                      <td className="px-4 py-2"><StateBadge state={r.state} verdict={r.verdict} /></td>
                       <td className="px-4 py-2 text-muted">{r.created_by ?? "—"}</td>
                       <td className="px-4 py-2 text-muted">{new Date(r.created_at).toLocaleString()}</td>
                       <td className="px-4 py-2 text-muted">{new Date(r.updated_at).toLocaleString()}</td>
@@ -109,7 +109,7 @@ export default function History() {
                       <tr key={r.id} className="border-b border-line last:border-0 hover:bg-sunken">
                         <td className="px-4 py-2 text-muted">{new Date(r.created_at).toLocaleString()}</td>
                         <td className="px-4 py-2 font-mono text-xs text-fg">{host(r.target_url)}</td>
-                        <td className="px-4 py-2"><StateBadge state={r.state} /></td>
+                        <td className="px-4 py-2"><StateBadge state={r.state} verdict={r.verdict} /></td>
                         <td className="px-4 py-2 text-right font-mono text-fg">{fmtMs(r.duration_ms)}</td>
                         <td className="px-4 py-2 text-right font-mono text-muted">{fmtMs(r.timing?.queuedMs)}</td>
                         <td className="px-4 py-2 text-right font-mono text-muted">{r.timing?.ai.calls ?? r.ai_calls ?? "—"}</td>

@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@/components/icons";
+import { VERDICT } from "@/components/shell";
 import { CoverageTable } from "@/components/coverage-table";
 import { api, type Lifecycle, type ModuleResult, type RegistryCounts, type RegistryDefect, type Severity } from "@/lib/api";
 
@@ -38,17 +39,15 @@ export function RunRegistry({ sessionId }: { sessionId?: string }) {
   useEffect(() => { setR(undefined); if (sessionId) api<{ counts: RegistryCounts | null; defects: RegistryDefect[]; project?: string; modules?: ModuleResult[] }>(`/sessions/${sessionId}/registry`).then(setR).catch(() => setR(undefined)); }, [sessionId]);
   if (!r?.counts) return null;
   const c = r.counts, project = r.project ?? r.defects[0]?.project;
-  const blocking = (c.bySeverity.CRITICAL ?? 0) + (c.bySeverity.HIGH ?? 0);
   const mods = r.modules ?? [], ran = mods.filter((m) => m.selected && m.ran).length, missed = mods.filter((m) => m.selected && !m.ran);
-  const [tone, headline] = blocking ? ["border-red-200 bg-red-50 text-red-800", `Not ready to launch: ${blocking} blocking defect${blocking === 1 ? "" : "s"}`]
-    : c.active ? ["border-amber-200 bg-amber-50 text-amber-900", `${c.active} confirmed defect${c.active === 1 ? "" : "s"} to fix, none blocking`]
-    : ["border-emerald-200 bg-emerald-50 text-emerald-800", "No confirmed defects in what was tested"];
-  const kpis: [string, number, string][] = [["Confirmed", c.active, "reproduced, first-party"], ["To verify", r.defects.filter((d) => d.seenThisRun && d.status === "NEEDS_VERIFICATION" && d.severity !== "INFO").length, "seen once in this run"], ["New in this run", c.thisRun.new, "first seen now"], ["Resolved", c.thisRun.resolved, "re-checked and gone"]];
+  // The decision and its three groups come from core/release.ts through the API: the same in the lists and the PDFs.
+  const rel = c.release, look = VERDICT[rel?.verdict ?? "not_enough_tested"];
+  const kpis: [string, number, string][] = [["Before launch", rel?.before ?? 0, "users blocked or data exposed"], ["Fix soon", rel?.soon ?? 0, "some users notice"], ["Later", rel?.later ?? 0, "small improvements"], ["To check", rel?.toCheck ?? 0, "serious, seen once"]];
   return (
     <div className="max-h-[60%] shrink-0 space-y-3 overflow-y-auto border-b border-line bg-canvas px-4 py-4">
-      <div className={`rounded-xl border px-4 py-3 ${tone}`}>
-        <div className="flex flex-wrap items-center gap-2"><Icon name={blocking ? "alert" : c.active ? "alert" : "check"} className="h-5 w-5" /><span className="text-[15px] font-semibold">{headline}</span></div>
-        {mods.length > 0 && <p className="mt-1 text-[13px] opacity-90">{ran} of {mods.length} testing modules ran{missed.length ? `; not run: ${missed.map((m) => m.label.replace(/ testing$/i, "")).join(", ")}` : ""}. {(["CRITICAL", "HIGH", "MEDIUM", "LOW"] as Severity[]).filter((s) => c.bySeverity[s]).map((s) => `${c.bySeverity[s]} ${s.toLowerCase()}`).join(" · ")}</p>}
+      <div className={`rounded-xl border px-4 py-3 ${look.box}`}>
+        <div className="flex flex-wrap items-center gap-2"><Icon name={rel?.verdict.startsWith("ready") ? "check" : "alert"} className="h-5 w-5" /><span className="text-[15px] font-semibold">{rel?.headline ?? look.label}</span></div>
+        <p className="mt-1 text-[13px] opacity-90">{rel?.detail} {mods.length > 0 && <>{ran} of {mods.length} testing modules ran{missed.length ? `; not run: ${missed.map((m) => m.label.replace(/ testing$/i, "")).join(", ")}` : ""}.</>}</p>
       </div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2">
         {kpis.map(([l, n, d]) => <div key={l} className="rounded-lg border border-line bg-surface px-3 py-2"><div className="text-[12px] text-subtle">{l}</div><div className="text-xl font-semibold tabular-nums text-fg">{n}</div><div className="text-[11.5px] text-subtle">{d}</div></div>)}

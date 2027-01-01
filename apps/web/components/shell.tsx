@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { api, ApiError, type Me, type SessionState } from "@/lib/api";
+import { api, ApiError, type Me, type SessionState, type ReleaseVerdict } from "@/lib/api";
 import { errorInfo, LoadError, Skeleton, type LoadErrorInfo } from "@/components/states";
 import { Icon, type IconName } from "@/components/icons";
 
@@ -28,11 +28,21 @@ export function useMe(opts: { redirect?: boolean } = {}) {
 
 export const STATE_STYLE: Record<SessionState, string> = {
   idle: "bg-slate-100 text-slate-700", clarifying: "bg-amber-50 text-amber-800", ready: "bg-blue-50 text-blue-700",
-  queued: "bg-blue-50 text-blue-700", running: "bg-blue-50 text-blue-700", defect_detected: "bg-red-50 text-red-700",
+  queued: "bg-blue-50 text-blue-700", running: "bg-blue-50 text-blue-700", defect_detected: "bg-slate-100 text-slate-700",
   completed: "bg-emerald-50 text-emerald-700", failed: "bg-red-50 text-red-700",
 };
-const STATE_LABEL: Record<SessionState, string> = { idle: "Idle", clarifying: "Setting up", ready: "Ready", queued: "Queued", running: "Running", defect_detected: "Defects found", completed: "Completed", failed: "Failed" };
-export function StateBadge({ state }: { state: SessionState }) {
+const STATE_LABEL: Record<SessionState, string> = { idle: "Idle", clarifying: "Setting up", ready: "Ready", queued: "Queued", running: "Running", defect_detected: "Finished", completed: "Completed", failed: "Failed" };
+/** The launch decision of a finished run, in the words and colours every list and report uses. */
+export const VERDICT: Record<ReleaseVerdict, { label: string; badge: string; box: string }> = {
+  ready: { label: "Ready to launch", badge: "bg-emerald-50 text-emerald-700", box: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  ready_fix_soon: { label: "OK to launch", badge: "bg-emerald-50 text-emerald-700", box: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  check_first: { label: "Check first", badge: "bg-amber-50 text-amber-800", box: "border-amber-200 bg-amber-50 text-amber-900" },
+  not_enough_tested: { label: "Not enough tested", badge: "bg-amber-50 text-amber-800", box: "border-amber-200 bg-amber-50 text-amber-900" },
+  not_ready: { label: "Not ready", badge: "bg-red-50 text-red-700", box: "border-red-200 bg-red-50 text-red-800" },
+};
+export function StateBadge({ state, verdict }: { state: SessionState; verdict?: ReleaseVerdict | null }) {
+  const v = verdict && (state === "defect_detected" || state === "completed") ? VERDICT[verdict] : undefined;
+  if (v) return <span className={`badge ${v.badge}`}><span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />{v.label}</span>;
   return <span className={`badge ${STATE_STYLE[state]}`}><span className={`h-1.5 w-1.5 rounded-full bg-current ${state === "running" ? "animate-pulse" : ""}`} aria-hidden />{STATE_LABEL[state] ?? state}</span>;
 }
 

@@ -1,3 +1,4 @@
+import { runRelease } from "@qa/data/registry.ts";
 import { isCounted } from "@qa/core/triage.ts";
 import fs from "node:fs";
 import { ensureRunDir } from "@qa/data/evidence.ts";
@@ -150,7 +151,7 @@ export async function runPdf(u: AuthUser, sid: string): Promise<{ file: string; 
   const isOther = (x?: Defect) => !!x?.verification && x.verification !== "confirmed";
   const issues = drafts.filter((d) => !isOther(defects.find((x) => x.id === d.defect_id))).map((d) => issueFor(d, dir, defects.find((x) => x.id === d.defect_id), consoleMsgs));
   const others = defects.filter(isOther).map((x) => ({ id: x.id, title: x.title, label: x.verification as "suspected" | "not_reproduced" | "unverified", note: x.verificationNote ?? "", image: dataUrl(x.screenshot) }));
-  const run = s.run ?? {}, withLeftOut = <T extends { html: string }>(b: T) => ({ ...b, html: b.html + optional + leftOut, high: (reg?.defects ?? []).filter((x) => isCounted(x) && /^(CRITICAL|HIGH)$/.test(x.severity)).length });
+  const run = s.run ?? {}, withLeftOut = <T extends { html: string }>(b: T) => ({ ...b, ...(reg ? { release: runRelease(dir, reg.defects as Parameters<typeof runRelease>[1], reg.modules) } : {}), html: b.html + optional + leftOut, high: (reg?.defects ?? []).filter((x) => isCounted(x) && /^(CRITICAL|HIGH)$/.test(x.severity)).length });
   const html = reportPdfHtml(issues, { title: "QA Test Report", target: s.target_url, runId: sid, startedAt: run.startedAt, browser: run.browser, requests: run.requests, pages: run.pages?.length, durationMs: run.durationMs, steps: run.steps,
     environment: envName }, reg?.modules?.length
     // the module chapters carry Security and the UI review in their own chapters

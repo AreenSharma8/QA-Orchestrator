@@ -96,6 +96,7 @@ export async function customerReportData(ws: string, sid: string, dir: string, t
     bugDocs,
     ids: { project: reg?.project ?? host, reportId: `RPT-${sid.replace(/^ts_/, "").slice(0, 8).toUpperCase()}`, runId: sid, websiteVersion: summary.appBuild ?? "not exposed by the site", generatedAt: new Date().toISOString() },
     site: host, startedAt: summary.startedAt, durationMs: summary.durationMs, browser: summary.browser, scanProfile: prof.name, scanProfileSummary: prof.summary, model: summary.agent?.model,
+    release: reg?.counts.release,
     counts: c ? { active: c.active, bySeverity: c.bySeverity as Record<Sev, number>, needsVerification: all.filter((x) => x.seenThisRun && x.severity !== "INFO" && ["NEEDS_VERIFICATION", "NOT_REPRODUCED"].includes(x.status)).length, suspected: c.suspected, resolved: c.resolved, informational: c.informational, thisRun: c.thisRun }
       : { active: 0, bySeverity: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 }, needsVerification: 0, suspected: 0, resolved: 0, informational: 0, thisRun: { new: 0, persistent: 0, reopened: 0, resolved: 0 } },
     coverage, functional, performance, api, security, defects, history, consistency: checkConsistency(dir), modules: reg?.modules,

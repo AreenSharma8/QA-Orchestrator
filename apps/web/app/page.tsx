@@ -73,7 +73,7 @@ function Workspace({ me }: { me: ReturnType<typeof useMe>["me"] }) {
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-4">
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sunken text-subtle"><Icon name="globe" /></span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2"><span className="truncate font-mono text-[13.5px] font-medium text-fg">{host}</span><StateBadge state={session.state} /></div>
+          <div className="flex items-center gap-2"><span className="truncate font-mono text-[13.5px] font-medium text-fg">{host}</span><StateBadge state={session.state} verdict={session.run?.registry?.release?.verdict} /></div>
           <div className="truncate text-[12px] text-subtle">Test session {session.id}</div>
         </div>
         <a href={session.target_url} target="_blank" rel="noreferrer" className="btn-quiet hidden sm:inline-flex" title="Open the site in a new tab"><Icon name="external" />Open site</a>

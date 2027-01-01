@@ -76,7 +76,7 @@ export function NewTest({ onSession }: { onSession: (s: TestSession, preAuthoriz
                   <button className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-sunken/60" onClick={() => void open(r.id)}>
                     <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sunken text-subtle"><Icon name="browser" /></span>
                     <span className="min-w-0 flex-1"><span className="block truncate font-mono text-[13px] text-fg">{new URL(r.target_url).host}</span><span className="block text-[12px] text-subtle">{ago(r.updated_at ?? r.created_at)}</span></span>
-                    <StateBadge state={r.state} />
+                    <StateBadge state={r.state} verdict={r.verdict} />
                     <Icon name="chevronRight" className="h-4 w-4 text-subtle" />
                   </button>
                 </li>

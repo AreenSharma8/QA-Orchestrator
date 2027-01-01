@@ -212,6 +212,7 @@ const otherHtml = (rows: PdfOtherFinding[]) => `<div class="report"><h1>Findings
 /** The run's bugs as JIRA-style bug documents (bug-doc.ts): the index rows for the cover, the pages and their CSS. */
 export interface PdfBugs { rows: { id: string; title: string; module: string; priority: string; severity: string; status: string; /** a confirmed defect; the others are listed apart */ counted: boolean }[]; html: string; css: string;
   /** Confirmed defects of high or critical severity. */ high?: number;
+  /** The launch decision (core/release.ts), as the app shows it. */ release?: { verdict: string; headline: string; detail: string };
   /** The test coverage table (coverage-table.ts): its own page after the cover. */ coverage?: string }
 export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: { security?: PdfSecurity; ui?: PdfUiPage[]; timeline?: TimelineEvent[]; others?: PdfOtherFinding[]; bugs?: PdfBugs } = {}): string {
   const parts = reports.map((i) => ({ i, ...reportCard(i, true) }));
@@ -224,6 +225,7 @@ export function reportPdfHtml(reports: ReportIssue[], cover?: PdfCover, extra: {
   const coverHtml = cover ? `<div class="cover">
     <div class="brand"><span class="logo">QA</span>AI QA Orchestrator</div>
     <h1>${esc(cover.title)}</h1><div class="sub">${esc(cover.target)} · run ${esc(cover.runId)}${cover.startedAt ? ` · ${esc(cover.startedAt.replace("T", " ").slice(0, 19))} UTC` : ""}</div>
+    ${extra.bugs?.release ? `<div style="margin:10px 0 12px;padding:10px 14px;border-radius:8px;border:1px solid;${/^ready/.test(extra.bugs.release.verdict) ? "background:#ecfdf5;border-color:#a7f3d0;color:#065f46" : extra.bugs.release.verdict === "not_ready" ? "background:#fef2f2;border-color:#fecaca;color:#991b1b" : "background:#fffbeb;border-color:#fde68a;color:#78350f"}"><b style="font-size:15px">${esc(extra.bugs.release.headline)}</b><br>${esc(extra.bugs.release.detail)}</div>` : ""}
     <div class="kpis"><div class="kpi"><b>${extra.bugs ? sure.length : reports.length + secRows.length}</b><span>${extra.bugs ? "confirmed defects" : "defects and findings"}</span></div><div class="kpi"><b>${allHigh}</b><span>${extra.bugs ? "high or critical" : "high priority"}</span></div>
       <div class="kpi"><b>${cover.requests ?? "-"}</b><span>requests checked</span></div><div class="kpi"><b>${cover.durationMs ? `${Math.round(cover.durationMs / 1000)} s` : "-"}</b><span>run time</span></div></div>
     ${keySteps.length ? `<div class="flow"><b>What the test did</b><ol>${keySteps.map((s) => `<li class="${esc(s.status)}">${esc(s.text)}</li>`).join("")}</ol></div>` : ""}

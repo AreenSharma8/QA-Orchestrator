@@ -18,6 +18,8 @@ export interface CustomerReportData {
   /** Section 11: one JIRA-style bug document per defect (bug-doc.ts). */ bugDocs?: BugDoc[];
   ids: { project: string; reportId: string; runId: string; websiteVersion: string; generatedAt: string };
   site: string; startedAt?: string; durationMs?: number; browser?: string; scanProfile: string; scanProfileSummary: string; model?: string;
+  /** The launch decision (core/release.ts), the same one the app shows. */
+  release?: { headline: string; detail: string };
   counts: { active: number; bySeverity: Record<Sev, number>; needsVerification: number; suspected: number; resolved: number; informational: number; thisRun: { new: number; persistent: number; reopened: number; resolved: number } };
   coverage?: { pagesDiscovered: number; pagesInspected: number; pagesNotReached: number; elementsDiscovered: number; untested: string[] };
   functional: { total: number; passed: number; failed: number; skipped: number; failedRows: { id: string; name: string; expected?: string; actual?: string; bug?: string }[]; journey: { name: string; result: string }[] };
@@ -97,7 +99,7 @@ export function customerReportHtml(d: CustomerReportData): string {
     : { passed: d.functional.passed, failed: d.functional.failed, runNow: d.functional.passed + d.functional.failed, reused: d.functional.skipped };
   const passRate = fn.passed + fn.failed ? Math.round((fn.passed / (fn.passed + fn.failed)) * 100) : undefined;
   const lh = d.performance.filter((p) => p.metrics);
-  const verdict = c.bySeverity.CRITICAL ? "Not ready: at least one critical defect affects users or data." : c.bySeverity.HIGH ? "Needs attention before release: high-severity defects in core flows." : c.active ? "Acceptable with fixes: only medium or low-severity defects are open." : "No confirmed active defects in the tested scope.";
+  const verdict = d.release ? `${d.release.headline}. ${d.release.detail}` : c.bySeverity.CRITICAL ? "Not ready: at least one critical defect affects users or data." : c.bySeverity.HIGH ? "Needs attention before release: high-severity defects in core flows." : c.active ? "Acceptable with fixes: only medium or low-severity defects are open." : "No confirmed active defects in the tested scope.";
   const section = (n: number, title: string, sub: string, body: string) => `<section class="sec"><h2><span>${n}.</span> ${esc(title)}</h2><p class="sub">${esc(sub)}</p>${body}</section>`;
   const tbl = (head: string[], rows: string[][]) => `<table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.map((r) => `<tr>${r.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${head.length}" class="muted">None.</td></tr>`}</tbody></table>`;
 

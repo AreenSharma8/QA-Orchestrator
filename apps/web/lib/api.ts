@@ -69,7 +69,7 @@ export interface Message { id: number; role: "ai" | "user" | "system"; body: { t
   inputRequest?: { id: string; fields: InputField[] }; answered?: boolean; inputAnswer?: boolean; newSession?: string }; created_at: string }
 export interface RunTiming { queuedMs?: number; warmUpMs?: number; stages: { name: string; startedAt: string; ms: number; parallel?: boolean }[];
   ai: { calls: number; totalMs: number; avgMs: number; withImage: number; textOnly: number; interrupted: number; slowest?: { kind: string; ms: number } } }
-export interface PerfRun { id: string; target_url: string; state: SessionState; created_at: string; outcome: string | null; duration_ms: number | null; timing: RunTiming | null; ai_calls: number | null }
+export interface PerfRun { id: string; target_url: string; state: SessionState; verdict?: ReleaseVerdict | null; created_at: string; outcome: string | null; duration_ms: number | null; timing: RunTiming | null; ai_calls: number | null }
 export interface PerfReply { id: number; session_id: string; target_url: string; created_at: string; timing: ReplyTiming; model: string | null; cancelled: boolean | null; error: string | null }
 
 /** Uploads one image for a chat message (raw body; the server checks the file's content). */
@@ -93,8 +93,11 @@ export interface AgentsView { queued: number; started: number; done: number; fai
 export interface AgentGoalResult { goal: { id: string; kind: "task" | "verify"; text: string; origin: "user" | "plan" | "fallback" }; outcome: string; reason: string; steps: { n: number; action: string; reason: string; ok: boolean; note?: string; ms: number }[] }
 export interface AgentReport { used: boolean; model?: string; note?: string; calls: number; dropped: string[]; plannedChecks: string[]; goals: AgentGoalResult[]; summary?: string; summarySource?: "ai" | "rules" }
 export interface Step { text: string; status: "info" | "pass" | "fail" | "warn"; at: string }
-export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport; timing?: RunTiming; /** Confirmed defects (the number every screen and report shows); `defects` counts raw findings. */ registry?: { active: number } }
-export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null }
+export interface RunSummary { outcome: string; startedAt: string; finishedAt: string; durationMs: number; pages: string[]; requests: number; failedRequests: number; defects: number; har?: string; final?: string; error?: string; steps: Step[]; login?: string; profile: string; agent?: AgentReport; timing?: RunTiming; /** Confirmed defects (the number every screen and report shows); `defects` counts raw findings. */ registry?: { active: number; release?: Release } }
+/** Can the site launch? (core/release.ts) before = fix first, soon = fix soon after, later = small improvements. */
+export type ReleaseVerdict = "not_ready" | "check_first" | "ready_fix_soon" | "ready" | "not_enough_tested";
+export interface Release { verdict: ReleaseVerdict; before: number; soon: number; later: number; toCheck: number; headline: string; detail: string }
+export interface SessionRow { id: string; target_url: string; state: SessionState; created_at: string; updated_at: string; created_by: string | null; verdict?: ReleaseVerdict | null }
 export interface VaultItem { id: string; name: string; kind: "username" | "password" | "token" | "other"; hint: string; created_at: string }
 export interface Member { id: string; email: string; name: string; role: Role; active: boolean; sso: boolean; has_password: boolean }
 
@@ -117,6 +120,7 @@ export interface RegistryCounts {
   active: number; bySeverity: Record<Severity, number>; needsVerification: number; suspected: number; notReproduced: number; resolved: number;
   falsePositive: number; wontFix: number; informational: number; total: number;
   thisRun: { seen: number; new: number; reopened: number; resolved: number; persistent: number };
+  release?: Release;
 }
 export interface RegistryProject { project: string; total: number; active: number; updated_at: string }
 /** The latest completed run of a site, as the Defects page shows it. */
